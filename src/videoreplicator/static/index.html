@@ -64,6 +64,14 @@
           <rect x="8" y="8" width="12" height="13" rx="2" />
           <path d="M16 8V3H3v13h5" />
         </symbol>
+        <symbol id="i-prev" viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></symbol>
+        <symbol id="i-next" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+        <symbol id="i-more" viewBox="0 0 24 24" fill="currentColor" stroke="none">
+          <circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/>
+        </symbol>
+        <symbol id="i-eye" viewBox="0 0 24 24">
+          <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>
+        </symbol>
       </defs>
     </svg>
     <a class="skip-link" href="#main">跳到主要内容</a
@@ -173,16 +181,15 @@
           ><div class="pagination"
             ><span id="page-info" class="muted"></span
             ><div
-              ><button id="prev-page" class="secondary">上一页</button
+              ><button id="prev-page" class="icon-button" aria-label="上一页" title="上一页"><svg aria-hidden="true"><use href="#i-prev" /></svg></button
               ><span id="page-number"></span
-              ><button id="next-page" class="secondary">下一页</button></div
+              ><button id="next-page" class="icon-button" aria-label="下一页" title="下一页"><svg aria-hidden="true"><use href="#i-next" /></svg></button></div
             ></div
           ></section
         ></section
       >
       <section id="detail-view" hidden
-        ><a href="#library" class="back-link"
-          ><svg><use href="#i-back" /></svg>返回视频库</a
+        ><a href="#library" class="back-link icon-button" aria-label="返回视频库" title="返回视频库"> <svg aria-hidden="true"><use href="#i-back" /></svg></a
         ><div class="section-heading"
           ><div
             ><div class="eyebrow">VIDEO ANALYSIS</div
@@ -200,7 +207,7 @@
             ><div class="round-actions"
               ><button id="continue-round" class="primary" hidden
                 ><svg><use href="#i-refresh" /></svg>继续分析</button
-              ><details class="round-more"><summary>更多</summary><button id="delete-round" class="danger secondary" hidden
+              ><details class="round-more"><summary class="icon-button more-icon" aria-label="分析轮次操作" title="分析轮次操作"><svg aria-hidden="true"><use href="#i-more" /></svg></summary><button id="delete-round" class="danger secondary" hidden
                 ><svg><use href="#i-trash" /></svg>删除该轮次</button></details
               ></div
             ></section
@@ -214,8 +221,8 @@
         ><section id="analysis-result" class="panel"></section
         ><section id="round-calls" hidden><div id="round-call-list"></div>
           <div id="round-call-pages" class="pagination" hidden>
-            <span id="round-call-info"></span><div><button id="round-call-prev" class="secondary">上一页</button>
-            <button id="round-call-next" class="secondary">下一页</button></div>
+            <span id="round-call-info"></span><div><button id="round-call-prev" class="icon-button" aria-label="上一页" title="上一页"><svg aria-hidden="true"><use href="#i-prev" /></svg></button>
+            <button id="round-call-next" class="icon-button" aria-label="下一页" title="下一页"><svg aria-hidden="true"><use href="#i-next" /></svg></button></div>
           </div></section>
         <section id="storyboard-panel" hidden aria-label="改写故事">
           <div id="rewrite-unavailable" class="empty"
@@ -264,7 +271,7 @@
                   <p id="rewrite-busy" class="muted" role="status"></p>
                 </form>
               </details>
-                    <details class="story-more"><summary>更多</summary><button class="secondary danger" id="delete-story">删除此故事</button></details>
+                    <details class="story-more"><summary class="icon-button more-icon" aria-label="故事版本操作" title="故事版本操作"><svg aria-hidden="true"><use href="#i-more" /></svg></summary><button class="secondary danger" id="delete-story">删除此故事</button></details>
                   </div>
                   <div id="story-workspace" hidden>
                     <div class="detail-tabs" role="group" aria-label="故事工作区">
@@ -279,11 +286,11 @@
                     </section>
                     <section id="story-assets" hidden><details id="asset-history"><summary>生图记录</summary><div id="asset-history-list"></div></details><div id="asset-list"></div>
                       <dialog id="candidate-dialog" aria-labelledby="candidate-title">
-                        <header><h2 id="candidate-title"></h2><button class="secondary" id="candidate-close" autofocus>关闭</button></header>
+                        <header><h2 id="candidate-title"></h2><button id="candidate-close" class="icon-button" aria-label="关闭候选图" title="关闭候选图" autofocus><svg aria-hidden="true"><use href="#i-close" /></svg></button></header>
                         <div id="candidate-grid"></div>
                         <div id="candidate-original" hidden>
                           <div class="candidate-tools">
-                            <button class="secondary" id="candidate-back">返回候选图</button>
+                            <button id="candidate-back" class="icon-button" aria-label="返回候选图列表" title="返回候选图列表"><svg aria-hidden="true"><use href="#i-back" /></svg></button>
                             <button class="secondary" id="candidate-zoom" aria-pressed="false">原始大小（100%）</button>
                             <span class="muted" id="candidate-size"></span>
                           </div>
@@ -321,16 +328,15 @@
             ><p class="muted"
               >查看请求状态、耗时与返回结果。密钥和媒体编码不会展示。</p
             ></div
-          ><button id="refresh-calls" class="secondary"
-            ><svg><use href="#i-refresh" /></svg>刷新</button
+          ><button id="refresh-calls" class="icon-button" aria-label="刷新调用记录" title="刷新调用记录"><svg aria-hidden="true"><use href="#i-refresh" /></svg></button
           ></div
         ><div id="all-calls"></div
         ><div class="pagination"
           ><span id="call-info" class="muted"></span
           ><div
-            ><button id="call-prev" class="secondary">上一页</button
+            ><button id="call-prev" class="icon-button" aria-label="上一页" title="上一页"><svg aria-hidden="true"><use href="#i-prev" /></svg></button
             ><span id="call-page-number"></span
-            ><button id="call-next" class="secondary">下一页</button></div
+            ><button id="call-next" class="icon-button" aria-label="下一页" title="下一页"><svg aria-hidden="true"><use href="#i-next" /></svg></button></div
           ></div
         ></section
       >
@@ -350,7 +356,7 @@
     <dialog id="call-dialog" class="wide-dialog" aria-labelledby="call-title"
       ><div class="section-heading"
         ><h2 id="call-title">调用详情</h2
-        ><button class="icon-button" id="close-call" aria-label="关闭调用详情"
+        ><button class="icon-button" id="close-call" aria-label="关闭调用详情" title="关闭调用详情"
           ><svg><use href="#i-close" /></svg></button></div
       ><div id="call-content"></div
     ></dialog>
@@ -363,14 +369,14 @@
         ><button
           id="close-preview"
           class="icon-button"
-          aria-label="关闭视频预览"
+          aria-label="关闭视频预览" title="关闭视频预览"
           ><svg><use href="#i-close" /></svg></button></div
       ><video id="modal-video" controls preload="metadata"></video
     ></dialog>
     <dialog id="copy-dialog" class="wide-dialog" aria-labelledby="copy-title"
       ><div class="section-heading"
         ><h2 id="copy-title">手动复制提示词</h2
-        ><button id="close-copy" class="icon-button" aria-label="关闭复制窗口"
+        ><button id="close-copy" class="icon-button" aria-label="关闭复制窗口" title="关闭复制窗口"
           ><svg aria-hidden="true"><use href="#i-close" /></svg></button></div
       ><p
         >浏览器未允许自动复制。文本已选中，电脑请按 Ctrl+C（macOS 使用

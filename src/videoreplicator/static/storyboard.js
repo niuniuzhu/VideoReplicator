@@ -231,7 +231,7 @@ function renderCandidates() {
     ? ["v" + (board.version_number || assetData.boards.length-n)] : []);
   const inUse = assetData.board_jobs.some(job => isActiveJob(job) && job.request.selected_images?.[galleryIndex] === image.id);
   const reason = versions.length ? `分镜 ${versions.join("、")} 已引用此图，无法删除。` : inUse ? "分镜任务正在使用此图，暂时无法删除。" : "";
-  setCandidateMarkup($("candidate-controls"), pickButton(image,chosen) + `<details><summary>更多</summary>
+  setCandidateMarkup($("candidate-controls"), pickButton(image,chosen) + `<details><summary class="icon-button more-icon" aria-label="候选图操作" title="候选图操作">${icon("more")}</summary>
     <button class="secondary danger" data-delete-image="${esc(image.id)}" data-label="${esc(full.alt)}" ${chosen ? "data-selected" : ""} ${reason ? "disabled" : ""}>删除此图</button>
     ${reason ? `<small class="muted" id="in-use-${esc(image.id)}">${esc(reason)}</small>` : ""}</details>`);
 }
@@ -286,7 +286,7 @@ function renderAssets(story, data) {
       <div class="asset-actions">
       ${failed ? `<div data-failed-attempt><span role="status">候选图生成${names[latest.status]}</span>
         <button class="secondary" data-retry="${esc(latest.id)}" data-asset-index="${index}" ${data.image_configured ? "" : "disabled"}>重试</button>
-        <button class="text-button" data-asset-detail="${esc(latest.id)}">查看详情</button></div>` : ""}
+        <button class="icon-button" data-asset-detail="${esc(latest.id)}" aria-label="查看${esc(asset.name)}的失败详情" title="查看失败详情">${icon("eye")}</button></div>` : ""}
       <button class="secondary" data-asset-index="${index}" ${failed ? "hidden" : ""} ${!data.image_configured || active ? "disabled" : ""}>${active ? "生成中…" : "生成候选图"}</button></div>
       ${cover ? `<button class="candidate-entry" data-gallery="${index}">
         <img src="/api/assets/${esc(cover.id)}/image" loading="lazy" alt="">
@@ -397,7 +397,15 @@ async function refreshStoryboards() {
     rewrite.selected = rewrite.restoreBoard;
     rewrite.restoreBoard = null;
     rewrite.signature = null;
-    $("story-content").innerHTML = `<h2>${esc(story.result.title)}</h2><p class="preserve-text">${esc(story.result.narrative)}</p><h3>视觉风格</h3><p>${esc(story.result.visual_style)}</p><details><summary>本版改写要求</summary><p>${esc(story.instruction || "")}</p></details>`;
+    const paragraphs = story.result.narrative.trim().split(/\r?\n[ \t]*\r?\n(?:[ \t]*\r?\n)*/);
+    $("story-content").innerHTML = `
+      <article class="story-narrative"><h2>${esc(story.result.title)}</h2>
+        ${paragraphs.map(text => `<p>${esc(text)}</p>`).join("")}
+      </article>
+      <aside class="story-notes" aria-label="故事设定">
+        <h3>视觉风格</h3><p>${esc(story.result.visual_style)}</p>
+        ${story.instruction?.trim() ? `<details><summary>本版改写要求</summary><p>${esc(story.instruction)}</p></details>` : ""}
+      </aside>`;
   }
   $("open-assets").textContent = story.result.assets.length ? "查看资产" : "制作资产";
   $("open-boards").textContent = workspace.boards.length ? "查看分镜" : "规划分镜";
@@ -451,12 +459,12 @@ function renderStoryboard(record, story) {
   }
   let elapsed = 0;
   $("storyboard-result").innerHTML =
-    `<section class="panel storyboard-summary"><div class="section-heading"><div><div class="eyebrow">MINIMAX H3 · ENGLISH</div><h2>${esc(r.title)}</h2></div><button id="copy-all-prompts" class="secondary">${icon("copy")}${prompts.length === 1 ? "复制提示词" : "复制全部"}</button></div><p class="summary">${esc(r.summary)}</p><div class="analysis-stats"><span>${r.clips.length} 段独立提示词</span><span>共 ${r.target_duration} 秒</span></div><details><summary>查看本次改写要求与场景描述</summary><h3>改写要求</h3><p class="preserve-text">${esc(story.instruction || "")}</p><h3>角色与场景</h3><p class="preserve-text" lang="en">${esc(r.continuity)}</p></details><p id="copy-status" class="muted" role="status" aria-live="polite"></p></section>` +
+    `<section class="panel storyboard-summary"><div class="section-heading"><div><div class="eyebrow">MINIMAX H3 · ENGLISH</div><h2>${esc(r.title)}</h2></div><button id="copy-all-prompts" class="${prompts.length === 1 ? "icon-button" : "secondary"}" aria-label="复制${prompts.length === 1 ? "提示词" : "全部提示词"}" title="复制${prompts.length === 1 ? "提示词" : "全部提示词"}">${icon("copy")}${prompts.length === 1 ? "" : "复制全部"}</button></div><p class="summary">${esc(r.summary)}</p><div class="analysis-stats"><span>${r.clips.length} 段独立提示词</span><span>共 ${r.target_duration} 秒</span></div><details><summary>查看本次改写要求与场景描述</summary><h3>改写要求</h3><p class="preserve-text">${esc(story.instruction || "")}</p><h3>角色与场景</h3><p class="preserve-text" lang="en">${esc(r.continuity)}</p></details><p id="copy-status" class="muted" role="status" aria-live="polite"></p></section>` +
     r.clips
       .map((clip, i) => {
         const start = elapsed;
         elapsed += clip.duration;
-        return `<article class="panel prompt-card"><div class="section-heading"><div><span class="eyebrow">PROMPT ${String(i + 1).padStart(2, "0")}</span><h3>片段 ${i + 1} · ${clip.duration.toFixed(2)} 秒</h3><p class="muted">目标时间 ${stamp(start)}–${stamp(elapsed)} · ${clip.shots.length} 个镜头</p></div><button ${prompts.length === 1 ? "hidden" : ""} class="secondary" data-copy-prompt="${i}" aria-label="复制片段 ${i + 1}">${icon("copy")}复制</button></div><details class="prompt-text" ${prompts.length === 1 ? "open" : ""}><summary>英文提示词</summary><pre class="h3-prompt" lang="en">${esc(prompts[i])}</pre></details><details><summary>镜头与来源时间</summary>${renderShots(clip, start)}</details></article>`;
+        return `<article class="panel prompt-card"><div class="section-heading"><div><span class="eyebrow">PROMPT ${String(i + 1).padStart(2, "0")}</span><h3>片段 ${i + 1} · ${clip.duration.toFixed(2)} 秒</h3><p class="muted">目标时间 ${stamp(start)}–${stamp(elapsed)} · ${clip.shots.length} 个镜头</p></div><button ${prompts.length === 1 ? "hidden" : ""} class="icon-button" data-copy-prompt="${i}" aria-label="复制片段 ${i + 1}" title="复制片段 ${i + 1}">${icon("copy")}</button></div><details class="prompt-text" ${prompts.length === 1 ? "open" : ""}><summary>英文提示词</summary><pre class="h3-prompt" lang="en">${esc(prompts[i])}</pre></details><details><summary>镜头与来源时间</summary>${renderShots(clip, start)}</details></article>`;
       })
       .join("");
   $("copy-all-prompts").onclick = () =>
