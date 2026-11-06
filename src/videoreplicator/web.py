@@ -121,6 +121,10 @@ def create_app(config_path="config.toml", start_worker=True):
     def calls(job_id: str | None = None, page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100)):
         return service.store.calls(job_id, page, page_size)
 
+    @app.get("/api/rounds/{job_id}/calls")
+    def round_calls(job_id: str, page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100)):
+        return service.store.calls(page=page, page_size=page_size, round_id=job_id)
+
     @app.get("/api/jobs/{job_id}/calls/{call_id}")
     def call_detail(job_id: str, call_id: str):
         service.store.job(job_id)
@@ -194,13 +198,55 @@ def create_app(config_path="config.toml", start_worker=True):
     def analyze(body: AnalysisInput):
         return service.enqueue_analysis(body.video_id)
 
-    @app.post("/api/storyboards", status_code=202)
-    def rewrite(body: RewriteInput):
-        return service.enqueue_rewrite(body.analysis_id, body.instruction, body.target_duration)
+    @app.post("/api/stories", status_code=202)
+    def create_story(body: RewriteInput):
+        return service.enqueue_story(body.analysis_id, body.instruction, body.target_duration)
 
-    @app.get("/api/analyses/{analysis_id}/storyboards")
-    def storyboard_history(analysis_id: str):
-        return service.store.storyboard_jobs(analysis_id)
+    @app.get("/api/analyses/{analysis_id}/stories")
+    def story_history(analysis_id: str):
+        return {"stories": service.store.list("story", analysis_id), "jobs": service.store.child_jobs(analysis_id, "story")}
+
+    @app.delete("/api/stories/{story_id}")
+    def delete_story(story_id: str):
+        return service.delete("story", story_id)
+
+    @app.post("/api/stories/{story_id}/assets/{index}/select/{image_id}")
+    def select_image(story_id: str, index: int, image_id: str):
+        return service.store.select_image(story_id, index, image_id)
+
+    @app.delete("/api/stories/{story_id}/assets/{index}/select/{image_id}")
+    def deselect_image(story_id: str, index: int, image_id: str):
+        return service.store.deselect_image(story_id, index, image_id)
+
+    @app.get("/api/stories/{story_id}/workspace")
+    def story_workspace(story_id: str):
+        story = service.store.get(story_id, "story")
+        try:
+            Config(config.path).model("image")
+            image_configured = True
+        except (OSError, ValueError):
+            image_configured = False
+        return {"selected_images": story.get("selected_images", {}), "image_configured": image_configured,
+                "images": service.store.list("asset", story_id), "asset_jobs": service.store.child_jobs(story_id, "asset"),
+                "board_jobs": service.store.child_jobs(story_id, "rewrite"),
+                "boards": service.store.board_versions(story_id)}
+
+    @app.post("/api/stories/{story_id}/storyboards", status_code=202)
+    def storyboard_from_story(story_id: str):
+        return service.enqueue_from_story(story_id)
+
+    @app.post("/api/stories/{story_id}/assets/{index}", status_code=202)
+    def asset_from_story(story_id: str, index: int):
+        return service.enqueue_from_story(story_id, index)
+
+    @app.delete("/api/assets/{asset_id}")
+    def delete_asset(asset_id: str):
+        return service.delete("asset", asset_id)
+
+    @app.get("/api/assets/{asset_id}/image")
+    def asset_image(asset_id: str):
+        asset = service.store.get(asset_id, "asset")
+        return FileResponse(service.store.resolve(asset["path"]), media_type="image/png")
 
     @app.post("/api/records/{record_id}/revisions", status_code=201)
     async def edit(record_id: str, request: Request):

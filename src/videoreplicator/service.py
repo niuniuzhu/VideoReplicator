@@ -1,3 +1,4 @@
+import base64
 import json
 import logging
 import math
@@ -11,7 +12,7 @@ from urllib.parse import unquote, urlsplit
 from .config import AppConfig, Config
 from . import media
 from .models import ModelClient
-from .schema import Analysis, FullScript, Storyboard, VisualResult, h3_prompt, parse_json, validate_timeline
+from .schema import Analysis, FullScript, Story, Storyboard, VisualResult, h3_prompt, parse_json, validate_timeline
 from .partition import compile_script, default_duration
 from .storage import Store, decode_job, identifier, process_lock, write_json
 from .transcripts import transcript_rows, timing_note
@@ -19,9 +20,9 @@ from .transcripts import transcript_rows, timing_note
 
 def _deletion_targets(kind, target_id, records, jobs):
     """Find dependent records/jobs without moving files or mutating the database."""
-    if kind == "video":
-        if not any(r["id"] == target_id and r["kind"] == "video" for r in records):
-            raise KeyError("视频不存在")
+    if kind in ("video", "story", "asset"):
+        if not any(r["id"] == target_id and r["kind"] == kind for r in records):
+            raise KeyError("记录不存在")
         record_ids = {target_id}
         job_ids = {j["id"] for j in jobs if j["request"].get("video_id") == target_id}
     else:
@@ -33,7 +34,7 @@ def _deletion_targets(kind, target_id, records, jobs):
     while True:
         old_size = len(record_ids) + len(job_ids)
         record_ids.update(r["id"] for r in records if r.get("parent_id") in record_ids or r.get("job_id") in job_ids)
-        job_ids.update(j["id"] for j in jobs if j.get("result_id") in record_ids or j["request"].get("analysis_id") in record_ids)
+        job_ids.update(j["id"] for j in jobs if j.get("result_id") in record_ids or j["request"].get("analysis_id") in record_ids or j["request"].get("story_id") in record_ids)
         if old_size == len(record_ids) + len(job_ids):
             break
     if any(j["status"] in ("queued", "running") for j in jobs if j["id"] in job_ids):
@@ -90,7 +91,8 @@ class Service:
                 folder.mkdir(parents=True, exist_ok=True)
                 if not (folder / "processing-config.json").exists():
                     write_json(folder / "processing-config.json", config.app.model_dump())
-                handler = {"import": self.import_video, "analyze": self.analyze, "rewrite": self.rewrite}[job["kind"]]
+                handler = {"import": self.import_video, "analyze": self.analyze, "rewrite": self.rewrite,
+                           "story": self.generate_story, "asset": self.generate_asset}[job["kind"]]
                 record = handler(job["request"], config, folder, job_id)
                 self.store.update_job(job_id, status="succeeded", progress="已完成", result_id=record["id"])
             except Exception as exc:
@@ -120,20 +122,30 @@ class Service:
     def enqueue_analysis(self, video_id):
         return self.store.new_round(video_id)
 
-    def enqueue_rewrite(self, analysis_id, instruction="", target_duration=None):
+    def enqueue_story(self, analysis_id, instruction="", target_duration=None):
         analysis = self.store.get(analysis_id, "analysis")
         instruction = instruction.strip() or (
             "Follow the original video script as faithfully as the source evidence allows. "
             "Preserve the original plot, characters, setting, shot order, camera movement, "
             "actions, dialogue and visible text. Do not introduce creative changes or invent "
-            "missing details. Write independent English MiniMax H3 prompts; preserve the "
+            "missing details. Preserve the "
             "original language of dialogue and visible text. Adapt timing only if the target duration differs."
         )
         duration = target_duration if target_duration is not None else default_duration(analysis["result"]["duration"])
         if type(duration) is not int or not 0 < duration <= self.config.app.max_duration_seconds:
             raise ValueError("目标时长必须是大于 0 且不超过允许上限的整数秒数")
-        return self.store.enqueue("rewrite", {"analysis_id": analysis_id, "instruction": instruction,
+        return self.store.enqueue("story", {"analysis_id": analysis_id, "instruction": instruction,
                                                "target_duration": duration})
+
+    def enqueue_from_story(self, story_id, asset_index=None):
+        story = self.store.get(story_id, "story")
+        request = {"story_id": story_id}
+        if asset_index is None:
+            return self.store.enqueue("rewrite", {**request, "selected_images": story.get("selected_images", {})})
+        if not 0 <= asset_index < len(story["result"]["assets"]):
+            raise ValueError("此故事版本没有该资产")
+        Config(self.config.path).model("image")
+        return self.store.enqueue("asset", {**request, "asset_index": asset_index})
 
     def import_video(self, request, config, folder, job_id):
         limit = config.app.max_upload_mb * 1024 * 1024
@@ -297,9 +309,13 @@ class Service:
         return self.store.save("analysis", {"result": analysis.model_dump(), "keyframes": keyframes,
             "job_id": job_id}, parent_id=video["id"])
 
-    def _generate_script(self, analysis, request, config, folder, job_id):
-        """Generate and save the full script once, before attempting partitioning."""
+    def generate_story(self, request, config, folder, job_id):
+        analysis = self.store.get(request["analysis_id"], "analysis")
         settings = dict(config.model("rewrite"))
+        path = config.path.parent / settings.get("story_prompt_file", "prompts/story.txt")
+        if "story_prompt_file" not in settings and not path.exists():
+            path = Path(__file__).parent / "defaults/prompts/story.txt"
+        settings["system_prompt"] = path.read_text(encoding="utf-8")
         settings["retries"] = 0
         client = ModelClient(config, "rewrite", folder, settings=settings)
         images = []
@@ -309,29 +325,88 @@ class Service:
                     {"type": "image_url", "image_url": {"url": media.data_uri(self.store.resolve(item["path"]), "image/jpeg", config.app.max_model_file_mb)}}])
         prompt = {"instruction": request["instruction"], "target_total_duration": request["target_duration"],
                   "source_evidence": analysis["result"]}
+        self.store.update_job(job_id, progress="改写完整故事并整理公共资产设定")
+        try:
+            story = Story.model_validate(parse_json(client.chat("story",
+                [{"type": "text", "text": json.dumps(prompt, ensure_ascii=False)}, *images], Story.model_json_schema())))
+        except Exception as exc:
+            client.validation_failed(exc)
+            raise
+        return self.store.save("story", {"result": story.model_dump(), "instruction": request["instruction"],
+            "target_duration": request["target_duration"], "origin_job_id": job_id}, parent_id=analysis["id"])
+
+    def generate_asset(self, request, config, folder, job_id):
+        story = self.store.get(request["story_id"], "story")
+        index = request["asset_index"]
+        asset = story["result"]["assets"][index]
+        self.store.update_job(job_id, progress="生成公共资产参考图")
+        client = ModelClient(config, "image", folder)
+        parameters = dict(client.settings.get("parameters", {}))
+        relative_template = Path("prompts") / f"{asset['kind']}.txt"
+        template = config.path.parent / relative_template
+        if not template.exists():
+            template = Path(__file__).parent / "defaults" / relative_template
+        prompt = template.read_text(encoding="utf-8").format(
+            name=asset["name"], design=asset["design"], visual_style=story["result"]["visual_style"])
+        if asset["kind"] in ("character", "scene"):
+            parameters["size"] = "1536x864"
+            parameters.pop("aspect_ratio", None)
+            parameters.pop("resolution", None)
+        try:
+            raw = client.request("asset-image", json={**parameters,
+                "model": client.settings["model"], "prompt": prompt, "n": 1})
+            data = base64.b64decode(raw["data"][0]["b64_json"], validate=True)
+            if not data.startswith(b"\x89PNG\r\n\x1a\n"):
+                raise ValueError("生图接口需返回 PNG 格式的 b64_json")
+            path = folder / "asset.png"
+            path.write_bytes(data)
+        except Exception as exc:
+            client.validation_failed(exc)
+            raise
+        return self.store.save("asset", {"job_id": job_id, "asset_index": index, "name": asset["name"],
+            "path": self.store.relative(path)}, parent_id=story["id"])
+
+    def _generate_script(self, analysis, story, selected_images, config, folder, job_id):
+        settings = {**config.model("rewrite"), "retries": 0}
+        client = ModelClient(config, "rewrite", folder, settings=settings)
+        prompt = {"story_id": story["id"], "story": story["result"], "target_total_duration": story["target_duration"],
+                  "source_duration": analysis["result"]["duration"],
+                  "source_ranges": [[s["start"], s["end"]] for s in analysis["result"]["shots"]]}
         write_json(folder / "rewrite-full-input.json", prompt)
+        content = [{"type": "text", "text": json.dumps(prompt, ensure_ascii=False)}]
+        if settings.get("include_keyframes", True):
+            for index, image_id in selected_images.items():
+                image = self.store.get(image_id, "asset")
+                if image["parent_id"] != story["id"] or str(image["asset_index"]) != index:
+                    raise ValueError("参考图与故事资产不匹配")
+                uri = media.data_uri(self.store.resolve(image["path"]), "image/png", config.app.max_model_file_mb)
+                content.extend([{"type": "text", "text": f"Selected story asset {index}"},
+                                {"type": "image_url", "image_url": {"url": uri}}])
         self.store.update_job(job_id, progress="一次生成完整英文分镜")
         try:
             script = FullScript.model_validate(parse_json(client.chat("rewrite-full",
-                [{"type": "text", "text": json.dumps(prompt, ensure_ascii=False)}, *images], FullScript.model_json_schema())))
-            if script.target_duration != request["target_duration"]:
+                content, FullScript.model_json_schema())))
+            if script.target_duration != story["target_duration"]:
                 raise ValueError("完整分镜时长与请求不一致")
             if any(s.source_end <= s.source_start or s.source_end > analysis["result"]["duration"] for s in script.shots):
                 raise ValueError("改写引用超出原视频时间范围")
+            if any(i >= len(story["result"]["assets"]) for shot in script.shots for i in shot.asset_indices):
+                raise ValueError("镜头引用了当前故事以外的资产")
             write_json(folder / "full-script.json", script.model_dump())
         except Exception as exc:
             client.validation_failed(exc)
             raise
 
     def rewrite(self, request, config, folder, job_id):
-        analysis = self.store.get(request["analysis_id"], "analysis")
         script_path = folder / "full-script.json"
         cached_job = request.get("script_job_id")
+        story = self.store.get(request["story_id"], "story")
+        analysis = self.store.get(story["parent_id"], "analysis")
         if cached_job and not script_path.exists():
             cached = self.store.root / "jobs" / cached_job / "full-script.json"
             write_json(script_path, json.loads(cached.read_text(encoding="utf-8")))
         if not script_path.exists():
-            self._generate_script(analysis, request, config, folder, job_id)
+            self._generate_script(analysis, story, request.get("selected_images", {}), config, folder, job_id)
         script = FullScript.model_validate(json.loads(script_path.read_text(encoding="utf-8"))).model_dump()
         self.store.update_job(job_id, progress="按完整镜头计算最优片段分组")
         clips, warnings = compile_script(script, config.app.clip_seconds)
@@ -339,7 +414,7 @@ class Service:
                             target_duration=script["target_duration"], clips=clips)
         return self.store.save("storyboard", {"result": result.model_dump(), "full_script": script,
             "partition": {"algorithm": "whole-shot-dp-v1", "limit": config.app.clip_seconds, "warnings": warnings},
-            "instruction": request["instruction"], "job_id": job_id}, parent_id=analysis["id"])
+            "selected_images": request.get("selected_images", {}), "job_id": job_id}, parent_id=story["id"])
 
     def edit(self, record_id, result):
         old = self.store.get(record_id)
@@ -352,7 +427,10 @@ class Service:
             if abs(validated["duration"] - duration) > 0.15:
                 raise ValueError("分析时长必须与原视频一致")
         else:
-            duration = self.store.get(old["parent_id"], "analysis")["result"]["duration"]
+            story = self.store.get(old["parent_id"], "story")
+            if any(i >= len(story["result"]["assets"]) for c in validated["clips"] for shot in c["shots"] for i in shot["asset_indices"]):
+                raise ValueError("镜头引用了当前故事以外的资产")
+            duration = self.store.get(story["parent_id"], "analysis")["result"]["duration"]
             if any(s["source_end"] > duration + 0.15 for c in validated["clips"] for s in c["shots"]):
                 raise ValueError("来源时间超出原视频范围")
         payload = {k: v for k, v in old.items() if k not in ("id", "kind", "parent_id", "created_at")}
@@ -402,7 +480,7 @@ class Service:
         return updated
 
     def delete(self, kind, target_id):
-        if kind not in ("video", "round", "storyboard"):
+        if kind not in ("video", "round", "story", "storyboard", "asset"):
             raise ValueError("删除类型无效")
         moved = []
         trash = self.store.root / ".trash" / identifier("delete")
@@ -414,6 +492,16 @@ class Service:
                 records = [json.loads(r[0]) for r in con.execute("SELECT payload FROM records")]
                 jobs = [decode_job(r) for r in con.execute("SELECT * FROM jobs")]
                 record_ids, job_ids = _deletion_targets(kind, target_id, records, jobs)
+                if kind == "asset":
+                    if any(r["kind"] == "storyboard" and target_id in r.get("selected_images", {}).values() for r in records):
+                        raise ValueError("已有分镜版本引用了这张图，无法删除")
+                    if any(j["status"] in ("queued", "running") and target_id in j["request"].get("selected_images", {}).values() for j in jobs):
+                        raise ValueError("分镜任务正在使用这张图，请等待任务结束")
+                    image = next(r for r in records if r["id"] == target_id)
+                    key = f'$.selected_images."{image["asset_index"]}"'
+                    con.execute("""UPDATE records SET payload=json_remove(payload, ?)
+                                   WHERE id=? AND json_extract(payload, ?)=?""",
+                                (key, image["parent_id"], key, target_id))
                 folders = [self.store.resolve(f"jobs/{job_id}") for job_id in job_ids]
                 if kind == "video":
                     folders.append(self.store.resolve(f"videos/{target_id}"))

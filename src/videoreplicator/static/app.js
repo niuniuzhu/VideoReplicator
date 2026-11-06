@@ -41,7 +41,7 @@ const names = {
   failed: "失败",
   interrupted: "已中断",
 };
-const roles = { vision: "视觉分析", asr: "语音识别", rewrite: "分镜改写" };
+const roles = { vision: "视觉分析", asr: "语音识别", rewrite: "故事与分镜", image: "资产生图" };
 const badge = (s) =>
   `<span class="badge ${esc(s)}">${esc(names[s] || s)}</span>`;
 const empty = (title, body) =>
@@ -290,7 +290,7 @@ function renderLibrary() {
       const v = items.find((x) => x.id === b.dataset.deleteVideo);
       confirmDelete(
         "删除视频",
-        `将删除“${v.name}”及程序保存的视频副本、预览、全部分析轮次和关联分镜。最初选择的源文件不受影响。此操作不可撤销。`,
+        `将删除“${v.name}”及程序保存的视频副本、预览、全部分析轮次和关联的故事、公共资产和分镜。最初选择的源文件不受影响。此操作不可撤销。`,
         async () => {
           const r = await api("/videos/" + v.id, { method: "DELETE" });
           await refreshLibrary();
@@ -355,7 +355,12 @@ async function route() {
       $("detail-meta").textContent =
         `${time(video.duration)} · ${video.width} × ${video.height} · ${date(video.created_at)}`;
       $("detail-preview").src = "/api/videos/" + video.id + "/preview";
-      await refreshRounds();
+      const params = new URLSearchParams(hash.split("?")[1]);
+      await refreshRounds(params.get("round"));
+      if (generation === state.version) {
+        const view = params.get("view");
+        detailTab(view === "stories" ? "storyboard" : view === "calls" ? "calls" : "result");
+      }
     }
   } catch (e) {
     notice(e.message, true);
@@ -369,7 +374,7 @@ async function refreshRounds(preferred) {
   if (state.video?.id !== videoId) return;
   state.rounds = rounds;
   $("new-round").innerHTML =
-    icon("plus") + (rounds.length ? "重新分析" : "开始分析");
+    icon("plus") + (rounds.length ? "新一轮分析" : "开始分析");
   $("new-round").className = rounds.length ? "secondary" : "primary";
   const id = preferred || state.round?.id;
   const selected = rounds.find((r) => r.id === id) || rounds[0];
@@ -401,14 +406,16 @@ async function selectRound(id) {
     state.round = null;
     setRewriteAnalysis(null);
     $("round-state").innerHTML =
-      '<p class="muted">点击“新一轮分析”，开始理解这段视频。</p>';
+      '<p class="muted">点击“开始分析”，创建第一轮分析。</p>';
     $("continue-round").hidden = true;
     $("delete-round").hidden = true;
     $("analysis-result").innerHTML = empty(
       "准备好开始分析了",
       "每轮提交完整视频；有音轨时再单独识别完整音频。",
     );
-    $("round-calls").innerHTML = empty(
+    $("round-call-pages").hidden = true;
+    delete $("round-call-list").dataset.signature;
+    $("round-call-list").innerHTML = empty(
       "尚无模型调用",
       "新建分析轮次后，调用记录会出现在这里。",
     );
@@ -427,7 +434,7 @@ async function selectRound(id) {
   if (signature !== state.detailSignature) {
     state.detailSignature = signature;
     $("round-state").innerHTML =
-      `${badge(r.status)}${r.progress && r.progress !== names[r.status] ? "<p>" + esc(r.progress) + "</p>" : ""}${r.completed_roles.length ? `<p class="muted">已保留：${r.completed_roles.map((x) => roles[x]).join("、")}</p>` : ""}${r.error ? `<p class="error">${esc(r.error)}</p>` : ""}`;
+      `${r.progress && r.progress !== names[r.status] ? "<p>" + esc(r.progress) + "</p>" : ""}${r.completed_roles.length ? `<p class="muted">已保留：${r.completed_roles.map((x) => roles[x]).join("、")}</p>` : ""}${r.error ? `<p class="error">${esc(r.error)}</p>` : ""}`;
     renderAnalysis(r.analysis);
   }
   if (state.detailTab === "calls") await refreshRoundCalls();
@@ -447,13 +454,14 @@ function renderAnalysis(analysis) {
   }
   const r = analysis.result;
   $("analysis-result").innerHTML =
-    `<div class="section-heading"><div><div class="eyebrow">SOURCE INSIGHTS</div><h2>视频概述</h2></div><button id="use-analysis" class="primary">根据本轮生成分镜${icon("arrow")}</button></div><div class="analysis-stats"><span><strong>${r.shots.length}</strong> 个镜头</span><span><strong>${r.duration.toFixed(2)}</strong> 秒</span><span>${r.audio_status === "no_audio_track" ? "无音轨" : "已识别音轨"}</span></div><p class="summary">${esc(r.summary)}</p><h3>关键帧</h3><p class="muted">点击关键帧或镜头时间，定位原视频画面。</p><div class="keyframe-grid">${(analysis.keyframes || []).map((f, i) => `<button class="frame-button" data-seek="${f.time}" aria-label="定位到 ${stamp(f.time)}"><img src="/api/analyses/${esc(analysis.id)}/frames/${i}" alt="${stamp(f.time)} 关键帧" loading="lazy"><span>${stamp(f.time)}</span></button>`).join("")}</div><h3>镜头拆解</h3><div class="shot-list">${r.shots.map((s, i) => `<article class="shot-row"><div><span class="shot-number">镜头 ${String(i + 1).padStart(2, "0")}</span><button class="text-button" data-seek="${s.start}">${stamp(s.start)}–${stamp(s.end)}</button></div><div><p>${esc(s.description)}</p><dl class="shot-details"><dt>运镜</dt><dd>${esc(s.camera || "未提供")}</dd>${s.visible_text ? "<dt>画面文字</dt><dd>" + esc(s.visible_text) + "</dd>" : ""}</dl></div></article>`).join("")}</div><div class="transcript"><h3>对白转写</h3>${r.audio_status === "no_audio_track" ? "此视频不包含音轨。" : r.transcript.map((t) => (t.timing === "asr_sentence" ? `<div class="dialogue-row"><button class="text-button" data-seek="${t.start}" aria-label="定位对白 ${stamp(t.start)}">${stamp(t.start)}–${stamp(t.end)}</button><p>${esc(t.text)}</p></div>` : `<p class="muted">未提供时间戳</p><p>${esc(t.text || "未识别到可理解的对白。")}</p>`)).join("") || "未识别到可理解的对白。"}</div><p class="muted timing-note">${esc(r.timing_note)}</p>${r.uncertainties.length ? '<aside class="uncertainties"><h3>分析不确定项</h3><ul>' + r.uncertainties.map((v) => "<li>" + esc(v) + "</li>").join("") + "</ul></aside>" : ""}`;
+    `<div class="section-heading"><div><div class="eyebrow">SOURCE INSIGHTS</div><h2>视频概述</h2></div><button id="use-analysis" class="primary">根据本轮改写故事${icon("arrow")}</button></div><div class="analysis-stats"><span><strong>${r.shots.length}</strong> 个镜头</span><span><strong>${r.duration.toFixed(2)}</strong> 秒</span><span>${r.audio_status === "no_audio_track" ? "无音轨" : "已识别音轨"}</span></div><p class="summary">${esc(r.summary)}</p><div><button class="text-button" data-jump="analysis-shots">镜头拆解</button> <button class="text-button" data-jump="analysis-dialogue">对白转写</button></div><h3>关键帧</h3><p class="muted">点击关键帧或镜头时间，定位原视频画面。</p><div class="keyframe-grid">${(analysis.keyframes || []).map((f, i) => `<button class="frame-button" data-seek="${f.time}" aria-label="定位到 ${stamp(f.time)}"><img src="/api/analyses/${esc(analysis.id)}/frames/${i}" alt="${stamp(f.time)} 关键帧" loading="lazy"><span>${stamp(f.time)}</span></button>`).join("")}</div><h3 id="analysis-shots" tabindex="-1">镜头拆解</h3><div class="shot-list">${r.shots.map((s, i) => `<article class="shot-row"><div><span class="shot-number">镜头 ${String(i + 1).padStart(2, "0")}</span><button class="text-button" data-seek="${s.start}">${stamp(s.start)}–${stamp(s.end)}</button></div><div><p>${esc(s.description)}</p><dl class="shot-details"><dt>运镜</dt><dd>${esc(s.camera || "未提供")}</dd>${s.visible_text ? "<dt>画面文字</dt><dd>" + esc(s.visible_text) + "</dd>" : ""}</dl></div></article>`).join("")}</div><div class="transcript"><h3 id="analysis-dialogue" tabindex="-1">对白转写</h3>${r.audio_status === "no_audio_track" ? "此视频不包含音轨。" : r.transcript.map((t) => (t.timing === "asr_sentence" ? `<div class="dialogue-row"><button class="text-button" data-seek="${t.start}" aria-label="定位对白 ${stamp(t.start)}">${stamp(t.start)}–${stamp(t.end)}</button><p>${esc(t.text)}</p></div>` : `<p class="muted">未提供时间戳</p><p>${esc(t.text || "未识别到可理解的对白。")}</p>`)).join("") || "未识别到可理解的对白。"}</div><p class="muted timing-note">${esc(r.timing_note)}</p>${r.uncertainties.length ? '<aside class="uncertainties"><h3>分析不确定项</h3><ul>' + r.uncertainties.map((v) => "<li>" + esc(v) + "</li>").join("") + "</ul></aside>" : ""}`;
   $("use-analysis").onclick = () => {
     detailTab("storyboard");
     $("rewrite-brief").open = true;
     $("rewrite-instruction").focus();
   };
   delegateClicks($("analysis-result"), {
+    "[data-jump]": b => { const heading = $(b.dataset.jump); heading.focus(); heading.scrollIntoView(); },
     "[data-seek]": (b) => {
       const player = $("detail-preview");
       player.currentTime = Number(b.dataset.seek);
@@ -486,7 +494,7 @@ $("delete-round").onclick = () => {
   const id = state.round.id;
   confirmDelete(
     "删除分析轮次",
-    "将删除当前轮次、调用记录及其关联分镜结果。原视频和其他轮次将保留。此操作不可撤销。",
+    "将删除当前轮次、调用记录及其关联的故事、公共资产和分镜结果。原视频和其他轮次将保留。此操作不可撤销。",
     async () => {
       const r = await api("/rounds/" + id, { method: "DELETE" });
       state.round = null;
@@ -497,10 +505,12 @@ $("delete-round").onclick = () => {
   );
 };
 function detailTab(tab) {
+  if (state.detailTab === "storyboard" && tab !== "storyboard") leaveAssetPage();
   state.detailTab = tab;
+  saveStoryLocation();
   document.title =
     (tab === "storyboard"
-      ? "分镜提示词"
+      ? "改写故事"
       : tab === "calls"
         ? "本轮调用"
         : "视频分析") + " · VideoReplicator";
@@ -525,7 +535,7 @@ function renderCalls(target, data) {
         "还没有调用记录",
         "开始分析后，可在这里查看每次模型请求。旧版任务未记录的耗时与请求信息不会补造。",
       )
-    : `<div class="table-wrap"><table class="call-table"><thead><tr><th>模型 / 阶段</th><th>开始时间</th><th>状态</th><th>耗时</th><th>Token 用量</th><th></th></tr></thead><tbody>${data.items.map((c) => `<tr><td><div class="call-model">${esc(c.model)}</div>${c.source ? `<a class="call-source" href="#video/${esc(c.source.id)}">${esc(c.source.name)}</a>` : ""}<div class="call-secondary">${roles[c.role] || esc(c.role)} · 第 ${c.attempt} 次请求</div></td><td><span class="call-mobile-label">开始时间</span>${date(c.started_at)}</td><td>${badge(c.status)}${c.http_status ? `<div class="call-secondary">HTTP ${c.http_status}</div>` : ""}</td><td><span class="call-mobile-label">耗时</span>${c.elapsed_seconds == null ? "—" : c.elapsed_seconds.toFixed(1) + "s"}</td><td><span class="call-mobile-label">Token</span>${c.usage?.total_tokens ?? "—"}</td><td><button class="text-button" data-call="${esc(c.id)}" data-job="${esc(c.job_id)}">查看详情</button></td></tr>`).join("")}</tbody></table></div>`;
+    : `<div class="table-wrap"><table class="call-table"><thead><tr><th>阶段 / 模型</th><th>开始时间</th><th>状态</th><th>耗时</th><th>Token 用量</th><th></th></tr></thead><tbody>${data.items.map((c) => `<tr><td><div class="call-model">${roles[c.role] || esc(c.role)}</div>${c.source ? `<a class="call-source" href="#video/${esc(c.source.id)}">${esc(c.source.name)}</a>` : ""}<div class="call-secondary">${esc(c.model)} · 第 ${c.attempt} 次请求</div></td><td><span class="call-mobile-label">开始时间</span>${date(c.started_at)}</td><td>${badge(c.status)}${c.http_status >= 400 ? `<div class="call-secondary">HTTP ${c.http_status}</div>` : ""}</td><td><span class="call-mobile-label">耗时</span>${c.elapsed_seconds == null ? "—" : c.elapsed_seconds.toFixed(1) + "s"}</td><td><span class="call-mobile-label">Token</span>${c.usage?.total_tokens ?? "—"}</td><td><button class="text-button" data-call="${esc(c.id)}" data-job="${esc(c.job_id)}">查看详情</button></td></tr>`).join("")}</tbody></table></div>`;
   delegateClicks(target, {
     "[data-call]": (b) =>
       action(b, async () => {
@@ -569,15 +579,32 @@ async function refreshCalls() {
   $("call-prev").disabled = data.page <= 1;
   $("call-next").disabled = data.page >= data.pages;
 }
+let callRoundId = null, roundCallPage = 1;
 async function refreshRoundCalls() {
-  if (!state.round) {
-    renderCalls($("round-calls"), { items: [] });
+  const id = state.round?.id;
+  if (callRoundId !== id) {
+    callRoundId = id;
+    roundCallPage = 1;
+    $("round-call-pages").hidden = true;
+    $("round-call-list").replaceChildren();
+    delete $("round-call-list").dataset.signature;
+  }
+  if (!id) {
+    renderCalls($("round-call-list"), { items: [] });
     return;
   }
-  const id = state.round.id;
-  const data = await api("/calls?job_id=" + id + "&page_size=100");
-  if (state.round?.id === id) renderCalls($("round-calls"), data);
+  const page = roundCallPage;
+  const data = await api("/rounds/" + id + "/calls?page=" + page);
+  if (state.round?.id !== id || roundCallPage !== page) return;
+  roundCallPage = data.page;
+  renderCalls($("round-call-list"), data);
+  $("round-call-pages").hidden = data.pages <= 1;
+  $("round-call-info").textContent = `共 ${data.total} 次调用 · 第 ${data.page} / ${data.pages} 页`;
+  $("round-call-prev").disabled = data.page <= 1;
+  $("round-call-next").disabled = data.page >= data.pages;
 }
+$("round-call-prev").onclick = () => { roundCallPage--; action(null, refreshRoundCalls); };
+$("round-call-next").onclick = () => { roundCallPage++; action(null, refreshRoundCalls); };
 $("refresh-calls").onclick = () => action($("refresh-calls"), refreshCalls);
 $("call-prev").onclick = () =>
   action(null, async () => {

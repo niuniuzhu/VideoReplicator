@@ -44,10 +44,14 @@ class Config:
             raise ValueError(f"models.{role}.base_url 必须是无凭据、无查询参数的 HTTP(S) 地址")
         key = os.environ.get(item.get("api_key_env", ""), "") or item.get("api_key", "")
         item["api_key"] = key
+        if role == "image":
+            item.setdefault("endpoint", "images/generations")
+            item.setdefault("retries", 0)
         prompt_file = item.get("system_prompt_file", "")
-        if not prompt_file:
+        if not prompt_file and role != "image":
             raise ValueError(f"models.{role}.system_prompt_file 未设置")
-        item["system_prompt"] = (self.path.parent / prompt_file).read_text(encoding="utf-8")
+        if prompt_file:
+            item["system_prompt"] = (self.path.parent / prompt_file).read_text(encoding="utf-8")
         if not 1 <= float(item.get("timeout_seconds", 180)) <= 1800:
             raise ValueError("模型 timeout_seconds 必须在 1–1800 之间")
         if not 0 <= int(item.get("retries", 2)) <= 5:

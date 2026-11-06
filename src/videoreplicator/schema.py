@@ -1,4 +1,5 @@
 import json
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -56,6 +57,7 @@ class Analysis(VisualResult):
 
 
 class PromptShot(StrictModel):
+    asset_indices: list[Annotated[int, Field(ge=0, strict=True)]] = Field(default_factory=list, description="Zero-based indices of the saved story assets depicted in this shot.")
     start: float = Field(ge=0)
     end: float = Field(gt=0)
     description: str = Field(min_length=1)
@@ -76,6 +78,19 @@ class PromptClip(StrictModel):
         if any(s.source_end <= s.source_start for s in self.shots):
             raise ValueError("来源镜头时间无效")
         return self
+
+
+class StoryAsset(StrictModel):
+    kind: Literal["character", "scene", "prop"]
+    name: str = Field(min_length=1)
+    design: str = Field(min_length=1)
+
+
+class Story(StrictModel):
+    title: str = Field(min_length=1)
+    narrative: str = Field(min_length=1)
+    visual_style: str = Field(min_length=1)
+    assets: list[StoryAsset] = Field(min_length=1)
 
 
 class FullScript(StrictModel):

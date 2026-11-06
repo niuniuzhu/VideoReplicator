@@ -81,6 +81,13 @@ class Store:
                 );
             """)
 
+            # Earlier story-linked boards were indexed under their analysis.
+            con.execute("""UPDATE records SET parent_id=json_extract(payload,'$.story_id'),
+                payload=json_remove(json_set(payload,'$.parent_id',json_extract(payload,'$.story_id')),
+                                    '$.story_id','$.instruction')
+                WHERE kind='storyboard' AND json_extract(payload,'$.story_id') IN
+                    (SELECT id FROM records WHERE kind='story')""")
+
     @contextmanager
     def connect(self):
         con = sqlite3.connect(self.db, timeout=30)
@@ -96,6 +103,13 @@ class Store:
         record = {"id": record_id or identifier(kind), "kind": kind,
                   "parent_id": parent_id, "created_at": now(), **payload}
         with self.connect() as con:
+            if kind in ("story", "storyboard"):
+                con.execute("BEGIN IMMEDIATE")
+                count = con.execute("SELECT count(*) FROM records WHERE parent_id=? AND kind=?", (parent_id, kind)).fetchone()[0]
+                counter = "$." + kind + "_counter"
+                previous = con.execute("SELECT json_extract(payload, ?) FROM records WHERE id=?", (counter, parent_id)).fetchone()
+                record["version_number"] = max(count, previous[0] or 0) + 1
+                con.execute("UPDATE records SET payload=json_set(payload, ?, ?) WHERE id=?", (counter, record["version_number"], parent_id))
             con.execute("INSERT INTO records VALUES (?, ?, ?, ?, ?)",
                         (record["id"], kind, parent_id, record["created_at"], json.dumps(record, ensure_ascii=False)))
         return record
@@ -128,21 +142,62 @@ class Store:
         job_id = identifier("job")
         stamp = now()
         with self.connect() as con:
-            if kind == "rewrite":
+            if kind in ("story", "rewrite", "asset"):
                 con.execute("BEGIN IMMEDIATE")
-                if not con.execute("SELECT id FROM records WHERE id=? AND kind='analysis'", (request["analysis_id"],)).fetchone():
-                    raise KeyError("分析结果不存在")
-                if con.execute("SELECT id FROM jobs WHERE kind='rewrite' AND json_extract(request, '$.analysis_id')=? AND status IN ('queued','running')", (request["analysis_id"],)).fetchone():
-                    raise ValueError("此分析结果已有等待或执行中的分镜生成任务")
+                owner_kind = "analysis" if kind == "story" else "story"
+                owner_key = owner_kind + "_id"
+                owner = request[owner_key]
+                if kind == "rewrite":
+                    for index, image_id in request.get("selected_images", {}).items():
+                        if not con.execute("""SELECT 1 FROM records WHERE kind='asset' AND id=? AND parent_id=?
+                                AND json_extract(payload,'$.asset_index')=?""", (image_id, owner, int(index))).fetchone():
+                            raise ValueError("分镜参考图已删除，请重新生成分镜")
+                if not con.execute("SELECT id FROM records WHERE id=? AND kind=?", (owner, owner_kind)).fetchone():
+                    raise KeyError("上级记录不存在")
+                if con.execute("""SELECT id FROM jobs WHERE kind=? AND json_extract(request, ?)=? AND json_extract(request, '$.asset_index') IS ?
+                        AND status IN ('queued','running')""",
+                        (kind, "$." + owner_key, owner, request.get("asset_index"))).fetchone():
+                    raise ValueError("已有相同类型的任务在排队或处理中")
             con.execute("INSERT INTO jobs VALUES (?, ?, 'queued', ?, ?, '', ?, NULL, NULL, ?)",
                         (job_id, kind, stamp, stamp, json.dumps(request, ensure_ascii=False), retry_of))
         return self.job(job_id)
 
-    def storyboard_jobs(self, analysis_id):
-        self.get(analysis_id, "analysis")
+    def child_jobs(self, owner_id, kind):
+        owner_kind = "analysis" if kind == "story" else "story"
+        self.get(owner_id, owner_kind)
         with self.connect() as con:
-            rows = con.execute("SELECT * FROM jobs WHERE kind='rewrite' AND json_extract(request, '$.analysis_id')=? ORDER BY created_at DESC, id DESC", (analysis_id,)).fetchall()
+            rows = con.execute("""SELECT * FROM jobs WHERE kind=? AND json_extract(request, ?)=?
+                ORDER BY created_at DESC, id DESC""", (kind, "$." + owner_kind + "_id", owner_id)).fetchall()
         return [decode_job(row) for row in rows]
+
+    def board_versions(self, story_id):
+        with self.connect() as con:
+            rows = con.execute("""SELECT id, created_at, json_extract(payload,'$.job_id') AS job_id,
+                json_extract(payload,'$.version_number') AS version_number,
+                json_extract(payload,'$.result.title') AS title,
+                json_extract(payload,'$.selected_images') AS selected_images FROM records
+                WHERE parent_id=? AND kind='storyboard' ORDER BY created_at DESC, id DESC""", (story_id,))
+            return [{**dict(row), "selected_images": json.loads(row["selected_images"] or "{}")} for row in rows]
+
+    def select_image(self, story_id, index, image_id):
+        with self.connect() as con:
+            con.execute("BEGIN IMMEDIATE")
+            candidate = con.execute("""SELECT id FROM records WHERE id=? AND parent_id=? AND kind='asset'
+                    AND json_extract(payload,'$.asset_index')=?""", (image_id, story_id, index)).fetchone()
+            if not candidate:
+                raise ValueError("候选图不属于此故事的这项资产")
+            con.execute("UPDATE records SET payload=json_set(payload, ?, ?) WHERE id=? AND kind='story'",
+                        (f'$.selected_images."{index}"', image_id, story_id))
+        return {"selected": image_id}
+
+    def deselect_image(self, story_id, index, image_id):
+        key = f'$.selected_images."{index}"'
+        with self.connect() as con:
+            changed = con.execute("""UPDATE records SET payload=json_remove(payload, ?)
+                WHERE kind='story' AND id=? AND json_extract(payload, ?)=?""", (key, story_id, key, image_id))
+            if not changed.rowcount:
+                raise ValueError("这张图已不是当前选用的图片，请刷新后重试")
+        return {"selected": None}
 
     def job(self, job_id):
         with self.connect() as con:
@@ -235,14 +290,28 @@ class Store:
             items.append(item)
         return {"items": items, "total": total, "page": page, "page_size": page_size, "pages": pages}
 
-    def calls(self, job_id=None, page=1, page_size=20):
+    def calls(self, job_id=None, page=1, page_size=20, *, round_id=None):
         if page < 1 or not 1 <= page_size <= 100:
             raise ValueError("分页参数无效")
-        if job_id:
+        if round_id:
+            if self.job(round_id)["kind"] != "analyze":
+                raise ValueError("不是分析轮次")
+            with self.connect() as con:
+                rows = con.execute("""WITH analyses AS (
+                        SELECT id FROM records WHERE kind='analysis' AND json_extract(payload,'$.job_id')=?
+                    ), stories AS (
+                        SELECT id FROM records WHERE kind='story' AND parent_id IN (SELECT id FROM analyses)
+                    )
+                    SELECT id FROM jobs WHERE id=? OR json_extract(request,'$.analysis_id') IN (SELECT id FROM analyses)
+                        OR json_extract(request,'$.story_id') IN (SELECT id FROM stories)""", (round_id, round_id)).fetchall()
+            paths = (p for row in rows for p in (self.root / "jobs" / row["id"] / "calls").glob("*.json"))
+        elif job_id:
             self.job(job_id)
-        pattern = f"jobs/{job_id}/calls/*.json" if job_id else "jobs/*/calls/*.json"
+            paths = (self.root / "jobs" / job_id / "calls").glob("*.json")
+        else:
+            paths = self.root.glob("jobs/*/calls/*.json")
         entries = []
-        for path in self.root.glob(pattern):
+        for path in paths:
             item = json.loads(path.read_text(encoding="utf-8"))
             item["job_id"] = path.parent.parent.name
             if item["status"] == "running" and self.job(item["job_id"])["status"] not in ("running", "queued"):

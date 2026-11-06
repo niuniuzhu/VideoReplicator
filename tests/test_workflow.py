@@ -61,6 +61,8 @@ class WorkflowTest(unittest.TestCase):
             self.assertIn(b'qwen-audio-3.1-asr-flash', request.content)
             return httpx.Response(200, json={"text": "你好，咖啡。"})
         payload = json.loads(request.content)
+        if request.url.path.endswith("/images/generations"):
+            return httpx.Response(200, json={"data": [{"b64_json": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII="}]})
         if "input" in payload:
             self.assertTrue(payload["input"]["messages"][-1]["content"][0]["input_audio"]["data"].startswith("data:audio/wav;base64,"))
             return httpx.Response(200, json={"output": {"text": "你好，咖啡。"}})
@@ -81,8 +83,13 @@ class WorkflowTest(unittest.TestCase):
             self.assertEqual(content[0]["type"], "input_audio")
             self.assertEqual(content[0]["input_audio"]["format"], "wav")
             answer = "你好，咖啡。"
-        else:
+        elif any(x.get("text", "").startswith('{"instruction"') for x in content):
             prompt = json.loads(next(x["text"] for x in content if x.get("text", "").startswith('{"instruction"')))
+            subject = prompt["instruction"]
+            answer = json.dumps({"title": "咖啡广告", "narrative": subject, "visual_style": "warm light",
+                                 "assets": [{"kind": "prop", "name": "cup", "design": subject}]})
+        else:
+            prompt = json.loads(next(x["text"] for x in content if x.get("text", "").startswith('{"story_id"')))
             duration = prompt["target_total_duration"]
             answer = json.dumps({"title": "咖啡广告", "summary": "替换产品，保留运镜", "visual_context": "A white ceramic coffee cup in warm light.",
                 "target_duration": duration, "shots": [{"start": i*duration/2, "end": (i+1)*duration/2,
@@ -99,6 +106,10 @@ class WorkflowTest(unittest.TestCase):
     def import_video(self):
         return self.execute(self.service.store.enqueue("import", {"path": str(self.video)}))
 
+    def storyboard_job(self, analysis_id, instruction="", target_duration=None):
+        story = self.execute(self.service.enqueue_story(analysis_id, instruction, target_duration))
+        return self.service.enqueue_from_story(story["id"])
+
     def test_full_pipeline_persistence_revision_export(self):
         video = self.import_video()
         self.assertEqual(self.service.store.resolve(video["path"]).read_bytes(), self.video.read_bytes())
@@ -107,9 +118,9 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(len(analysis["result"]["transcript"]), 1)
         self.assertEqual(analysis["result"]["transcript"][0]["end"], video["duration"])
         self.assertEqual(len(self.requests), 2)
-        storyboard = self.execute(self.service.enqueue_rewrite(analysis["id"], "将产品替换成咖啡"))
+        storyboard = self.execute(self.storyboard_job(analysis["id"], "将产品替换成咖啡"))
         self.assertEqual(len(storyboard["result"]["clips"]), 2)
-        self.assertEqual(len(self.requests), 3)
+        self.assertEqual(len(self.requests), 4)
         self.assertEqual(len(storyboard["full_script"]["shots"]), 2)
         self.assertIn("integrated_multimodal_description:", self.service.export(storyboard["id"], "txt"))
         self.assertIn("overall_soundscape:", self.service.export(storyboard["id"], "markdown"))
@@ -290,32 +301,34 @@ class WorkflowTest(unittest.TestCase):
         second = self.execute(self.service.enqueue_analysis(video["id"]))
         with TestClient(create_app(self.config_path, start_worker=False)) as web:
             headers = {"X-VideoReplicator": "1"}
-            url = f"/api/analyses/{first['id']}/storyboards"
-            self.assertEqual(web.get(url).json(), [])
-            response = web.post("/api/storyboards", headers=headers, json={"analysis_id": first["id"], "instruction": "Make a coffee commercial", "target_duration": 2})
+            self.assertEqual(web.post("/api/storyboards", headers=headers, json={"analysis_id": first["id"]}).status_code, 404)
+            story = self.execute(self.service.enqueue_story(first["id"], "Make a coffee commercial"))
+            endpoint = f"/api/stories/{story['id']}/storyboards"
+            url = f"/api/stories/{story['id']}/workspace"
+            response = web.post(endpoint, headers=headers)
             self.assertEqual(response.status_code, 202)
             job = response.json()
-            self.assertEqual(web.post("/api/storyboards", headers=headers, json={"analysis_id": first["id"], "instruction": "duplicate"}).status_code, 400)
-            self.assertEqual(web.get(url).json()[0]["id"], job["id"])
-            self.assertEqual(web.get(f"/api/analyses/{second['id']}/storyboards").json(), [])
+            self.assertEqual(web.post(endpoint, headers=headers).status_code, 400)
+            self.assertEqual(web.get(url).json()["board_jobs"][0]["id"], job["id"])
+            self.assertEqual(web.get(f"/api/analyses/{second['id']}/stories").json()["stories"], [])
             record = self.execute(job)
             result = web.get(f"/api/records/{record['id']}").json()
-            self.assertEqual(result["parent_id"], first["id"])
+            self.assertEqual(result["parent_id"], story["id"])
             self.assertEqual(len(result["h3_prompts"]), 2)
             self.assertTrue(all(p.startswith("integrated_multimodal_description: [Shot 1]") for p in result["h3_prompts"]))
-            failed = self.service.enqueue_rewrite(first["id"], "Second brief")
+            failed = self.service.enqueue_from_story(story["id"])
             self.fail_status = 401
             self.assertEqual(self.service.run_until(failed["id"])["status"], "failed")
             self.fail_status = None
             retry = web.post(f"/api/jobs/{failed['id']}/retry", headers=headers).json()
             self.execute(retry)
-            history = web.get(url).json()
+            history = web.get(url).json()["board_jobs"]
             self.assertEqual(len(history), 3)
             self.assertEqual(history[0]["retry_of"], failed["id"])
-            self.assertEqual(history[0]["request"]["instruction"], "Second brief")
-            self.assertEqual(web.get(f"/api/analyses/{second['id']}/storyboards").json(), [])
-            self.assertEqual(web.get(f"/api/analyses/{video['id']}/storyboards").status_code, 400)
-            self.assertEqual(web.get("/api/analyses/analysis_missing/storyboards").status_code, 404)
+            self.assertEqual(history[0]["request"]["story_id"], story["id"])
+            self.assertEqual(web.get(f"/api/analyses/{second['id']}/stories").json()["stories"], [])
+            self.assertEqual(web.get(f"/api/stories/{video['id']}/workspace").status_code, 400)
+            self.assertEqual(web.get("/api/stories/story_missing/workspace").status_code, 404)
 
     def test_timestamps_persist_backfill_and_rewrite_evidence(self):
         content = self.config_path.read_text(encoding="utf-8").replace('protocol = "chat_completions"', 'protocol = "dashscope"')
@@ -332,8 +345,8 @@ class WorkflowTest(unittest.TestCase):
         video = self.import_video()
         analysis = self.execute(self.service.enqueue_analysis(video["id"]))
         self.assertEqual([t["start"] for t in analysis["result"]["transcript"]], [.2, 1.2])
-        self.execute(self.service.enqueue_rewrite(analysis["id"], "Preserve dialogue"))
-        payload = json.loads(self.requests[-1].content)
+        self.execute(self.storyboard_job(analysis["id"], "Preserve dialogue"))
+        payload = json.loads(self.requests[-2].content)
         evidence = json.loads(next(c["text"] for c in payload["messages"][1]["content"] if c.get("text", "").startswith('{"instruction"')))["source_evidence"]
         self.assertEqual([t["start"] for t in evidence["transcript"]], [.2, 1.2])
         analysis["result"]["transcript"] = [{"start": 0, "end": 2, "text": "你好。再见。", "timing": "whole_audio"}]
@@ -350,7 +363,7 @@ class WorkflowTest(unittest.TestCase):
         analysis = self.execute(self.service.enqueue_analysis(video["id"]))
         with TestClient(create_app(self.config_path, start_worker=False)) as web:
             for extra in ({}, {"instruction": "   "}):
-                response = web.post('/api/storyboards', headers={"X-VideoReplicator": "1"},
+                response = web.post('/api/stories', headers={"X-VideoReplicator": "1"},
                                     json={"analysis_id": analysis["id"], **extra})
                 self.assertEqual(response.status_code, 202)
                 job = response.json()
@@ -361,11 +374,77 @@ class WorkflowTest(unittest.TestCase):
                 prompt = json.loads(next(c['text'] for c in payload['messages'][1]['content'] if c.get('text','').startswith('{"instruction"')))
                 self.assertIn('Preserve the original plot', prompt['instruction'])
 
+    def test_assets_and_storyboards_use_selected_saved_version_after_restart(self):
+        video = self.import_video()
+        analysis = self.execute(self.service.enqueue_analysis(video["id"]))
+        headers = {"X-VideoReplicator": "1"}
+        with TestClient(create_app(self.config_path, start_worker=False)) as web:
+            stories = [self.execute(web.post("/api/stories", headers=headers, json={
+                "analysis_id": analysis["id"], "instruction": brief}).json())
+                for brief in ("A dog at the door", "A man in an office")]
+            self.assertEqual(self.service.store.list("storyboard"), [])
+        self.service = Service(self.config)
+        with TestClient(create_app(self.config_path, start_worker=False)) as web:
+            story, other = stories
+            base = "/api/stories/" + story["id"]
+            history = web.get("/api/analyses/" + analysis["id"] + "/stories").json()
+            self.assertEqual([s["id"] for s in history["stories"]], [other["id"], story["id"]])
+            job = web.post(base + "/assets/0", headers=headers).json()
+            self.assertEqual(web.post(base + "/assets/0", headers=headers).status_code, 400)
+            self.assertEqual(web.post(base + "/assets/1", headers=headers).status_code, 400)
+            image = self.execute(job)
+            self.assertEqual(image["parent_id"], story["id"])
+            self.assertIn(story["instruction"], json.loads(self.requests[-1].content)["prompt"])
+            self.assertTrue(web.get("/api/assets/" + image["id"] + "/image").content.startswith(b"\x89PNG"))
+            board = self.execute(web.post(base + "/storyboards", headers=headers).json())
+            self.assertEqual(board["parent_id"], story["id"])
+            reports = web.get(f"/api/rounds/{analysis['job_id']}/calls").json()
+            self.assertEqual({c["job_id"] for c in reports["items"]},
+                {analysis["job_id"], job["id"], board["job_id"], *(s["origin_job_id"] for s in stories)})
+            content = json.loads(self.requests[-1].content)["messages"][1]["content"]
+            self.assertEqual(json.loads(content[-1]["text"])["story"], story["result"])
+            self.assertNotIn(other["instruction"], json.dumps(content))
+            self.assertFalse(any(c["type"] == "image_url" for c in content))
+            another = self.execute(self.service.enqueue_analysis(video["id"]))
+            separate = web.get(f"/api/rounds/{another['job_id']}/calls").json()
+            self.assertEqual({c["job_id"] for c in separate["items"]}, {another["job_id"]})
+            pick = f"/assets/0/select/{image['id']}"
+            self.assertEqual(web.post(f"/api/stories/{other['id']}" + pick, headers=headers).status_code, 400)
+            self.assertEqual(web.post(base + pick, headers=headers).status_code, 200)
+            next_job = web.post(base + "/storyboards", headers=headers).json()
+            self.assertEqual(web.delete("/api/assets/" + image["id"], headers=headers).status_code, 400)
+            self.assertEqual(web.delete(base, headers=headers).status_code, 400)
+            self.assertEqual(web.delete(base + pick, headers=headers).status_code, 200)
+            second_board = self.execute(next_job)
+            self.assertEqual(second_board["selected_images"], {"0": image["id"]})
+            self.assertEqual(second_board["version_number"], 2)
+            self.assertTrue(any(c["type"] == "image_url" for c in json.loads(self.requests[-1].content)["messages"][1]["content"]))
+            workspace = web.get(base + "/workspace").json()
+            self.assertEqual(workspace["selected_images"], {})
+            self.assertEqual(workspace["boards"][0]["selected_images"], {"0": image["id"]})
+            self.assertEqual(web.delete("/api/assets/" + image["id"], headers=headers).status_code, 400)
+            self.assertEqual(self.execute(web.post(base + "/storyboards", headers=headers).json())["selected_images"], {})
+            spare = self.execute(web.post(base + "/assets/0", headers=headers).json())
+            self.assertEqual(web.post(base + pick, headers=headers).status_code, 200)
+            self.assertEqual(web.post(base + "/assets/0/select/" + spare["id"], headers=headers).status_code, 200)
+            self.assertEqual(web.delete(base + pick, headers=headers).status_code, 400)
+            self.assertEqual(web.get(base + "/workspace").json()["selected_images"], {"0": spare["id"]})
+            self.assertEqual(web.delete("/api/assets/" + spare["id"], headers=headers).status_code, 200)
+            workspace = web.get(base + "/workspace").json()
+            self.assertEqual(workspace["selected_images"], {})
+            self.assertEqual([a["id"] for a in workspace["images"]], [image["id"]])
+            self.assertFalse(self.service.store.resolve(spare["path"]).exists())
+            self.assertEqual(web.delete(base, headers=headers).status_code, 200)
+            self.assertEqual(web.get(base + "/workspace").status_code, 404)
+            self.assertEqual(web.get(f"/api/assets/{image['id']}/image").status_code, 404)
+            self.assertEqual(web.get(f"/api/stories/{other['id']}/workspace").status_code, 200)
+            self.assertEqual(web.get(f"/api/records/{analysis['id']}").status_code, 200)
+
     def test_delete_only_storyboard_preserves_analysis(self):
         video = self.import_video()
         analysis = self.execute(self.service.enqueue_analysis(video['id']))
-        first = self.execute(self.service.enqueue_rewrite(analysis['id']))
-        second = self.execute(self.service.enqueue_rewrite(analysis['id']))
+        first = self.execute(self.storyboard_job(analysis['id']))
+        second = self.execute(self.storyboard_job(analysis['id']))
         self.service.delete('storyboard', first['job_id'])
         with self.assertRaises(KeyError):
             self.service.store.get(first['id'])
@@ -380,25 +459,25 @@ class WorkflowTest(unittest.TestCase):
         count = len(self.requests)
         with TestClient(create_app(self.config_path, start_worker=False)) as web:
             for duration in (0, -1, 1.5, 2.0, True, '2', '1e2', 601):
-                response = web.post('/api/storyboards', headers={'X-VideoReplicator': '1'},
+                response = web.post('/api/stories', headers={'X-VideoReplicator': '1'},
                     json={'analysis_id': analysis['id'], 'target_duration': duration})
                 self.assertIn(response.status_code, (400, 422), duration)
                 with self.assertRaises(ValueError):
-                    self.service.enqueue_rewrite(analysis['id'], target_duration=duration)
+                    self.service.enqueue_story(analysis['id'], target_duration=duration)
         self.assertEqual(len(self.requests), count)
-        self.assertEqual(self.service.store.storyboard_jobs(analysis['id']), [])
+        self.assertEqual(self.service.store.child_jobs(analysis['id'], "story"), [])
 
     def test_partition_failure_preserves_script_and_retry_makes_no_model_call(self):
         video = self.import_video()
         analysis = self.execute(self.service.enqueue_analysis(video['id']))
-        job = self.service.enqueue_rewrite(analysis['id'], target_duration=4)
+        job = self.storyboard_job(analysis['id'], target_duration=4)
         failed = self.service.run_until(job['id'])
         self.assertEqual(failed['status'], 'failed')
         self.assertIn('不能自动截断镜头', failed['error'])
         original = self.config.data / 'jobs' / job['id'] / 'full-script.json'
         self.assertTrue(original.exists())
         count = len(self.requests)
-        self.assertEqual(count, 3)
+        self.assertEqual(count, 4)
         self.config_path.write_text(self.config_path.read_text(encoding='utf-8').replace('clip_seconds = 1', 'clip_seconds = 3'), encoding='utf-8')
         result = self.execute(self.service.retry(job['id']))
         self.assertEqual(len(self.requests), count)
@@ -409,7 +488,7 @@ class WorkflowTest(unittest.TestCase):
         video = self.import_video()
         first_job = self.service.enqueue_analysis(video["id"])
         analysis = self.execute(first_job)
-        storyboard = self.execute(self.service.enqueue_rewrite(analysis["id"], "coffee"))
+        storyboard = self.execute(self.storyboard_job(analysis["id"], "coffee"))
         second_job = self.service.enqueue_analysis(video["id"])
         with self.assertRaises(ValueError):
             self.service.delete("video", video["id"])

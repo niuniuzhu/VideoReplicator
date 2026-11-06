@@ -200,30 +200,39 @@
             ><div class="round-actions"
               ><button id="continue-round" class="primary" hidden
                 ><svg><use href="#i-refresh" /></svg>继续分析</button
-              ><button id="delete-round" class="danger secondary" hidden
-                ><svg><use href="#i-trash" /></svg>删除该轮次</button
+              ><details class="round-more"><summary>更多</summary><button id="delete-round" class="danger secondary" hidden
+                ><svg><use href="#i-trash" /></svg>删除该轮次</button></details
               ></div
             ></section
           ></div
         ><div class="detail-tabs" role="group" aria-label="分析详情内容"
           ><button id="tab-result" aria-pressed="true">分析结果</button
-          ><button id="tab-storyboard" aria-pressed="false">分镜提示词</button
+          ><button id="tab-storyboard" aria-pressed="false">改写故事</button
           ><button id="tab-round-calls" aria-pressed="false"
             >本轮调用</button
           ></div
         ><section id="analysis-result" class="panel"></section
-        ><section id="round-calls" hidden></section>
-        <section id="storyboard-panel" hidden aria-label="分镜提示词">
+        ><section id="round-calls" hidden><div id="round-call-list"></div>
+          <div id="round-call-pages" class="pagination" hidden>
+            <span id="round-call-info"></span><div><button id="round-call-prev" class="secondary">上一页</button>
+            <button id="round-call-next" class="secondary">下一页</button></div>
+          </div></section>
+        <section id="storyboard-panel" hidden aria-label="改写故事">
           <div id="rewrite-unavailable" class="empty"
             ><h2>先选择已完成的分析轮次</h2
             ><p
-              >使用上方“分析轮次”切换结果，分析成功后即可生成分镜提示词。</p
+              >使用上方“分析轮次”切换结果，分析成功后即可改写故事。</p
             ></div
           >
           <div id="rewrite-workspace" hidden>
             <div class="rewrite-layout">
-              <section class="panel rewrite-brief" id="rewrite-brief">
-                <h2>生成分镜提示词</h2>
+              <div id="story-tasks"></div>
+              <section class="rewrite-output" aria-label="生成记录与结果">
+                <section class="panel" aria-label="故事版本">
+                  <div class="version-tools">
+                    <div><label for="story-select">故事版本</label><select id="story-select" disabled></select></div>
+              <details class="rewrite-brief" id="rewrite-brief" open>
+                <summary>新建版本</summary>
                 <p class="muted" id="rewrite-source"></p>
                 <form id="rewrite-form">
                   <label for="rewrite-instruction">改写要求（可选）</label>
@@ -235,7 +244,7 @@
                     aria-describedby="rewrite-hint"
                   ></textarea>
                   <p id="rewrite-hint" class="muted"
-                    >留空时依据分析结果，保留原剧情、人物、镜头与对白。生成英文提示词，引用的对白与画面文字默认保留原语言。</p
+                    >留空时依据分析结果，保留原剧情、人物、镜头与对白。每次生成都会保存为独立的故事版本。</p
                   >
                   <label for="rewrite-duration">目标时长（秒）</label>
                   <input
@@ -248,32 +257,58 @@
                   />
                   <p id="rewrite-duration-hint" class="muted"></p>
                   <p id="rewrite-error" class="error" role="alert" hidden></p>
-                  <button id="generate-storyboard" class="primary" type="submit"
-                    >生成分镜提示词<svg aria-hidden="true">
+                  <button id="generate-story" class="primary" type="submit"
+                    >生成故事版本<svg aria-hidden="true">
                       <use href="#i-arrow" /></svg
                   ></button>
                   <p id="rewrite-busy" class="muted" role="status"></p>
                 </form>
-              </section>
-              <section class="rewrite-output" aria-label="生成记录与结果">
-                <div class="panel generation-history"
-                  ><label for="storyboard-select">当前分析轮次的生成记录</label
+              </details>
+                    <details class="story-more"><summary>更多</summary><button class="secondary danger" id="delete-story">删除此故事</button></details>
+                  </div>
+                  <div id="story-workspace" hidden>
+                    <div class="detail-tabs" role="group" aria-label="故事工作区">
+                      <button id="story-text-tab" aria-pressed="true">正文</button>
+                      <button id="story-assets-tab" aria-pressed="false">资产</button>
+                      <button id="story-boards-tab" aria-pressed="false">分镜</button>
+                    </div>
+                    <section id="story-text"><div id="story-content"></div>
+                      <button class="secondary" id="open-assets">制作资产</button>
+                      <button class="secondary" id="open-boards">规划分镜</button>
+
+                    </section>
+                    <section id="story-assets" hidden><details id="asset-history"><summary>生图记录</summary><div id="asset-history-list"></div></details><div id="asset-list"></div>
+                      <dialog id="candidate-dialog" aria-labelledby="candidate-title">
+                        <header><h2 id="candidate-title"></h2><button class="secondary" id="candidate-close" autofocus>关闭</button></header>
+                        <div id="candidate-grid"></div>
+                        <div id="candidate-original" hidden>
+                          <div class="candidate-tools">
+                            <button class="secondary" id="candidate-back">返回候选图</button>
+                            <button class="secondary" id="candidate-zoom" aria-pressed="false">原始大小（100%）</button>
+                            <span class="muted" id="candidate-size"></span>
+                          </div>
+                          <div id="candidate-canvas" tabindex="0" aria-label="原图预览"><img id="candidate-image" alt=""></div>
+                          <div id="candidate-controls"></div>
+                        </div>
+                      </dialog>
+                    </section>
+                    <section id="story-boards" hidden>
+
+                      <div id="board-tasks"></div>
+                <div class="generation-history"
+                  ><label for="storyboard-select">已保存的分镜版本</label
                   ><select id="storyboard-select" disabled
-                    ><option>尚无生成记录</option></select
-                  ><div
-                    id="storyboard-status"
-                    role="status"
-                    aria-live="polite"
-                  ></div
-                  ><button id="retry-storyboard" class="secondary" hidden
-                    >重新生成</button
-                  ></div
-                >
+                    ><option>尚无生成记录</option></select><button id="generate-storyboard" class="secondary" disabled>生成新版分镜</button
+                  >
+                </div>
                 <div id="storyboard-result"></div>
                 <details id="rewrite-call-details" class="panel" hidden
-                  ><summary>本次改写的模型调用</summary
+                  ><summary>本次分镜的模型调用</summary
                   ><div id="rewrite-calls"></div
                 ></details>
+                    </section>
+                  </div>
+                </section>
               </section>
             </div>
           </div>

@@ -1,0 +1,71 @@
+# Relative paths are resolved against this config file, not the current directory.
+[app]
+data_dir = "data"
+max_upload_mb = 500
+max_duration_seconds = 600
+video_fps = 2
+video_width = 960
+max_model_file_mb = 24
+keyframe_count = 8
+clip_seconds = 15
+ffmpeg = "ffmpeg"
+ffprobe = "ffprobe"
+
+[models.vision]
+base_url = ""
+model = "qwen3.7-plus"
+api_key = ""
+api_key_env = "VIDEOREPLICATOR_VISION_KEY"
+endpoint = "chat/completions"
+system_prompt_file = "prompts/vision.txt"
+timeout_seconds = 180
+retries = 2
+json_mode = false
+# video = base64 video_url; frames = ordered timestamped images for gateways without video_url.
+input_mode = "video"
+[models.vision.parameters]
+temperature = 0.2
+max_tokens = 6000
+# enable_thinking = false
+
+[models.asr]
+max_duration_seconds = 300
+base_url = ""
+model = "qwen-audio-3.1-asr-flash"
+api_key = ""
+api_key_env = "VIDEOREPLICATOR_ASR_KEY"
+# chat_completions | audio_transcriptions | dashscope
+protocol = "chat_completions"
+endpoint = "chat/completions"
+system_prompt_file = "prompts/asr.txt"
+timeout_seconds = 180
+retries = 2
+# OpenAI chat uses raw base64; some Qwen gateways require a data URI.
+audio_data_uri = false
+[models.asr.parameters]
+
+[models.rewrite]
+base_url = ""
+model = ""
+api_key = ""
+api_key_env = "VIDEOREPLICATOR_REWRITE_KEY"
+endpoint = "chat/completions"
+system_prompt_file = "prompts/rewrite.txt"
+story_prompt_file = "prompts/story.txt"
+timeout_seconds = 180
+retries = 2
+json_mode = false
+include_keyframes = true
+[models.rewrite.parameters]
+temperature = 0.6
+max_tokens = 6000
+
+# Optional PNG image service; configure to enable shared asset images.
+[models.image]
+base_url = ""
+model = ""
+api_key = ""
+api_key_env = "VIDEOREPLICATOR_IMAGE_KEY"
+endpoint = "images/generations"
+timeout_seconds = 180
+retries = 0

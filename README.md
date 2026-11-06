@@ -1,12 +1,14 @@
 # VideoReplicator
 
-本地视频分析与 MiniMax H3 分镜提示词工作台。每次导入一段视频，三个步骤分别调用、分别持久化：
+本地视频分析与 MiniMax H3 分镜提示词工作台。每次导入一段视频，各步骤独立保存：
 
 ```text
 文件 / HTTP(S) 视频直链
   → 保存原文件、预览及元数据 → video_id
   → Qwen 视觉分析 + 非实时 ASR → analysis_id
-  → 改写要求 + 分析 + 关键帧 → storyboard_id → 英文 H3 提示词
+  → 改写要求 + 分析 + 关键帧 → story_id（剧情、视觉风格、公共资产设定）
+      ├─ 选择该版资产 → 参考图
+      └─ 根据该版故事生成分镜 → storyboard_id → 英文 H3 提示词
 ```
 
 日常操作通过浏览器页面完成，命令行仅用于启动本地服务。到生成提示词为止，不调用视频生成服务。不需要账户、Redis、Node 构建环境或外部数据库。
@@ -50,13 +52,14 @@ python3 -m venv .venv
 
 ## 模型配置
 
-编辑 `config.toml` 中的三个模型段，各自独立配置地址、密钥和模型名：
+编辑 `config.toml` 中的模型段，各自独立配置地址、密钥和模型名：
 
 | 配置段 | 默认模型 | 用途 |
 | --- | --- | --- |
 | `models.vision` | `qwen3.7-plus` | 视频画面、镜头、动作、运镜、可见文字 |
 | `models.asr` | `qwen-audio-3.1-asr-flash` | 非实时对白转写 |
-| `models.rewrite` | 留空，由你填写 | 改写与独立英文 H3 提示词 |
+| `models.rewrite` | 留空，由你填写 | 故事改写和分镜规划，分别调用 |
+| `models.image` | 可选，由你填写 | 根据所选故事版本生成公共资产参考图 |
 
 `base_url` 填接口前缀，例如 `https://your-gateway.example/v1`；`endpoint` 填相对路径，例如 `chat/completions`。应用将两者拼接。不要把完整接口地址重复填写两次。
 
@@ -70,6 +73,7 @@ api_key = ""
 api_key_env = "VIDEOREPLICATOR_REWRITE_KEY"
 endpoint = "chat/completions"
 system_prompt_file = "prompts/rewrite.txt"
+story_prompt_file = "prompts/story.txt"
 timeout_seconds = 180
 retries = 2
 json_mode = false
@@ -78,6 +82,16 @@ include_keyframes = true
 [models.rewrite.parameters]
 temperature = 0.6
 max_tokens = 6000
+```
+
+旧配置可加入以下可选段启用资产生图。接口须返回 `data[0].b64_json` 编码的 PNG。如服务商需要显式选择响应格式，可在 `[models.image.parameters]` 中填写其支持的参数。
+
+```toml
+[models.image]
+base_url = ""
+model = ""
+api_key_env = "VIDEOREPLICATOR_IMAGE_KEY"
+endpoint = "images/generations"
 ```
 
 `parameters` 会传入请求，适合设置中转服务要求的 `enable_thinking` 等参数；不支持的参数请删除。它不能覆盖 `model`、`messages` 和 `stream`。`json_mode = true` 会添加 `response_format = {type = "json_object"}`；默认关闭，以兼容更多中转服务。无论是否打开，应用都会校验响应 JSON。
@@ -102,7 +116,7 @@ ASR 只用于还原对白，不识别原片的音乐或音效。程序读取接�
 
 ### 提示词
 
-三个提示词文件都可以编辑：`prompts/vision.txt`、`prompts/asr.txt`、`prompts/rewrite.txt`。应用会追加输出 JSON Schema 和每次任务的业务输入。每轮首次执行时读取配置和提示词，并保存不含 API key 的快照；继续本轮使用原参数与提示词，以及当前密钥。调整参数后应新建轮次。修改 `data_dir` 需要重启服务。
+四个提示词文件都可以编辑：`prompts/vision.txt`、`prompts/asr.txt`、`prompts/story.txt`（故事改写）、`prompts/rewrite.txt`（分镜）。应用会追加输出 JSON Schema 和每次任务的业务输入。每轮首次执行时读取配置和提示词，并保存不含 API key 的快照；继续本轮使用原参数与提示词，以及当前密钥。调整参数后应新建轮次。修改 `data_dir` 需要重启服务。
 
 ## 网页操作
 
@@ -110,7 +124,7 @@ ASR 只用于还原对白，不识别原片的音乐或音效。程序读取接�
 2. 下方视频库每页 12 条，支持列表和卡片模式，记住显示偏好；点击“开始分析”或“继续分析”进入详情。
 3. 在详情页点击“新一轮分析”提交完整视频。用下拉框切换历史轮次，成功时查看结果，失败或中断时点击“继续分析”。
 4. 分析结果包含概述、关键帧、镜头拆解、运镜、画面文字、对白与不确定项；点击关键帧或镜头时间可定位原视频。
-5. 选择成功的分析轮次，打开“英文分镜”或点击“根据本轮生成分镜”。改写要求可留空，默认依据分析结果按原剧本生成；目标时长默认将原视频长度四舍五入为整数秒（最少 1 秒），前端与 API 均只接受正整数。每次生成独立保存，历史记录按当前分析结果隔离；失败后可“重新生成”；若完整分镜已保存，则复用它重新计算分组，不再调用模型。修改要求后提交则生成新的完整分镜。同一分析结果有任务排队或运行时禁止重复提交。
+5. 打开“改写故事”，填写改写要求和目标时长，点击“生成故事版本”。留空可沿用原故事。每版保存完整剧情、视觉风格和公共资产设定。每个版本有独立的正文、资产和分镜页签。资产可逐项生成多张候选图并选用；分镜页可生成多个版本。每次分镜任务记录提交时选用的参考图，重试继续使用同一组选择。两种操作可以独立进行。切换版本会同时切换资产与分镜记录。
 6. 结果展示每段独立英文 H3 提示词、目标时间和来源镜头。支持逐段复制和复制全部；浏览器禁止自动复制时显示可选中的文本。表单草稿在当前浏览器会话中按分析结果保留，已提交任务和生成结果持久化在本地。
 7. 在详情页查看本轮模型调用、在英文分镜底部查看本次改写调用，或从顶部“模型调用”查看全部调用。详情包含时间、耗时、状态、用量、错误、参数、提示词和响应；密钥与媒体 Base64 已隐藏。
 
@@ -124,7 +138,7 @@ ASR 只用于还原对白，不识别原片的音乐或音效。程序读取接�
 config.toml
 prompts/
 data/
-  library.sqlite3       # SQLite：records、jobs；video/analysis/storyboard 是记录类型
+  library.sqlite3       # SQLite：records、jobs；video/analysis/story/asset/storyboard 是记录类型
   videos/<video_id>/    # 原视频（不修改）和浏览器兼容预览
   uploads/              # 待入库上传文件；成功入库后清理
   jobs/<job_id>/         # 整段模型输入、WAV、关键帧、调用日志、结果缓存和参数/提示词快照
@@ -159,10 +173,18 @@ data/
 | `GET /api/rounds/{id}` | 轮次状态、保留的结果与完整分析 |
 | `POST /api/rounds/{id}/continue` | 继续失败或中断的原轮次 |
 | `DELETE /api/rounds/{id}`、`DELETE /api/videos/{id}` | 删除轮次或视频及关联数据 |
-| `GET /api/calls?job_id=...&page=1` | 全部调用或指定轮次调用 |
+| `GET /api/calls?job_id=...&page=1` | 全部调用或单个任务的调用 |
+| `GET /api/rounds/{id}/calls?page=1` | 当前分析轮次的分析、故事改写、资产生图和分镜调用（含失败请求） |
 | `GET /api/jobs/{id}/calls/{call_id}` | 脱敏后的单次调用详情 |
-| `POST /api/storyboards` | `{"analysis_id":"analysis_...","instruction":"...","target_duration":30}` |
-| `GET /api/analyses/{id}/storyboards` | 指定分析结果的全部生成任务，含成功、失败与进行中的历史 |
+| `POST /api/stories` | 依据 analysis_id、instruction、target_duration 生成独立故事版本 |
+| `GET /api/analyses/{id}/stories` | 该轮次的故事版本和改写任务 |
+| `POST /api/stories/{story_id}/storyboards` | 根据指定的已保存故事生成分镜 |
+| `POST /api/stories/{story_id}/assets/{index}` | 根据该版故事的资产设定生成参考图，序号从 0 开始 |
+| `GET /api/assets/{asset_id}/image` | 读取已生成的 PNG |
+| `GET /api/stories/{id}/workspace` | 本故事的候选图、选图、分镜版本和任务历史 |
+| `POST /api/stories/{id}/assets/{index}/select/{image_id}` | 选用该故事资产的一张候选图 |
+| `DELETE /api/stories/{id}/assets/{index}/select/{image_id}` | 取消选用并保留候选图；已有分镜和已提交任务继续使用原图 |
+| `DELETE /api/stories/{id}` | 删除本故事及其资产、分镜和任务 |
 | `GET /api/records?kind=video` | 记录列表，可按 parent_id 过滤 |
 | `GET /api/records/{id}` | 完整记录；分镜含编译后的 h3_prompts |
 | `POST /api/records/{id}/revisions` | result JSON 创建新版本 |

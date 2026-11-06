@@ -5,6 +5,7 @@ __pycache__/
 build/
 dist/
 config.toml
+!src/videoreplicator/defaults/config.toml
 data/
 .env
 .pytest_cache/

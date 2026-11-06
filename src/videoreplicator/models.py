@@ -21,6 +21,8 @@ def log_value(value, key=""):
         return {"media_bytes": len(value)}
     if isinstance(value, str) and (value.startswith("data:") or (key == "data" and len(value) > 500)):
         return f"[inline media omitted; {len(value)} characters]"
+    if key == "b64_json" and isinstance(value, str):
+        return f"[image omitted; {len(value)} characters]"
     return value
 
 
@@ -96,7 +98,7 @@ class ModelClient:
                     entry["error"] = f"HTTP {response.status_code} / 接口未返回成功结果"
                 self._write_log(self.last_call, entry)
                 self._write_log(self.folder / f"{tag}-attempt-{previous_attempts + attempt + 1}.json",
-                                {"status_code": response.status_code, "body": raw})
+                                {"status_code": response.status_code, "body": log_value(raw) if self.role == "image" else raw})
                 if (response.status_code == 429 or response.status_code >= 500) and attempt < retries:
                     time.sleep(2 ** attempt)
                     continue
