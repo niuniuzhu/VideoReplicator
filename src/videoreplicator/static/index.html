@@ -1,0 +1,349 @@
+<!doctype html>
+<html lang="zh-CN"
+  ><head
+    ><meta charset="utf-8" /><meta
+      name="viewport"
+      content="width=device-width,initial-scale=1" /><title
+      >VideoReplicator · 视频库</title
+    ><script src="/static/theme.js"></script><link rel="stylesheet" href="/static/style.css" /><script
+      src="/static/app.js"
+      defer
+    ></script
+    ><script src="/static/storyboard.js" defer></script></head
+  ><body>
+    <svg class="sprite" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+      <defs>
+        <symbol id="i-video" viewBox="0 0 24 24">
+          <rect x="3" y="5" width="13" height="14" rx="3" />
+          <path d="m16 10 5-3v10l-5-3M8 9l4 3-4 3z" />
+        </symbol>
+        <symbol id="i-upload" viewBox="0 0 24 24">
+          <path
+            d="M12 16V3m-5 5 5-5 5 5M4 15v5a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-5"
+          />
+        </symbol>
+        <symbol id="i-link" viewBox="0 0 24 24">
+          <path
+            d="m10 13 4-4m-6 5-2 2a3 3 0 0 0 4 4l4-4a3 3 0 0 0 0-4m-4 0a3 3 0 0 1 0-4l4-4a3 3 0 0 1 4 4l-2 2"
+          />
+        </symbol>
+        <symbol id="i-grid" viewBox="0 0 24 24">
+          <rect x="3" y="3" width="7" height="7" rx="1" />
+          <rect x="14" y="3" width="7" height="7" rx="1" />
+          <rect x="3" y="14" width="7" height="7" rx="1" />
+          <rect x="14" y="14" width="7" height="7" rx="1" />
+        </symbol>
+        <symbol id="i-list" viewBox="0 0 24 24">
+          <path d="M9 5h12M9 12h12M9 19h12M3 5h1M3 12h1M3 19h1" />
+        </symbol>
+        <symbol id="i-trash" viewBox="0 0 24 24">
+          <path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7" />
+        </symbol>
+        <symbol id="i-arrow" viewBox="0 0 24 24">
+          <path d="M4 12h16m-6-6 6 6-6 6" />
+        </symbol>
+        <symbol id="i-back" viewBox="0 0 24 24">
+          <path d="M20 12H4m6-6-6 6 6 6" />
+        </symbol>
+        <symbol id="i-plus" viewBox="0 0 24 24">
+          <path d="M12 4v16M4 12h16" />
+        </symbol>
+        <symbol id="i-clock" viewBox="0 0 24 24">
+          <circle cx="12" cy="12" r="9" />
+          <path d="M12 7v5l3 2" />
+        </symbol>
+        <symbol id="i-refresh" viewBox="0 0 24 24">
+          <path
+            d="M20 7V3m0 4h-4M4 17v4m0-4h4M4 9a8 8 0 0 1 14-4l2 2M4 17l2 2a8 8 0 0 0 14-4"
+          />
+        </symbol>
+        <symbol id="i-close" viewBox="0 0 24 24">
+          <path d="m6 6 12 12M18 6 6 18" />
+        </symbol>
+        <symbol id="i-copy" viewBox="0 0 24 24">
+          <rect x="8" y="8" width="12" height="13" rx="2" />
+          <path d="M16 8V3H3v13h5" />
+        </symbol>
+      </defs>
+    </svg>
+    <a class="skip-link" href="#main">跳到主要内容</a
+    ><header class="topbar"
+      ><div class="nav-inner"
+        ><a class="brand" href="#library"
+          ><span class="brand-mark"
+            ><svg><use href="#i-video" /></svg></span
+          >VideoReplicator</a
+        ><nav aria-label="主导航"
+          ><a href="#library" id="nav-library" class="nav-link active">视频库</a
+          ><a href="#calls" id="nav-calls" class="nav-link"
+            ><svg><use href="#i-clock" /></svg>模型调用</a
+          ></nav
+        ><span class="local-label"
+          ><span class="dot"></span>本地工作空间</span
+        ><button id="theme-toggle" class="icon-button theme-toggle" type="button" aria-label="深色主题" aria-pressed="false" title="切换为深色主题"><svg aria-hidden="true" viewBox="0 0 24 24"><path class="theme-moon" d="M20.5 13A8.5 8.5 0 0 1 11 3.5 8.5 8.5 0 1 0 20.5 13Z"/><g class="theme-sun"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></g></svg></button></div
+      ></header
+    >
+    <main id="main"
+      ><div id="notice" role="status" aria-live="polite" hidden></div>
+      <section id="library-view"
+        ><div class="page-intro"
+          ><div class="eyebrow">YOUR VIDEO WORKSPACE</div><h1>从一段视频开始</h1
+          ><p
+            >导入参考视频，分析镜头与对白，生成可改写的分镜提示词。</p
+          ></div
+        >
+        <section class="import-panel" aria-labelledby="import-title"
+          ><div class="import-heading"
+            ><h2 id="import-title">添加视频</h2
+            ><span class="muted">每次导入一个视频</span></div
+          ><div class="segmented source-tabs" role="group" aria-label="视频来源"
+            ><button id="source-file" type="button" aria-pressed="true"
+              ><svg><use href="#i-upload" /></svg>本地视频</button
+            ><button id="source-url" type="button" aria-pressed="false"
+              ><svg><use href="#i-link" /></svg>视频链接</button
+            ></div
+          >
+          <form id="import-form"
+            ><div id="file-panel"
+              ><input
+                id="video-file"
+                type="file"
+                accept="video/*"
+                hidden
+              /><button id="dropzone" type="button"
+                ><span class="upload-icon"
+                  ><svg><use href="#i-upload" /></svg></span
+                ><span
+                  ><strong id="file-title">点击选择，或将视频拖到这里</strong
+                  ><span id="file-hint" class="muted"
+                    >MP4、MOV、WebM 等格式 · 最大 500 MB</span
+                  ></span
+                ><span class="browse">选择文件</span></button
+              ></div
+            ><div id="url-panel" hidden
+              ><label for="video-url">视频直链</label
+              ><input
+                id="video-url"
+                type="url"
+                placeholder="https://example.com/video.mp4"
+                aria-describedby="url-hint"
+              /><p class="muted" id="url-hint"
+                >请输入可直接下载的视频地址，暂不支持平台分享页面。</p
+              ></div
+            ><p id="import-error" class="error" role="alert" hidden></p
+            ><div class="import-footer"
+              ><p class="muted">导入后保存到视频库，再选择视频开始分析。</p
+              ><button id="import-submit" class="primary" type="submit"
+                >导入视频<svg><use href="#i-arrow" /></svg></button></div></form
+          ><div
+            id="import-progress"
+            class="progress-box"
+            role="status"
+            hidden
+          ></div
+        ></section>
+        <section class="library-section" aria-labelledby="library-title"
+          ><div class="section-heading"
+            ><div
+              ><h2 id="library-title"
+                >我的视频 <span id="video-count" class="count">0</span></h2
+              ><p class="muted">已保存的参考素材，按添加时间排序</p></div
+            ><div class="toolbar"
+              ><button
+                id="refresh"
+                class="icon-button"
+                aria-label="刷新视频库"
+                title="刷新视频库"
+                ><svg><use href="#i-refresh" /></svg></button
+              ><div class="segmented" role="group" aria-label="视频展示方式"
+                ><button
+                  id="view-list"
+                  aria-label="行列表模式"
+                  title="行列表模式"
+                  aria-pressed="true"
+                  ><svg><use href="#i-list" /></svg></button
+                ><button
+                  id="view-grid"
+                  aria-label="卡片模式"
+                  title="卡片模式"
+                  aria-pressed="false"
+                  ><svg><use href="#i-grid" /></svg></button></div></div></div
+          ><div id="videos" aria-live="polite"
+            ><div class="empty"><h3>正在读取视频库…</h3></div></div
+          ><div class="pagination"
+            ><span id="page-info" class="muted"></span
+            ><div
+              ><button id="prev-page" class="secondary">上一页</button
+              ><span id="page-number"></span
+              ><button id="next-page" class="secondary">下一页</button></div
+            ></div
+          ></section
+        ></section
+      >
+      <section id="detail-view" hidden
+        ><a href="#library" class="back-link"
+          ><svg><use href="#i-back" /></svg>返回视频库</a
+        ><div class="section-heading"
+          ><div
+            ><div class="eyebrow">VIDEO ANALYSIS</div
+            ><h1 id="detail-title">视频分析</h1
+            ><p id="detail-meta" class="muted"></p></div
+          ><button id="new-round" class="primary"
+            ><svg><use href="#i-plus" /></svg>新一轮分析</button
+          ></div
+        ><div class="analysis-overview"
+          ><video id="detail-preview" controls preload="metadata"></video
+          ><section class="panel round-panel"
+            ><label for="round-select">分析轮次</label
+            ><select id="round-select"></select
+            ><div id="round-state"></div
+            ><div class="round-actions"
+              ><button id="continue-round" class="primary" hidden
+                ><svg><use href="#i-refresh" /></svg>继续分析</button
+              ><button id="delete-round" class="danger secondary" hidden
+                ><svg><use href="#i-trash" /></svg>删除该轮次</button
+              ></div
+            ></section
+          ></div
+        ><div class="detail-tabs" role="group" aria-label="分析详情内容"
+          ><button id="tab-result" aria-pressed="true">分析结果</button
+          ><button id="tab-storyboard" aria-pressed="false">分镜提示词</button
+          ><button id="tab-round-calls" aria-pressed="false"
+            >本轮调用</button
+          ></div
+        ><section id="analysis-result" class="panel"></section
+        ><section id="round-calls" hidden></section>
+        <section id="storyboard-panel" hidden aria-label="分镜提示词">
+          <div id="rewrite-unavailable" class="empty"
+            ><h2>先选择已完成的分析轮次</h2
+            ><p
+              >使用上方“分析轮次”切换结果，分析成功后即可生成分镜提示词。</p
+            ></div
+          >
+          <div id="rewrite-workspace" hidden>
+            <div class="rewrite-layout">
+              <section class="panel rewrite-brief" id="rewrite-brief">
+                <h2>生成分镜提示词</h2>
+                <p class="muted" id="rewrite-source"></p>
+                <form id="rewrite-form">
+                  <label for="rewrite-instruction">改写要求（可选）</label>
+                  <textarea
+                    id="rewrite-instruction"
+                    rows="4"
+                    maxlength="20000"
+                    placeholder="留空按原剧本生成。需要改写时，例如：保留镜头节奏和运镜，将场景改为清晨的咖啡馆。"
+                    aria-describedby="rewrite-hint"
+                  ></textarea>
+                  <p id="rewrite-hint" class="muted"
+                    >留空时依据分析结果，保留原剧情、人物、镜头与对白。生成英文提示词，引用的对白与画面文字默认保留原语言。</p
+                  >
+                  <label for="rewrite-duration">目标时长（秒）</label>
+                  <input
+                    id="rewrite-duration"
+                    type="text"
+                    inputmode="numeric"
+                    pattern="[1-9][0-9]*"
+                    required
+                    placeholder="请输入正整数秒数"
+                  />
+                  <p id="rewrite-duration-hint" class="muted"></p>
+                  <p id="rewrite-error" class="error" role="alert" hidden></p>
+                  <button id="generate-storyboard" class="primary" type="submit"
+                    >生成分镜提示词<svg aria-hidden="true">
+                      <use href="#i-arrow" /></svg
+                  ></button>
+                  <p id="rewrite-busy" class="muted" role="status"></p>
+                </form>
+              </section>
+              <section class="rewrite-output" aria-label="生成记录与结果">
+                <div class="panel generation-history"
+                  ><label for="storyboard-select">当前分析轮次的生成记录</label
+                  ><select id="storyboard-select" disabled
+                    ><option>尚无生成记录</option></select
+                  ><div
+                    id="storyboard-status"
+                    role="status"
+                    aria-live="polite"
+                  ></div
+                  ><button id="retry-storyboard" class="secondary" hidden
+                    >重新生成</button
+                  ></div
+                >
+                <div id="storyboard-result"></div>
+                <details id="rewrite-call-details" class="panel" hidden
+                  ><summary>本次改写的模型调用</summary
+                  ><div id="rewrite-calls"></div
+                ></details>
+              </section>
+            </div>
+          </div>
+        </section>
+      </section>
+      <section id="calls-view" hidden
+        ><div class="section-heading"
+          ><div
+            ><div class="eyebrow">MODEL ACTIVITY</div><h1>模型调用记录</h1
+            ><p class="muted"
+              >查看请求状态、耗时与返回结果。密钥和媒体编码不会展示。</p
+            ></div
+          ><button id="refresh-calls" class="secondary"
+            ><svg><use href="#i-refresh" /></svg>刷新</button
+          ></div
+        ><div id="all-calls"></div
+        ><div class="pagination"
+          ><span id="call-info" class="muted"></span
+          ><div
+            ><button id="call-prev" class="secondary">上一页</button
+            ><span id="call-page-number"></span
+            ><button id="call-next" class="secondary">下一页</button></div
+          ></div
+        ></section
+      >
+      <footer
+        ><span>素材保存在本地，模型按需调用。</span
+        ><span>VideoReplicator / 工作空间</span></footer
+      ></main
+    >
+    <dialog id="confirm-dialog" aria-labelledby="confirm-title"
+      ><h2 id="confirm-title">确认删除</h2><p id="confirm-description"></p
+      ><p id="confirm-error" class="error" role="alert"></p
+      ><div class="dialog-actions"
+        ><button id="cancel-delete" class="secondary" autofocus>取消</button
+        ><button id="confirm-delete" class="destructive">确认删除</button></div
+      ></dialog
+    >
+    <dialog id="call-dialog" class="wide-dialog" aria-labelledby="call-title"
+      ><div class="section-heading"
+        ><h2 id="call-title">调用详情</h2
+        ><button class="icon-button" id="close-call" aria-label="关闭调用详情"
+          ><svg><use href="#i-close" /></svg></button></div
+      ><div id="call-content"></div
+    ></dialog>
+    <dialog
+      id="preview-dialog"
+      class="wide-dialog"
+      aria-labelledby="preview-title"
+      ><div class="section-heading"
+        ><h2 id="preview-title">视频预览</h2
+        ><button
+          id="close-preview"
+          class="icon-button"
+          aria-label="关闭视频预览"
+          ><svg><use href="#i-close" /></svg></button></div
+      ><video id="modal-video" controls preload="metadata"></video
+    ></dialog>
+    <dialog id="copy-dialog" class="wide-dialog" aria-labelledby="copy-title"
+      ><div class="section-heading"
+        ><h2 id="copy-title">手动复制提示词</h2
+        ><button id="close-copy" class="icon-button" aria-label="关闭复制窗口"
+          ><svg aria-hidden="true"><use href="#i-close" /></svg></button></div
+      ><p
+        >浏览器未允许自动复制。文本已选中，电脑请按 Ctrl+C（macOS 使用
+        Command+C）；手机请长按文本并选择复制。</p
+      ><textarea
+        id="copy-text"
+        rows="12"
+        readonly
+        aria-label="待复制的提示词"
+      ></textarea></dialog></body
+></html>

@@ -1,0 +1,23 @@
+const fs = require('node:fs');
+const vm = require('node:vm');
+const assert = require('node:assert/strict');
+const text = fs.readFileSync('src/videoreplicator/static/app.js', 'utf8');
+const start = text.indexOf('async function refreshLibrary()');
+const end = text.indexOf('\n$("refresh")', start);
+(async () => {
+  const pending = [], rendered = [];
+  const context = vm.createContext({state:{page:1,version:0}, api:()=>new Promise(resolve=>pending.push(resolve)), renderLibrary(){rendered.push(context.state.page)}});
+  vm.runInContext(text.slice(start,end),context);
+  const old = context.refreshLibrary();
+  context.state.page=2;
+  const latest = context.refreshLibrary();
+  pending[1]({page:2}); await latest;
+  pending[0]({page:1}); await old;
+  assert.equal(context.state.page,2);
+  assert.deepEqual(rendered,[2]);
+  const departed = context.refreshLibrary();
+  context.state.version++;
+  pending[2]({page:3}); await departed;
+  assert.equal(context.state.page,2);
+  console.log('PASS: out-of-order and departed-route library responses ignored');
+})().catch(error=>{console.error(error);process.exitCode=1});

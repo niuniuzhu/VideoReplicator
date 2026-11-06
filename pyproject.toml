@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "videoreplicator"
+version = "0.1.0"
+description = "Local video analysis and MiniMax H3 storyboard workbench"
+requires-python = ">=3.11"
+dependencies = ["fastapi>=0.115,<1", "uvicorn>=0.30,<1", "httpx>=0.27,<1", "pydantic>=2.9,<3"]
+
+[project.scripts]
+videoreplicator = "videoreplicator.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+videoreplicator = ["defaults/*.toml", "defaults/prompts/*.txt", "static/*"]

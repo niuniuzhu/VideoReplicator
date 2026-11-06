@@ -1,0 +1,192 @@
+# VideoReplicator
+
+本地视频分析与 MiniMax H3 分镜提示词工作台。每次导入一段视频，三个步骤分别调用、分别持久化：
+
+```text
+文件 / HTTP(S) 视频直链
+  → 保存原文件、预览及元数据 → video_id
+  → Qwen 视觉分析 + 非实时 ASR → analysis_id
+  → 改写要求 + 分析 + 关键帧 → storyboard_id → 英文 H3 提示词
+```
+
+日常操作通过浏览器页面完成，命令行仅用于启动本地服务。到生成提示词为止，不调用视频生成服务。不需要账户、Redis、Node 构建环境或外部数据库。
+
+## 安装和启动
+
+需要 **Python 3.11+**、带 `libx264` / AAC 编码器的 **FFmpeg**，以及 `ffprobe`。把 FFmpeg 加入 PATH，或在配置中填写可执行文件的绝对路径。
+
+Windows PowerShell：
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -e .
+.\.venv\Scripts\python.exe -m videoreplicator
+```
+
+macOS / Linux：
+
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install -e .
+.venv/bin/python -m videoreplicator
+```
+
+服务就绪后自动打开 <http://127.0.0.1:8765>，只监听回环地址。可用 `--port 9000` 改端口，用 `--no-browser` 禁止自动打开浏览器。
+
+启动时自动补齐缺失的默认配置和提示词，不覆盖已有文件。首次启动后，填写 `config.toml` 中的模型配置即可使用。激活虚拟环境后可直接运行 `videoreplicator`；原有 `videoreplicator serve` 启动方式继续可用。自定义配置示例：`videoreplicator --config ./another-workspace/config.toml --port 9000`。
+
+### 后台启动与停止
+
+安装后，在项目目录运行（后台模式不自动打开浏览器）：
+
+| 系统 | 后台启动 | 停止 |
+| --- | --- | --- |
+| Windows PowerShell | `.\start.bat` | `.\stop.bat` |
+| Linux | `sh ./start.sh` | `sh ./stop.sh` |
+
+脚本也可以通过绝对路径从其他目录调用。服务地址为 <http://127.0.0.1:8765>，关闭启动终端后仍会运行；不包含开机自启或崩溃自动重启。
+日志写入项目的 `data/server.stdout.log` 和 `data/server.stderr.log`，每次启动覆盖旧日志。进程记录同样保存在项目的 `data/` 下，与配置中的 `data_dir` 无关。
+停止脚本只管理这些脚本启动的进程；此前在终端中启动的服务，请先按 Ctrl+C 停止。Windows 使用系统 PowerShell 辅助脚本 `scripts/service.ps1` 并终止进程树，运行中的任务可能中断；Linux 使用 SIGTERM 请求退出，最多等待 30 秒。
+
+## 模型配置
+
+编辑 `config.toml` 中的三个模型段，各自独立配置地址、密钥和模型名：
+
+| 配置段 | 默认模型 | 用途 |
+| --- | --- | --- |
+| `models.vision` | `qwen3.7-plus` | 视频画面、镜头、动作、运镜、可见文字 |
+| `models.asr` | `qwen-audio-3.1-asr-flash` | 非实时对白转写 |
+| `models.rewrite` | 留空，由你填写 | 改写与独立英文 H3 提示词 |
+
+`base_url` 填接口前缀，例如 `https://your-gateway.example/v1`；`endpoint` 填相对路径，例如 `chat/completions`。应用将两者拼接。不要把完整接口地址重复填写两次。
+
+密钥可以写在 `api_key`，也可以通过 `api_key_env` 指定的环境变量读取；非空环境变量优先。配置中没有默认服务地址，不会自动向任何模型服务发送请求。配置文件已加入 `.gitignore`。
+
+```toml
+[models.rewrite]
+base_url = "https://your-gateway.example/v1"
+model = "your-vision-capable-model"
+api_key = ""
+api_key_env = "VIDEOREPLICATOR_REWRITE_KEY"
+endpoint = "chat/completions"
+system_prompt_file = "prompts/rewrite.txt"
+timeout_seconds = 180
+retries = 2
+json_mode = false
+include_keyframes = true
+
+[models.rewrite.parameters]
+temperature = 0.6
+max_tokens = 6000
+```
+
+`parameters` 会传入请求，适合设置中转服务要求的 `enable_thinking` 等参数；不支持的参数请删除。它不能覆盖 `model`、`messages` 和 `stream`。`json_mode = true` 会添加 `response_format = {type = "json_object"}`；默认关闭，以兼容更多中转服务。无论是否打开，应用都会校验响应 JSON。
+
+默认改写模型接收分析和关键帧，需要支持 `image_url`。若使用纯文本模型，明确设置 `include_keyframes = false`，将只使用分析结果。默认视觉模型接收经过降采样的 MP4 Base64 `video_url`；如果中转只支持图片，设置 `models.vision.input_mode = "frames"`，改传带时间位置的图片序列。
+
+### ASR 协议选择
+
+“OpenAI 兼容”不保证支持视频或音频消息。请根据你的中转接口文档选择一项：
+
+| `protocol` | `endpoint` 示例 | 请求形式 | 提示词处理 |
+| --- | --- | --- | --- |
+| `chat_completions`（默认） | `chat/completions` | `messages` 内的 `input_audio`，WAV Base64，非流式 | 使用 system 消息 |
+| `audio_transcriptions` | `audio/transcriptions` | multipart 文件上传与 model | 文件内容通过 prompt 字段传入 |
+| `dashscope` | `api/v1/services/aigc/multimodal-generation/generation` | Qwen 原生 input/messages 与 parameters，Base64 Data URI | 原生 ASR 不支持 system 消息，文件只留存快照，不发送 |
+
+`dashscope` 的 `base_url` 应填写原生服务的域名前缀。它也可以用于转发原生 Qwen 请求的中转。
+
+Chat Completions 模式默认传裸 Base64；若中转要求 `data:audio/wav;base64,...`，将 `audio_data_uri = true`。完整音轨转为 16 kHz 单声道 WAV，一次提交。`models.asr.max_duration_seconds` 默认 300 秒，应按服务商限制设置；超限直接报错，不自动分段。
+
+ASR 只用于还原对白，不识别原片的音乐或音效。程序读取接口返回的句级或稳定词级时间戳，按句展示并支持点击定位原视频。词级时间按句末标点合并，保留原始对白；时间缺失、不完整、未稳定或越界时明确显示“未提供时间戳”，不会估算。带时间的对白会用于分镜改写。没有音轨时自动跳过 ASR；有音轨但 ASR 失败则本轮失败，成功的视觉结果仍会保留。
+
+### 提示词
+
+三个提示词文件都可以编辑：`prompts/vision.txt`、`prompts/asr.txt`、`prompts/rewrite.txt`。应用会追加输出 JSON Schema 和每次任务的业务输入。每轮首次执行时读取配置和提示词，并保存不含 API key 的快照；继续本轮使用原参数与提示词，以及当前密钥。调整参数后应新建轮次。修改 `data_dir` 需要重启服务。
+
+## 网页操作
+
+1. 选择单个文件或输入视频直链；点击“分析”才上传或下载并保存，完成后留在首页。
+2. 下方视频库每页 12 条，支持列表和卡片模式，记住显示偏好；点击“开始分析”或“继续分析”进入详情。
+3. 在详情页点击“新一轮分析”提交完整视频。用下拉框切换历史轮次，成功时查看结果，失败或中断时点击“继续分析”。
+4. 分析结果包含概述、关键帧、镜头拆解、运镜、画面文字、对白与不确定项；点击关键帧或镜头时间可定位原视频。
+5. 选择成功的分析轮次，打开“英文分镜”或点击“根据本轮生成分镜”。改写要求可留空，默认依据分析结果按原剧本生成；目标时长默认将原视频长度四舍五入为整数秒（最少 1 秒），前端与 API 均只接受正整数。每次生成独立保存，历史记录按当前分析结果隔离；失败后可“重新生成”；若完整分镜已保存，则复用它重新计算分组，不再调用模型。修改要求后提交则生成新的完整分镜。同一分析结果有任务排队或运行时禁止重复提交。
+6. 结果展示每段独立英文 H3 提示词、目标时间和来源镜头。支持逐段复制和复制全部；浏览器禁止自动复制时显示可选中的文本。表单草稿在当前浏览器会话中按分析结果保留，已提交任务和生成结果持久化在本地。
+7. 在详情页查看本轮模型调用、在英文分镜底部查看本次改写调用，或从顶部“模型调用”查看全部调用。详情包含时间、耗时、状态、用量、错误、参数、提示词和响应；密钥与媒体 Base64 已隐藏。
+
+删除视频会删除程序保存的副本、预览、全部轮次和关联分镜；最初上传的源文件不受影响。删除单轮会删除该轮和关联分镜，保留原视频和其他轮次。删除前有确认，排队或运行中的任务不能删除。
+
+网页提供视频库、分析轮次、英文分镜生成和复制、调用信息。结构化结果编辑及文件导出仍保留后端 API，接口说明见下文。命令行不再提供导入、分析、改写、查询、重试、编辑或导出操作。
+
+## 数据与处理规则
+
+```text
+config.toml
+prompts/
+data/
+  library.sqlite3       # SQLite：records、jobs；video/analysis/storyboard 是记录类型
+  videos/<video_id>/    # 原视频（不修改）和浏览器兼容预览
+  uploads/              # 待入库上传文件；成功入库后清理
+  jobs/<job_id>/         # 整段模型输入、WAV、关键帧、调用日志、结果缓存和参数/提示词快照
+```
+
+数据库与所有文件均留在本地；发起分析/改写时，对应媒体会发送给配置的模型服务。相对路径以配置文件所在目录为基准。备份时停止程序，复制配置、提示词和整个 data 目录。
+
+- 默认上限：500 MB、600 秒；配置可调整。单次提交一个视频，但视频库保留多个历史视频。
+- 每轮视觉一次调用，整段视频默认降采样为 2 fps、960 像素宽；有音轨时 ASR 再一次调用。不自动分段，也不自动重试分析调用。视觉镜头时间是模型估计，短促镜头可能遗漏。
+- 每次模型输入单文件默认不超过 24 MB，超限明确失败；可降低分辨率、使用更短视频或按网关限制调整 `max_model_file_mb`。图片序列模式最多 120 帧，超出时须降低 `video_fps` 或改用视频输入。
+- 改写模型一次接收完整分析并生成全片分镜（全局时间线），不提供切分点或连续性要求。完整分镜保存为任务目录中的 `full-script.json`，成功记录也保留 `full_script`。角色和场景描述自动放入各片段开头。
+- 程序使用动态规划，仅合并相邻完整镜头，绝不在镜头内部切分。优化顺序为：片段数最少；低于 `min(3 秒, 上限/2)` 的短片段时长缺口平方和最小；片段时长平方和最小（即固定段数下最均衡）。时间使用整数微秒计算，复杂度 O(n²)，最多 1000 个镜头。同分时固定采用最早前驱，结果可复现。
+- `app.clip_seconds` 默认 15 秒。例如镜头边界为 0、6、9、15.081 秒时，算法分为 0–9 和 9–15.081，6–9 秒镜头保持完整。默认目标总时长则会把原视频 15.081 秒取整为 15 秒，由模型生成精确覆盖 15 秒的完整分镜，可以容纳在一个片段内。各片段使用本地时间线：第一镜头不添加切换时间，后续镜头使用递增本地时间。
+- 如果单个镜头超出上限，任务明确失败，完整分镜与原始响应仍保存。可调整 `clip_seconds` 后重试，不额外调用模型；超过 15 秒的镜头需修改要求重新生成。必须保留的短尾段会显示说明，程序不会缩短、遗漏、复制或截断镜头。实际生视频 API 限制留待接入时适配。
+- 提示词使用三个 H3 核心字段：`integrated_multimodal_description`、`overall_soundscape`、`non_diegetic_music`。音乐、音效是创作建议；对白和画面文字默认保留原语言。
+- 同一工作目录由跨进程文件锁保证同时执行一个耗时任务，网页提交的任务进入持久化队列。已排队任务重启后继续；执行中异常退出的任务标记为 interrupted，不会自动重复付费调用。
+- 分析失败后手动“继续分析”沿用原轮次，保留已成功的视觉或 ASR 结果，仅重试失败调用；新一轮则重新调用。请求超时后重试可能重复产生服务商费用。格式不合格的输出保留原文并失败。
+- 导入和改写的重试仍创建新任务；改写每个任务最多调用模型一次，HTTP 或网络故障需手动重试。旧版 `vision_chunk_seconds` / `audio_chunk_seconds` 配置兼容读取，但不再用于分析。
+- 哈希用于记录和核验来源，初版重复导入会创建新记录，不进行跨记录文件去重。
+
+## API
+
+交互式 API 文档：<http://127.0.0.1:8765/docs>（文档界面依赖 CDN，工作台不依赖 CDN）。所有写请求带 `X-VideoReplicator: 1`，用于阻止其他网页向本地服务提交操作；API 文档中的请求头参数已预填为 `1`。
+
+| 接口 | 用途 |
+| --- | --- |
+| `POST /api/videos/upload` | 请求体为原始文件字节；`X-Filename` 使用 URL 编码后的文件名 |
+| `POST /api/videos/url` | `{"url":"https://..."}` |
+| `POST /api/analyses` | `{"video_id":"video_..."}` |
+| `GET /api/videos?page=1&page_size=12` | 分页视频库及分析状态 |
+| `GET /api/videos/{id}/rounds` | 视频的分析轮次 |
+| `GET /api/rounds/{id}` | 轮次状态、保留的结果与完整分析 |
+| `POST /api/rounds/{id}/continue` | 继续失败或中断的原轮次 |
+| `DELETE /api/rounds/{id}`、`DELETE /api/videos/{id}` | 删除轮次或视频及关联数据 |
+| `GET /api/calls?job_id=...&page=1` | 全部调用或指定轮次调用 |
+| `GET /api/jobs/{id}/calls/{call_id}` | 脱敏后的单次调用详情 |
+| `POST /api/storyboards` | `{"analysis_id":"analysis_...","instruction":"...","target_duration":30}` |
+| `GET /api/analyses/{id}/storyboards` | 指定分析结果的全部生成任务，含成功、失败与进行中的历史 |
+| `GET /api/records?kind=video` | 记录列表，可按 parent_id 过滤 |
+| `GET /api/records/{id}` | 完整记录；分镜含编译后的 h3_prompts |
+| `POST /api/records/{id}/revisions` | result JSON 创建新版本 |
+| `GET /api/jobs`、`GET /api/jobs/{id}` | 任务状态和 result_id |
+| `POST /api/jobs/{id}/retry` | 重试失败或中断任务 |
+| `GET /api/jobs/{id}/artifacts` | 原始响应和快照文件列表 |
+| `GET /api/storyboards/{id}/export?format=markdown` | 导出，支持 markdown/json/txt |
+
+创建任务返回 HTTP 202。通过任务的 `result_id` 获取最终记录。
+
+## 验证与限制
+
+```bash
+python -m unittest discover -s tests -v
+```
+
+测试生成本地视频，通过 FFmpeg 实际导入、抽帧、整段转码与提取音频，以模拟 HTTP 模型响应验证三步流程、ASR 三种协议、单次调用、原轮继续与提示词快照、脱敏日志、分页、级联删除及删除失败回滚、编辑版本、导出、上传和视频范围请求。不会调用真实模型或产生费用。
+
+当前已在 Windows + Python 3.12 上验证；代码采用跨平台路径、进程锁和子进程调用，macOS/Linux 的实机验证尚未执行。中转服务的实际视频/音频支持与模型输出质量，需要填写真实配置后验证。
+
+模型协议参考：
+
+- [Qwen 视觉模型说明](https://www.alibabacloud.com/help/en/model-studio/qwen3-7-plus)
+- [Qwen 视觉输入](https://www.alibabacloud.com/help/en/model-studio/vision)
+- [Qwen 非实时 ASR 原生协议](https://www.alibabacloud.com/help/en/model-studio/qwen-audio-asr-http-api)
+- [MiniMax H3 官方提示词指南](https://github.com/MiniMax-AI/MiniMax-H3/blob/main/skills/h3-prompt-writing/references/base-en.txt)
+

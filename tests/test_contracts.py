@@ -1,0 +1,99 @@
+"""Behavior contracts that must survive structural refactoring."""
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import httpx
+
+from videoreplicator.config import Config, initialize
+from videoreplicator.models import ModelClient
+from videoreplicator.storage import Store, write_json
+from videoreplicator.web import create_app
+
+
+class ContractTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.config_path = initialize(self.root / 'config.toml')
+        self.config = Config(self.config_path)
+        self.store = Store(self.config.data)
+
+    def test_api_routes_and_database_schema(self):
+        app = create_app(self.config_path, start_worker=False)
+        actual = {
+            path: {method: {key: operation[key] for key in ('operationId', 'parameters', 'requestBody', 'responses') if key in operation}
+                   for method, operation in methods.items()}
+            for path, methods in app.openapi()['paths'].items()
+        }
+        expected = json.loads((Path(__file__).parent / 'fixtures/api-contract.json').read_text(encoding='utf-8'))
+        self.assertEqual(actual, expected['paths'])
+        self.assertEqual(app.openapi()['components'], expected['components'])
+        with self.store.connect() as con:
+            schema = [list(row) for row in con.execute(
+                "SELECT name, sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY name")]
+        self.assertEqual(schema, expected['database'])
+
+    def test_job_decoding_order_and_limit(self):
+        jobs = [self.store.enqueue('import', {'path': f'{index}.mp4'}) for index in range(103)]
+        self.store.update_job(jobs[-1]['id'], status='failed', error='kept')
+        page = self.store.jobs()
+        self.assertEqual(len(page), 100)
+        self.assertEqual([j['id'] for j in page], [j['id'] for j in reversed(jobs[-100:])])
+        self.assertEqual(page[0], self.store.job(jobs[-1]['id']))
+        self.assertEqual(page[0]['request'], {'path': '102.mp4'})
+        self.assertEqual(page[0]['error'], 'kept')
+
+    def test_round_numbers_survive_legacy_requests_and_failures(self):
+        video = self.store.save('video', {'name': 'reference'})
+        legacy = self.store.enqueue('analyze', {'video_id': video['id']})
+        self.store.update_job(legacy['id'], status='failed')
+        current = self.store.new_round(video['id'])
+        self.assertEqual([r['round_number'] for r in self.store.rounds(video['id'])], [2, 1])
+        with self.assertRaises(ValueError):
+            self.store.resume_round(legacy['id'])
+        self.store.update_job(current['id'], status='succeeded')
+        resumed = self.store.resume_round(legacy['id'])
+        self.assertEqual(resumed['id'], legacy['id'])
+        self.assertEqual(resumed['status'], 'queued')
+        self.assertIsNone(resumed['error'])
+
+    def test_call_list_derives_interruption_without_changing_log(self):
+        job = self.store.enqueue('import', {'path': 'video'})
+        self.store.update_job(job['id'], status='failed')
+        path = self.store.root / 'jobs' / job['id'] / 'calls/call_test.json'
+        write_json(path, {'id': 'call_test', 'status': 'running', 'started_at': '2026-01-01',
+                          'request': {'secret': 'private'}, 'response': {'raw': 'private'}})
+        page = self.store.calls(job['id'], page=99)
+        self.assertEqual(page['page'], 1)
+        self.assertEqual(page['items'], [{'id': 'call_test', 'status': 'interrupted',
+                                        'started_at': '2026-01-01', 'job_id': job['id']}])
+        self.assertEqual(json.loads(path.read_text())['status'], 'running')
+
+    def test_model_logs_redact_secrets_preserve_response_and_validation_failure(self):
+        self.config.models['vision'] = {'base_url': 'https://mock.test/v1', 'api_key': 'secret-key'}
+        settings = {'base_url': 'https://mock.test/v1', 'model': 'vision', 'system_prompt': 'prompt', 'retries': 0}
+        client = ModelClient(self.config, 'vision', self.root / 'job', settings=settings)
+        response = {'choices': [{'message': {'content': 'secret-key'}, 'finish_reason': 'stop'}]}
+        real_client = httpx.Client
+        with patch('videoreplicator.models.httpx.Client', side_effect=lambda **kw: real_client(
+                **kw, transport=httpx.MockTransport(lambda request: httpx.Response(200, json=response)))):
+            self.assertEqual(client.chat('vision-full', [{'type': 'text', 'text': 'secret-key'},
+                {'type': 'image_url', 'image_url': {'url': 'data:image/jpeg;base64,ABC'}}]), 'secret-key')
+        entry = json.loads(client.last_call.read_text(encoding='utf-8'))
+        self.assertEqual(entry['status'], 'succeeded')
+        self.assertIn('inline media omitted', json.dumps(entry))
+        client.validation_failed(ValueError('invalid secret-key'))
+        entry = json.loads(client.last_call.read_text(encoding='utf-8'))
+        self.assertTrue(entry['validation_failed'])
+        self.assertEqual(entry['status'], 'failed')
+        self.assertEqual(client.last_response, response)
+        for path in (self.root / 'job').rglob('*.json'):
+            self.assertNotIn('secret-key', path.read_text(encoding='utf-8'))
+
+
+if __name__ == '__main__':
+    unittest.main()
