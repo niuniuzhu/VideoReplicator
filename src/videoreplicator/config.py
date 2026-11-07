@@ -34,6 +34,12 @@ class Config:
         self.data = (self.path.parent / self.app.data_dir).resolve()
         self.models = self.raw.get("models", {})
 
+    def prompt_path(self, filename):
+        local = self.path.parent / "prompts" / filename
+        if local.exists():
+            return local
+        return Path(__file__).parent / "defaults" / "prompts" / filename
+
     def model(self, role):
         item = dict(self.models.get(role, {}))
         if not item.get("base_url") or not item.get("model"):

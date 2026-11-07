@@ -57,6 +57,7 @@ class Analysis(VisualResult):
 
 
 class PromptShot(StrictModel):
+    scene_view_keys: list[str] = Field(default_factory=list, description="Keys of selected scene views matching this shot's camera position; use keys supplied with the storyboard input.")
     asset_indices: list[Annotated[int, Field(ge=0, strict=True)]] = Field(default_factory=list, description="Zero-based indices of the saved story assets depicted in this shot.")
     start: float = Field(ge=0)
     end: float = Field(gt=0)
@@ -84,6 +85,17 @@ class StoryAsset(StrictModel):
     kind: Literal["character", "scene", "prop"]
     name: str = Field(min_length=1)
     design: str = Field(min_length=1)
+
+
+class ScenePlan(StrictModel):
+    views: list[Annotated[str, Field(min_length=1)]] = Field(min_length=1, max_length=3)
+
+    @model_validator(mode="after")
+    def distinct_views(self):
+        self.views = [view.strip() for view in self.views]
+        if not all(self.views) or len(set(self.views)) != len(self.views):
+            raise ValueError("场景视角必须清晰且互不重复")
+        return self
 
 
 class Story(StrictModel):

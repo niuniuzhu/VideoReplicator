@@ -6,7 +6,8 @@ import time
 import httpx
 
 from .media import data_uri
-from .storage import identifier, now, write_json
+from .schema import parse_json
+from .storage import identifier, now, read_json, write_json
 
 
 def log_value(value, key=""):
@@ -50,7 +51,7 @@ class ModelClient:
 
     def validation_failed(self, error):
         if self.last_call:
-            entry = json.loads(self.last_call.read_text(encoding="utf-8"))
+            entry = read_json(self.last_call)
             entry.update(validation_failed=entry["status"] == "succeeded", status="failed", error=self.config.redact(str(error)))
             write_json(self.last_call, entry)
 
@@ -64,7 +65,7 @@ class ModelClient:
         retries = int(cfg.get("retries", 2))
         previous_attempts = 0
         for path in (self.folder / "calls").glob("*.json"):
-            previous = json.loads(path.read_text(encoding="utf-8"))
+            previous = read_json(path)
             if previous.get("role") == self.role and previous.get("tag") == tag:
                 previous_attempts = max(previous_attempts, previous.get("attempt", 0))
         with httpx.Client(timeout=float(cfg.get("timeout_seconds", 180))) as client:
@@ -135,6 +136,10 @@ class ModelClient:
             return content
         except (KeyError, IndexError, TypeError) as exc:
             raise ValueError(f"{self.role} 响应缺少 choices[0].message.content，原始响应已保存") from exc
+
+    def chat_result(self, tag, content, result_type):
+        response = self.chat(tag, content, result_type.model_json_schema())
+        return result_type.model_validate(parse_json(response))
 
     def transcribe(self, path, tag):
         cfg = self.settings

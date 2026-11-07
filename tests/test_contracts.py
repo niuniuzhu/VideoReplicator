@@ -47,6 +47,43 @@ class ContractTests(unittest.TestCase):
         self.assertEqual(page[0]['request'], {'path': '102.mp4'})
         self.assertEqual(page[0]['error'], 'kept')
 
+    def test_legacy_scene_selection_and_retry_migrate_once(self):
+        analysis = self.store.save('analysis', {})
+        selection = {'0': 'main', '0:1': 'side', '1': 'prop'}
+        story = self.store.save('story', {
+            'result': {'assets': [{'kind': 'scene'}, {'kind': 'prop'}]},
+            'scene_views': {'0': ['front', 'side']}, 'selected_images': selection,
+        }, analysis['id'])
+        board = self.store.save('storyboard', {'selected_images': selection}, story['id'])
+        for image_id, index, view in [('main', 0, 0), ('side', 0, 1), ('prop', 1, 0)]:
+            self.store.save('asset', {'asset_index': index, 'view_index': view}, story['id'], image_id)
+
+        # Historical jobs had per-view references and a retry chain, but no group IDs.
+        request = {'story_id': story['id'], 'asset_index': 0, 'generate_set': True}
+        side = {**request, 'view_index': 1, 'selected_images': {'0': 'main'}}
+        jobs = [('first', request, 'succeeded', 'main', None),
+                ('failed', side, 'failed', None, None),
+                ('retry', side, 'succeeded', 'side', 'failed')]
+        with self.store.connect() as con:
+            con.execute('PRAGMA user_version=0')
+            for job_id, payload, status, result, retry_of in jobs:
+                con.execute("INSERT INTO jobs VALUES (?, 'asset', ?, 't', 't', '', ?, ?, NULL, ?)",
+                            (job_id, status, json.dumps(payload), result, retry_of))
+
+        migrated = Store(self.config.data)
+        group, = migrated.list('scene_group', story['id'])
+        self.assertEqual(group['images'], ['main', 'side'])
+        self.assertEqual(group['view_count'], 2)
+        self.assertEqual(migrated.get(story['id'])['selected_images'], selection)
+        self.assertEqual(migrated.get(story['id'])['selected_scene_groups'], {'0': group['id']})
+        self.assertEqual(migrated.get(board['id']), board)
+        for job_id, payload, status, result, retry_of in jobs:
+            job = migrated.job(job_id)
+            self.assertEqual((job['status'], job['result_id'], job['retry_of']), (status, result, retry_of))
+            self.assertEqual(job['request'], {**payload, 'group_id': group['id']})
+        reopened = Store(self.config.data)
+        self.assertEqual(reopened.list('scene_group', story['id']), [group])
+
     def test_round_numbers_survive_legacy_requests_and_failures(self):
         video = self.store.save('video', {'name': 'reference'})
         legacy = self.store.enqueue('analyze', {'video_id': video['id']})

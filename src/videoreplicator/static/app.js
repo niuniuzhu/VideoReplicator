@@ -441,6 +441,21 @@ async function selectRound(id) {
 }
 const stamp = (v) =>
   `${Math.floor(v / 60)}:${(v % 60).toFixed(2).padStart(5, "0")}`;
+function analysisShot(shot, index) {
+  const visibleText = shot.visible_text ? `<dt>画面文字</dt><dd>${esc(shot.visible_text)}</dd>` : "";
+  return `<article class="shot-row">
+    <div><span class="shot-number">镜头 ${String(index + 1).padStart(2, "0")}</span><button class="text-button" data-seek="${shot.start}">${stamp(shot.start)}–${stamp(shot.end)}</button></div>
+    <div><p>${esc(shot.description)}</p><dl class="shot-details"><dt>运镜</dt><dd>${esc(shot.camera || "未提供")}</dd>${visibleText}</dl></div>
+  </article>`;
+}
+
+function dialogueRow(row) {
+  if (row.timing !== "asr_sentence") {
+    return `<p class="muted">未提供时间戳</p><p>${esc(row.text || "未识别到可理解的对白。")}</p>`;
+  }
+  return `<div class="dialogue-row"><button class="text-button" data-seek="${row.start}" aria-label="定位对白 ${stamp(row.start)}">${stamp(row.start)}–${stamp(row.end)}</button><p>${esc(row.text)}</p></div>`;
+}
+
 function renderAnalysis(analysis) {
   if (!analysis) {
     setRewriteAnalysis(null);
@@ -453,14 +468,36 @@ function renderAnalysis(analysis) {
     return;
   }
   const r = analysis.result;
-  $("analysis-result").innerHTML =
-    `<div class="section-heading"><div><div class="eyebrow">SOURCE INSIGHTS</div><h2>视频概述</h2></div><button id="use-analysis" class="primary">根据本轮改写故事${icon("arrow")}</button></div><div class="analysis-stats"><span><strong>${r.shots.length}</strong> 个镜头</span><span><strong>${r.duration.toFixed(2)}</strong> 秒</span><span>${r.audio_status === "no_audio_track" ? "无音轨" : "已识别音轨"}</span></div><p class="summary">${esc(r.summary)}</p><div><button class="text-button" data-jump="analysis-shots">镜头拆解</button> <button class="text-button" data-jump="analysis-dialogue">对白转写</button></div><h3>关键帧</h3><p class="muted">点击关键帧或镜头时间，定位原视频画面。</p><div class="keyframe-grid">${(analysis.keyframes || []).map((f, i) => `<button class="frame-button" data-seek="${f.time}" aria-label="定位到 ${stamp(f.time)}"><img src="/api/analyses/${esc(analysis.id)}/frames/${i}" alt="${stamp(f.time)} 关键帧" loading="lazy"><span>${stamp(f.time)}</span></button>`).join("")}</div><h3 id="analysis-shots" tabindex="-1">镜头拆解</h3><div class="shot-list">${r.shots.map((s, i) => `<article class="shot-row"><div><span class="shot-number">镜头 ${String(i + 1).padStart(2, "0")}</span><button class="text-button" data-seek="${s.start}">${stamp(s.start)}–${stamp(s.end)}</button></div><div><p>${esc(s.description)}</p><dl class="shot-details"><dt>运镜</dt><dd>${esc(s.camera || "未提供")}</dd>${s.visible_text ? "<dt>画面文字</dt><dd>" + esc(s.visible_text) + "</dd>" : ""}</dl></div></article>`).join("")}</div><div class="transcript"><h3 id="analysis-dialogue" tabindex="-1">对白转写</h3>${r.audio_status === "no_audio_track" ? "此视频不包含音轨。" : r.transcript.map((t) => (t.timing === "asr_sentence" ? `<div class="dialogue-row"><button class="text-button" data-seek="${t.start}" aria-label="定位对白 ${stamp(t.start)}">${stamp(t.start)}–${stamp(t.end)}</button><p>${esc(t.text)}</p></div>` : `<p class="muted">未提供时间戳</p><p>${esc(t.text || "未识别到可理解的对白。")}</p>`)).join("") || "未识别到可理解的对白。"}</div><p class="muted timing-note">${esc(r.timing_note)}</p>${r.uncertainties.length ? '<aside class="uncertainties"><h3>分析不确定项</h3><ul>' + r.uncertainties.map((v) => "<li>" + esc(v) + "</li>").join("") + "</ul></aside>" : ""}`;
-  $("use-analysis").onclick = () => {
-    detailTab("storyboard");
-    $("rewrite-brief").open = true;
-    $("rewrite-instruction").focus();
-  };
+  const frames = (analysis.keyframes || []).map((frame, index) =>
+    `<button class="frame-button" data-seek="${frame.time}" aria-label="定位到 ${stamp(frame.time)}">
+      <img src="/api/analyses/${esc(analysis.id)}/frames/${index}" alt="${stamp(frame.time)} 关键帧" loading="lazy"><span>${stamp(frame.time)}</span>
+    </button>`);
+  const noAudio = r.audio_status === "no_audio_track";
+  const dialogue = noAudio ? "此视频不包含音轨。" : r.transcript.map(dialogueRow).join("") || "未识别到可理解的对白。";
+  const uncertainties = r.uncertainties.map(value => `<li>${esc(value)}</li>`).join("");
+  $("analysis-result").innerHTML = `
+    <div class="section-heading">
+      <div><div class="eyebrow">SOURCE INSIGHTS</div><h2>视频概述</h2></div>
+      <button id="use-analysis" class="primary">根据本轮改写故事${icon("arrow")}</button>
+    </div>
+    <div class="analysis-stats">
+      <span><strong>${r.shots.length}</strong> 个镜头</span><span><strong>${r.duration.toFixed(2)}</strong> 秒</span><span>${noAudio ? "无音轨" : "已识别音轨"}</span>
+    </div>
+    <p class="summary">${esc(r.summary)}</p>
+    <div><button class="text-button" data-jump="analysis-shots">镜头拆解</button> <button class="text-button" data-jump="analysis-dialogue">对白转写</button></div>
+    <h3>关键帧</h3><p class="muted">点击关键帧或镜头时间，定位原视频画面。</p>
+    <div class="keyframe-grid">${frames.join("")}</div>
+    <h3 id="analysis-shots" tabindex="-1">镜头拆解</h3>
+    <div class="shot-list">${r.shots.map(analysisShot).join("")}</div>
+    <div class="transcript"><h3 id="analysis-dialogue" tabindex="-1">对白转写</h3>${dialogue}</div>
+    <p class="muted timing-note">${esc(r.timing_note)}</p>
+    ${uncertainties ? `<aside class="uncertainties"><h3>分析不确定项</h3><ul>${uncertainties}</ul></aside>` : ""}`;
   delegateClicks($("analysis-result"), {
+    "#use-analysis": () => {
+      detailTab("storyboard");
+      $("rewrite-brief").open = true;
+      $("rewrite-instruction").focus();
+    },
     "[data-jump]": b => { const heading = $(b.dataset.jump); heading.focus(); heading.scrollIntoView(); },
     "[data-seek]": (b) => {
       const player = $("detail-preview");

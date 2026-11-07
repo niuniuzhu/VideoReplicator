@@ -8,8 +8,8 @@ const { spawn } = require('node:child_process');
 
 const root = path.resolve(__dirname, '..');
 const baseline = process.argv.includes('--baseline');
-const staticRoot = path.join(root, baseline ? '.tmp/frontend-resume-baseline' : 'src/videoreplicator/static');
-const snapshotPath = path.join(root, '.tmp/refactor-ui-baseline.json');
+const staticRoot = path.join(root, 'src/videoreplicator/static');
+const snapshotPath = path.join(root, '.tmp/frontend-layout.json');
 const created = '2026-01-01T10:00:00Z';
 const video = { id: 'video_test', name: '参考视频 reference.mp4', source: 'local', created_at: created,
   duration: 2, width: 160, height: 120, size: 1000, round_count: 1, analysis_status: 'succeeded', busy: false };
@@ -23,7 +23,7 @@ const job = { id: 'job_rewrite', status: 'succeeded', created_at: created, updat
   result_id: 'storyboard_test', request: { instruction: '按原片生成' }, progress: '已完成' };
 const story = { id: 'story_test', parent_id: analysis.id, target_duration: 2,
   result: { title: '故事版本', narrative: '狗在门口等主人', visual_style: '写实', assets: [{kind:'character',name:'柴犬',design:'卷尾'}] } };
-const alien = {...story,id:'story_alien',result:{...story.result,title:'外星人',assets:[{kind:'character',name:'外星人',design:'银色'}]}};
+const alien = {...story,id:'story_alien',result:{...story.result,title:'外星人',assets:[{kind:'scene',name:'外星人街道',design:'店门和路灯'}]}};
 job.request.story_id = story.id;
 const storyboard = { id: 'storyboard_test', parent_id: story.id, h3_prompts: ['An English prompt.'],
   instruction: '按原片生成', result: { title: '测试分镜', summary: '分镜摘要', target_duration: 2, audio_note: '音效建议', continuity: 'A room.',
@@ -38,6 +38,7 @@ async function main() {
   const assetJobs = [];
   const images = ['first','second', ...Array.from({length:8}, (_,i) => 'extra' + i)].map(id => ({id,asset_index:0}));
   let selected = {0:'second'};
+  let selectedScene = 'groupA';
   const server = http.createServer(async (req, res) => {
     try {
       const url = new URL(req.url, 'http://localhost');
@@ -59,8 +60,19 @@ async function main() {
           selected = req.method === 'DELETE' ? {} : {0:url.pathname.split('/').pop()};
           result = {selected:selected[0] || null};
         }
-        else if (url.pathname === `/api/analyses/${analysis.id}/stories`) result = {stories:[story,alien],jobs:[]};
-        else if (url.pathname === '/api/stories/story_alien/workspace') result = {boards:[],images:[],asset_jobs:[],board_jobs:[],selected_images:{},image_configured:true};
+        else if (url.pathname === `/api/analyses/${analysis.id}/stories`) result = {stories:[story,alien],jobs:[{id:'old_story_failure',status:'failed',created_at:created,error:'历史改写错误'}]};
+        else if (url.pathname === '/api/stories/story_alien/workspace') result = {
+          boards:[], images:[{id:'street',asset_index:0,view_index:0},{id:'lamp',asset_index:0,view_index:1},{id:'other',asset_index:0,view_index:1}],
+          scene_groups:[{id:'groupA',asset_index:0,view_count:2,images:['street','lamp']},{id:'groupB',asset_index:0,view_count:2,images:['street','other']}],
+          scene_views:{0:['从街口看店门','从店门看路灯']}, asset_jobs:[], board_jobs:[],
+          selected_scene_groups:selectedScene ? {0:selectedScene} : {},
+          selected_images:selectedScene ? {0:'street','0:1':selectedScene === 'groupA' ? 'lamp' : 'other'} : {},
+          image_configured:true};
+        else if (url.pathname === '/api/stories/story_alien/assets/0/groups/groupB/select' &&
+                 ['POST','DELETE'].includes(req.method)) {
+          selectedScene = req.method === 'POST' ? 'groupB' : null;
+          result = {selected:selectedScene};
+        }
         else if (url.pathname === '/api/stories' && req.method === 'POST') result = {id:'story_job'};
         else if (url.pathname === `/api/stories/${story.id}/assets/0` && req.method === 'POST') {
           result = {id:'asset_job', request:{asset_index:0}, status:'failed', error:'HTTP 404', created_at:created};
@@ -132,6 +144,7 @@ async function main() {
     };
     const click = id => evaluate(`document.getElementById(${JSON.stringify(id)}).click()`);
     await cdp('Page.enable'); await cdp('Runtime.enable');
+    await cdp('Emulation.setEmulatedMedia', {features: [{name: 'prefers-color-scheme', value: 'light'}]});
     await cdp('Page.navigate', { url: `http://127.0.0.1:${server.address().port}/` });
     await until("document.querySelector('[data-preview]') !== null");
     async function capture(name) {
@@ -151,6 +164,10 @@ async function main() {
       await cdp('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: false });
       await evaluate("location.hash='#library'"); await until("!document.getElementById('library-view').hidden");
       await click('view-list'); await capture(`library-list-${width}`);
+      await click('theme-toggle');
+      assert.equal(await evaluate("document.documentElement.dataset.theme"), 'dark');
+      await capture(`library-dark-${width}`);
+      await click('theme-toggle');
       await click('view-grid'); await capture(`library-grid-${width}`);
       await click('source-url'); await capture(`import-url-${width}`); await click('source-file');
       await evaluate("location.hash='#video/video_test'");
@@ -205,6 +222,10 @@ async function main() {
     await click('candidate-zoom');
     assert.equal(await evaluate("document.getElementById('candidate-image').clientWidth"),1280);
     assert.ok(await evaluate("document.querySelector('#candidate-canvas').classList.contains('actual-size')"));
+    await cdp('Input.dispatchKeyEvent', {type:'keyDown', key:'ArrowLeft'});
+    await until("document.querySelector('#candidate-controls [data-pick=second]') && document.getElementById('candidate-prev').disabled");
+    await click('candidate-next');
+    assert.ok(await evaluate("document.querySelector('#candidate-controls [data-pick=first]') && document.getElementById('candidate-canvas').classList.contains('actual-size')"));
     await evaluate("document.querySelector('#candidate-controls summary').click()");
     assert.ok(await evaluate("document.querySelector('[data-delete-image=first]').disabled && document.querySelector('#in-use-first').innerText.includes('分镜 v2')"));
     await click('candidate-back');
@@ -238,6 +259,38 @@ async function main() {
     await evaluate("const picker=document.getElementById('story-select');picker.value='story_alien';picker.dispatchEvent(new Event('change'))");
     await until("document.getElementById('asset-list').innerText.includes('外星人')");
     assert.equal(await evaluate("document.getElementById('story-assets').hidden"),false);
+    assert.ok(await evaluate("!document.querySelector('#asset-list .scene-group')"));
+    assert.ok(await evaluate("!document.getElementById('story-history').open && document.getElementById('story-tasks').textContent.includes('历史改写错误') && !document.getElementById('rewrite-busy').textContent"));
+    await evaluate("document.querySelector('[data-scene-groups]').click()");
+    await until("document.getElementById('scene-dialog').open");
+    await evaluate("document.querySelector('[data-gallery][data-view=\"1\"]').click()");
+    assert.ok(await evaluate("document.getElementById('candidate-title').textContent.includes('视角 2')"));
+    assert.ok(await evaluate("document.querySelector('[data-pick-group=groupA][data-deselect]') && !document.querySelector('[data-pick-group=groupB][data-deselect]')"));
+    assert.equal(await evaluate("document.getElementById('candidate-back').hidden"),true);
+    assert.equal(await evaluate("document.getElementById('candidate-next').disabled"),true);
+    await until("document.getElementById('candidate-image').complete && document.getElementById('candidate-image').naturalWidth > 0");
+    const point = await evaluate("(() => { const r=document.getElementById('candidate-image').getBoundingClientRect();return {x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)} })()");
+    await cdp('Input.dispatchMouseEvent', {type:'mousePressed', ...point, button:'left', clickCount:1});
+    await cdp('Input.dispatchMouseEvent', {type:'mouseMoved', x:point.x+80, y:point.y, buttons:1});
+    await cdp('Input.dispatchMouseEvent', {type:'mouseReleased', x:point.x+80, y:point.y, button:'left'});
+    await until("document.getElementById('candidate-image').src.endsWith('/street/image') && document.getElementById('candidate-prev').disabled");
+    await cdp('Emulation.setTouchEmulationEnabled', {enabled:true});
+    await cdp('Input.dispatchTouchEvent', {type:'touchStart',touchPoints:[point]});
+    await cdp('Input.dispatchTouchEvent', {type:'touchMove',touchPoints:[{x:point.x-80,y:point.y}]});
+    await cdp('Input.dispatchTouchEvent', {type:'touchEnd',touchPoints:[]});
+    await until("document.getElementById('candidate-image').src.endsWith('/lamp/image') && document.getElementById('candidate-position').textContent === '2 / 2'");
+    await cdp('Emulation.setTouchEmulationEnabled', {enabled:false});
+    await click('candidate-close');
+    const selectGroupPath = '/api/stories/story_alien/assets/0/groups/groupB/select';
+    await evaluate("document.querySelector('[data-pick-group=groupB]').click()");
+    await until("document.querySelector('[data-pick-group=groupB][data-deselect]') && !document.querySelector('[data-pick-group=groupA][data-deselect]')");
+    await evaluate("document.querySelector('[data-pick-group=groupB]').click()");
+    await until("!document.querySelector('[data-pick-group][data-deselect]')");
+    assert.deepEqual(requests.filter(r => r.path === selectGroupPath).map(r => r.method), ['POST', 'DELETE']);
+    for (const width of [1440, 820, 375]) {
+      await cdp('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: false });
+      await capture(`scene-groups-${width}`);
+    }
     await cdp('Page.reload');
     await until("document.getElementById('asset-list')?.innerText.includes('外星人')");
     assert.equal(await evaluate("document.getElementById('storyboard-panel').hidden || document.getElementById('story-assets').hidden"),false);
@@ -251,7 +304,10 @@ async function main() {
     assert.ok(requests.some(r => r.path === '/api/jobs/job_image/calls/call_test'));
     await click('close-call');
     assert.deepEqual(errors, [], 'Uncaught browser exceptions');
-    if (baseline) await fs.writeFile(snapshotPath, JSON.stringify(snapshots));
+    if (baseline) {
+      await fs.mkdir(path.dirname(snapshotPath), { recursive: true });
+      await fs.writeFile(snapshotPath, JSON.stringify(snapshots));
+    }
     else if (process.argv.includes('--compare')) assert.deepEqual(snapshots, JSON.parse(await fs.readFile(snapshotPath, 'utf8')), 'Visual baseline changed');
     console.log(`PASS: ${Object.keys(snapshots).length} layout snapshots; preview/delete/calls/generation/copy interactions; no browser exceptions`);
     await cdp('Browser.close');

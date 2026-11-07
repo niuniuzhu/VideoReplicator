@@ -53,6 +53,8 @@ function setRewriteAnalysis(analysis) {
   rewrite.storyId = "";
   rewrite.pendingStory = null;
   rewrite.storyJob = null;
+  $("story-history").open = false;
+  $("story-history").hidden = true;
   $("story-content").replaceChildren();
   $("story-select").replaceChildren();
   $("story-select").disabled = true;
@@ -68,7 +70,6 @@ function setRewriteAnalysis(analysis) {
   $("storyboard-select").disabled = true;
   $("story-workspace").hidden = true;
   rewriteError("");
-  $("rewrite-workspace").classList.remove("has-results");
   if (!analysis) return;
   const params = new URLSearchParams(location.hash.split("?")[1]);
   const sameRound = params.get("round") === state.round?.id;
@@ -101,8 +102,8 @@ function updateRewriteButtons() {
   const writing = storyJob && isActiveJob(storyJob);
   $("generate-story").disabled = !rewrite.analysis || writing || submitting;
   $("generate-storyboard").disabled = !rewrite.story || active || submitting;
-  $("rewrite-busy").textContent = storyJob
-    ? "最近一次故事改写：" + names[storyJob.status] + (storyJob.error ? " · " + storyJob.error : "")
+  $("rewrite-busy").textContent = writing || (storyJob && storyJob.id === rewrite.pendingStory)
+    ? "本次故事改写：" + names[storyJob.status] + (storyJob.error ? " · " + storyJob.error : "")
     : "";
 
   $("rewrite-form").setAttribute("aria-busy", String(!!writing || submitting));
@@ -144,9 +145,8 @@ $("delete-story").onclick = () => {
   });
 };
 function renderTasks(box, jobs, label) {
-  const unfinished = jobs.filter(j => j.status !== "succeeded");
-  const markup = unfinished.map(j => `<p>${esc(label)} · ${date(j.created_at)} · ${esc(names[j.status])} ${esc(j.error || "")}
-    ${isActiveJob(j) ? "" : `<button class="secondary" data-retry="${esc(j.id)}">重试</button>`}</p>`).join("");
+  const markup = jobs.map(j => `<p>${esc(label)} · ${date(j.created_at)} · ${esc(names[j.status])} ${esc(j.error || "")}
+    ${["failed","interrupted"].includes(j.status) ? `<button class="secondary" data-retry="${esc(j.id)}">重试</button>` : ""}</p>`).join("");
   if (box.dataset.markup !== markup) {
     box.innerHTML = markup;
     box.dataset.markup = markup;
@@ -156,6 +156,7 @@ function renderTasks(box, jobs, label) {
 let assetAttempts = new Map();
 function leaveAssetPage() {
   if (candidateDialog.open) candidateDialog.close();
+  if (sceneDialog.open) sceneDialog.close();
   assetAttempts = new Map();
   $("asset-history").open = false;
   $("asset-history-list").querySelectorAll("details[open]").forEach(row => row.open = false);
@@ -164,25 +165,25 @@ function leaveAssetPage() {
     row.nextElementSibling.hidden = false;
   });
 }
-function renderAssetHistory(story, jobs) {
-  const box = $("asset-history-list");
-  const markup = jobs.map(job => {
-    const asset = story.result.assets[job.request.asset_index];
-    const summary = `${esc(asset?.name || "未知资产")} · ${date(job.created_at)} · ${esc(names[job.status] || job.status)}`;
-    return job.error
-      ? `<details data-attempt="${esc(job.id)}"><summary>${summary}</summary><p>${esc(job.error)}</p></details>`
-      : `<p>${summary}</p>`;
-  }).join("") || '<p class="muted">暂无生图记录</p>';
-  if (box.dataset.markup === markup) return;
-  const opened = new Set(Array.from(box.querySelectorAll("details[open]"), row => row.dataset.attempt));
-  box.innerHTML = markup;
-  box.dataset.markup = markup;
-  box.querySelectorAll("details").forEach(row => row.open = opened.has(row.dataset.attempt));
-}
 let assetData;
 const candidateDialog = $("candidate-dialog");
+const sceneDialog = $("scene-dialog");
+function renderSceneViewer() {
+  const index = Number(sceneDialog.dataset.index);
+  const groups = assetData.scene_groups.filter(group => group.asset_index === index);
+  if (!groups.length) { sceneDialog.close(); return; }
+  const jobs = assetData.asset_jobs.filter(job => job.request.asset_index === index);
+  const disabled = !assetData.image_configured || jobs.some(isActiveJob) ? "disabled" : "";
+  $("scene-title").textContent = rewrite.story.result.assets[index].name + " · 候选组";
+  setCandidateMarkup($("scene-groups"), groups.map((group,i) =>
+    renderSceneGroup(group,groups.length-i,groups,jobs,assetData,disabled)).join(""));
+}
+$("scene-close").onclick = () => sceneDialog.close();
 let galleryIndex = 0;
-let pinnedImage = "";
+let galleryView = 0;
+let galleryGroup = "";
+let pinnedImages = {};
+let gallerySequence = [];
 let originalId = "";
 let candidateGridScroll = 0;
 
@@ -197,16 +198,25 @@ function setCandidateMarkup(element, markup) {
   if (focusedId) element.querySelector(`[data-pick="${CSS.escape(focusedId)}"]`)?.focus({preventScroll:true});
 }
 function renderCandidates() {
-  const images = assetData.images.filter(image => image.asset_index === galleryIndex);
+  const images = viewImages(assetData, galleryIndex, galleryView);
   if (!images.length) { candidateDialog.close(); return; }
   const asset = rewrite.story.result.assets[galleryIndex];
-  const selected = assetData.selected_images[galleryIndex];
-  const ordered = images.map((image,i) => ({image, number:images.length-i}))
-    .sort((a,b) => Number(b.image.id === pinnedImage) - Number(a.image.id === pinnedImage));
+  const key = viewKey(galleryIndex, galleryView);
+  const selected = assetData.selected_images[key];
+  const isPinned = image => image.id === pinnedImages[viewKey(galleryIndex, image.view_index || 0)];
+  const groups = (assetData.scene_groups || []).filter(g => g.asset_index === galleryIndex);
+  const group = groups.find(g => g.id === galleryGroup);
+  if (galleryGroup && !group) { candidateDialog.close(); return; }
+  gallerySequence = group ? group.images.map(id => assetData.images.find(im => im.id === id)).filter(Boolean)
+    : assetData.images.filter(image => image.asset_index === galleryIndex)
+    .sort((a,b) => (a.view_index || 0) - (b.view_index || 0) || Number(isPinned(b)) - Number(isPinned(a)));
+  const numbers = new Map(images.map((image,i) => [image.id, images.length-i]));
+  const ordered = gallerySequence.filter(image => numbers.has(image.id)).map(image => ({image, number:numbers.get(image.id)}));
   const current = ordered.find(item => item.image.id === originalId);
   $("candidate-grid").hidden = !!current;
   $("candidate-original").hidden = !current;
-  $("candidate-title").textContent = asset.name + (current ? " · 候选图 " + current.number : " · 候选图（" + images.length + "）");
+  $("candidate-title").textContent = asset.name + (asset.kind === "scene" ? " · " + viewName(galleryView) : "") + (current ? " · 候选图 " + current.number : " · 候选图（" + images.length + "）");
+  if (group) $("candidate-title").textContent = asset.name + " · 候选组 " + (groups.length - groups.indexOf(group)) + " · " + viewName(galleryView);
   if (!current) {
     originalId = "";
     setCandidateMarkup($("candidate-grid"), ordered.map(({image,number}) => {
@@ -218,19 +228,32 @@ function renderCandidates() {
     return;
   }
   const {image, number} = current;
+  const position = gallerySequence.indexOf(image);
+  $("candidate-navigation").hidden = gallerySequence.length < 2;
+  $("candidate-prev").disabled = position === 0;
+  $("candidate-next").disabled = position === gallerySequence.length - 1;
+  $("candidate-position").textContent = (position + 1) + " / " + gallerySequence.length;
   const chosen = image.id === selected;
   const full = $("candidate-image");
   const src = "/api/assets/" + encodeURIComponent(image.id) + "/image";
   if (full.getAttribute("src") !== src) {
     $("candidate-size").textContent = "";
-    full.alt = asset.name + " · 候选图 " + number;
+    full.alt = $("candidate-title").textContent;
     full.src = src;
   }
-  $("candidate-back").hidden = images.length < 2;
-  const versions = assetData.boards.flatMap((board,n) => board.selected_images?.[galleryIndex] === image.id
+  $("candidate-back").hidden = !!group || images.length < 2;
+  if (group) {
+    const busy = assetData.asset_jobs.some(j => j.request.asset_index === galleryIndex && isActiveJob(j));
+    const label = galleryView < group.view_count-1 ? "从此视角起重做为新组" : "重做此视角为新组";
+    const view = assetData.scene_views[galleryIndex]?.[galleryView] || "";
+    setCandidateMarkup($("candidate-controls"), `<span class="muted">${esc(view)}</span>
+      <button class="secondary" data-asset-index="${galleryIndex}" data-group="${esc(group.id)}" data-view="${galleryView}" ${busy || !assetData.image_configured ? "disabled" : ""}>${label}</button>`);
+    return;
+  }
+  const versions = assetData.boards.flatMap((board,n) => board.selected_images?.[key] === image.id
     ? ["v" + (board.version_number || assetData.boards.length-n)] : []);
-  const inUse = assetData.board_jobs.some(job => isActiveJob(job) && job.request.selected_images?.[galleryIndex] === image.id);
-  const reason = versions.length ? `分镜 ${versions.join("、")} 已引用此图，无法删除。` : inUse ? "分镜任务正在使用此图，暂时无法删除。" : "";
+  const inUse = [...assetData.board_jobs, ...assetData.asset_jobs].some(job => isActiveJob(job) && job.request.selected_images?.[key] === image.id);
+  const reason = versions.length ? `分镜 ${versions.join("、")} 已引用此图，无法删除。` : inUse ? "生成任务正在使用此图，暂时无法删除。" : "";
   setCandidateMarkup($("candidate-controls"), pickButton(image,chosen) + `<details><summary class="icon-button more-icon" aria-label="候选图操作" title="候选图操作">${icon("more")}</summary>
     <button class="secondary danger" data-delete-image="${esc(image.id)}" data-label="${esc(full.alt)}" ${chosen ? "data-selected" : ""} ${reason ? "disabled" : ""}>删除此图</button>
     ${reason ? `<small class="muted" id="in-use-${esc(image.id)}">${esc(reason)}</small>` : ""}</details>`);
@@ -242,6 +265,41 @@ function showOriginal(id) {
   $("candidate-zoom").textContent = "原始大小（100%）";
   renderCandidates();
 }
+const candidateCanvas = $("candidate-canvas");
+function stepCandidate(direction) {
+  if (!candidateDialog.open || !originalId) return;
+  const position = gallerySequence.findIndex(image => image.id === originalId);
+  const target = gallerySequence[position + direction];
+  if (position < 0 || !target) return;
+  galleryView = target.view_index || 0;
+  originalId = target.id;
+  renderCandidates();
+  candidateCanvas.scrollTo(0, 0);
+  candidateCanvas.focus({preventScroll:true});
+}
+$("candidate-prev").onclick = () => stepCandidate(-1);
+$("candidate-next").onclick = () => stepCandidate(1);
+candidateDialog.addEventListener("keydown", event => {
+  if (!originalId || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return;
+  if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+  event.preventDefault();
+  stepCandidate(event.key === "ArrowLeft" ? -1 : 1);
+});
+let swipeStart = null;
+candidateCanvas.onpointerdown = event => {
+  if (!event.isPrimary) { swipeStart = null; return; }
+  if (event.button !== 0 || event.target !== $("candidate-image") || gallerySequence.length < 2) return;
+  swipeStart = {x:event.clientX, y:event.clientY, pointer:event.pointerId, image:originalId};
+  candidateCanvas.setPointerCapture(event.pointerId);
+};
+candidateCanvas.onlostpointercapture = candidateCanvas.onpointercancel = () => { swipeStart = null; };
+candidateCanvas.onpointerup = event => {
+  const start = swipeStart;
+  swipeStart = null;
+  if (!start || start.pointer !== event.pointerId || start.image !== originalId) return;
+  const dx = event.clientX - start.x, dy = event.clientY - start.y;
+  if (Math.abs(dx) >= 45 && Math.abs(dx) > 1.5 * Math.abs(dy)) stepCandidate(dx < 0 ? 1 : -1);
+};
 $("candidate-image").onload = event => {
   const image = event.currentTarget;
   $("candidate-size").textContent = image.naturalWidth + " × " + image.naturalHeight;
@@ -264,91 +322,75 @@ candidateDialog.oncancel = event => {
 };
 candidateDialog.onclose = () => {
   $("candidate-image").removeAttribute("src");
-  $("asset-list").querySelector(`[data-gallery="${galleryIndex}"]`)?.focus({preventScroll:true});
+  const group = galleryGroup ? `[data-group="${CSS.escape(galleryGroup)}"]` : "";
+  (sceneDialog.open ? sceneDialog : $("asset-list")).querySelector(`[data-gallery="${galleryIndex}"][data-view="${galleryView}"]${group}`)?.focus({preventScroll:true});
 };
-function renderAssets(story, data) {
-  assetData = data;
-  if (candidateDialog.open) renderCandidates();
-  const box = $("asset-list");
-  const types = {character:"角色",scene:"场景",prop:"道具"};
-  const cards = story.result.assets.map((asset,index) => ({asset,index}));
-  const markup = (data.image_configured ? "" : '<p class="muted">生图模型尚未就绪。请检查配置文件中的 [models.image]，配置完成后刷新页面即可生成候选图。</p>') + Object.entries(types).map(([kind,label]) => {
-    const group = cards.filter(item => item.asset.kind === kind);
-    if (!group.length) return "";
-    return `<section class="asset-group"><h3>${label}</h3><div class="asset-cards">` + group.map(({asset,index}) => {
-    const images = data.images.filter(image => image.asset_index === index);
-    const cover = images.find(image => image.id === data.selected_images[index]) || images[0];
-    const jobs = data.asset_jobs.filter(j => j.request.asset_index === index);
-    const active = jobs.some(isActiveJob);
-    const latest = jobs[0];
-    const failed = !active && latest && latest.id === assetAttempts.get(index) && ["failed","interrupted"].includes(latest.status);
-    return `<article class="asset-card"><div class="asset-description"><h4>${esc(asset.name)}</h4><p>${esc(asset.design)}</p></div>
-      <div class="asset-actions">
-      ${failed ? `<div data-failed-attempt><span role="status">候选图生成${names[latest.status]}</span>
-        <button class="secondary" data-retry="${esc(latest.id)}" data-asset-index="${index}" ${data.image_configured ? "" : "disabled"}>重试</button>
-        <button class="icon-button" data-asset-detail="${esc(latest.id)}" aria-label="查看${esc(asset.name)}的失败详情" title="查看失败详情">${icon("eye")}</button></div>` : ""}
-      <button class="secondary" data-asset-index="${index}" ${failed ? "hidden" : ""} ${!data.image_configured || active ? "disabled" : ""}>${active ? "生成中…" : "生成候选图"}</button></div>
-      ${cover ? `<button class="candidate-entry" data-gallery="${index}">
-        <img src="/api/assets/${esc(cover.id)}/image" loading="lazy" alt="">
-        <span>查看候选图（${images.length}）${cover.id === data.selected_images[index] ? '<small>✓ 已选用</small>' : ''}</span>
-      </button>` : ""}</article>`;
-    }).join("") + "</div></section>";
-  }).join("");
-  if (box.dataset.markup !== markup) {
-    box.innerHTML = markup;
-    box.dataset.markup = markup;
-  }
+function submitWorkspaceRequest(button, endpoint) {
+  const visit = assetAttempts;
+  action(button, async () => {
+    const result = button.hasAttribute("data-deselect") ? await api(endpoint, {method: "DELETE"}) : await post(endpoint);
+    if (button.hasAttribute("data-asset-index") && result.id) visit.set(Number(button.dataset.assetIndex), result.id);
+    if (result.kind === "rewrite" && result.request.story_id === rewrite.storyId) rewrite.pendingBoard = result.id;
+    if (result.kind === "story" && result.request.analysis_id === rewrite.analysis?.id) rewrite.pendingStory = result.id;
+    await refreshStoryboards();
+  });
 }
-$("rewrite-workspace").addEventListener("click", event => {
-  const entry = event.target.closest("[data-gallery]");
-  if (entry) {
+
+delegateClicks($("rewrite-workspace"), {
+  "[data-scene-groups]": entry => {
+    sceneDialog.dataset.index = entry.dataset.sceneGroups;
+    sceneDialog.showModal();
+    renderSceneViewer();
+    $("scene-groups").scrollTop = 0;
+  },
+  "[data-gallery]": (entry) => {
     galleryIndex = Number(entry.dataset.gallery);
-    pinnedImage = assetData.selected_images[galleryIndex];
-    const group = assetData.images.filter(image => image.asset_index === galleryIndex);
-    showOriginal(group.length === 1 ? group[0].id : "");
+    galleryView = Number(entry.dataset.view);
+    galleryGroup = entry.dataset.group || "";
+    pinnedImages = {...assetData.selected_images};
+    const group = viewImages(assetData, galleryIndex, galleryView);
+    const scene = assetData.scene_groups?.find(g => g.id === galleryGroup);
+    showOriginal(scene ? scene.images[galleryView] : group.length === 1 ? group[0].id : "");
     candidateDialog.showModal();
     $("candidate-grid").scrollTop = 0;
-    return;
-  }
-  const tile = event.target.closest("[data-original]");
-  if (tile) {
+  },
+  "[data-original]": (tile) => {
     candidateGridScroll = $("candidate-grid").scrollTop;
     showOriginal(tile.dataset.original);
     $("candidate-zoom").focus();
-    return;
-  }
-  const detail = event.target.closest("[data-asset-detail]");
-  if (detail) {
+  },
+  "[data-asset-detail]": (detail) => {
     $("asset-history").open = true;
     const row = Array.from($("asset-history-list").querySelectorAll("[data-attempt]")).find(item => item.dataset.attempt === detail.dataset.assetDetail);
     if (row) {
       row.open = true;
       row.querySelector("summary").focus();
     } else $("asset-history").querySelector("summary").focus();
-    return;
-  }
-  const b = event.target.closest("[data-pick],[data-asset-index],[data-retry],[data-delete-image]");
-  if (!b || b.disabled) return;
-  const id = rewrite.storyId;
-  if (b.dataset.deleteImage) {
-    const selectionNote = b.hasAttribute("data-selected") ? "删除后，这项资产将没有选用图。" : "";
+  },
+  "[data-delete-image]": (b) => {
+    const id = rewrite.storyId;
+    const selectionNote = b.hasAttribute("data-selected") ? "删除后将取消此图的选用。" : "";
     confirmDelete("删除此图", `删除「${b.dataset.label}」及其生图任务记录？${selectionNote}此操作无法撤销。`, async () => {
       const result = await api("/assets/" + b.dataset.deleteImage, {method: "DELETE"});
       if (rewrite.storyId === id) await refreshStoryboards();
       return result;
     });
-    return;
-  }
-  const visit = assetAttempts;
-  const endpoint = b.dataset.retry ? "/jobs/" + b.dataset.retry + "/retry" : b.dataset.pick
-    ? `/stories/${id}/assets/${b.dataset.index}/select/${b.dataset.pick}` : `/stories/${id}/assets/${b.dataset.assetIndex}`;
-  action(b, async () => {
-    const result = b.hasAttribute("data-deselect") ? await api(endpoint, {method: "DELETE"}) : await post(endpoint);
-    if (b.hasAttribute("data-asset-index") && result.id) visit.set(Number(b.dataset.assetIndex), result.id);
-    if (result.kind === "rewrite" && result.request.story_id === rewrite.storyId) rewrite.pendingBoard = result.id;
-    if (result.kind === "story" && result.request.analysis_id === rewrite.analysis?.id) rewrite.pendingStory = result.id;
-    await refreshStoryboards();
-  });
+  },
+  "[data-retry]": (b) => submitWorkspaceRequest(b, "/jobs/" + b.dataset.retry + "/retry"),
+  "[data-pick-group]": b => submitWorkspaceRequest(b, `/stories/${rewrite.storyId}/assets/${b.dataset.index}/groups/${b.dataset.pickGroup}/select`),
+  "[data-delete-group]": b => {
+    const id = rewrite.storyId;
+    confirmDelete("删除候选组", "删除这组场景图？其他候选组复用的图片会保留。", async () => {
+      const result = await api("/scene-groups/" + b.dataset.deleteGroup, {method:"DELETE"});
+      if (rewrite.storyId === id) await refreshStoryboards();
+      return result;
+    });
+  },
+  "[data-pick]": (b) => submitWorkspaceRequest(b, `/stories/${rewrite.storyId}/assets/${b.dataset.index}/select/${b.dataset.pick}`),
+  "[data-asset-index]": (b) => {
+    const query = b.hasAttribute("data-view") ? "?view=" + b.dataset.view + "&source_group=" + encodeURIComponent(b.dataset.group) : "";
+    submitWorkspaceRequest(b, `/stories/${rewrite.storyId}/assets/${b.dataset.assetIndex}` + query);
+  },
 });
 $("story-select").onchange = () => {
   leaveAssetPage();
@@ -377,6 +419,7 @@ async function refreshStoryboards() {
   if (!current()) return;
   rewrite.storyJob = data.jobs[0];
   renderTasks($("story-tasks"),data.jobs,"故事改写");
+  $("story-history").hidden = !data.jobs.length;
   const completed = data.stories.find(s => s.origin_job_id === rewrite.pendingStory);
   const story = completed || data.stories.find(s => s.id === rewrite.storyId) || data.stories[0];
   const changed = story?.id !== rewrite.renderedStory;
@@ -409,9 +452,12 @@ async function refreshStoryboards() {
   }
   $("open-assets").textContent = story.result.assets.length ? "查看资产" : "制作资产";
   $("open-boards").textContent = workspace.boards.length ? "查看分镜" : "规划分镜";
-  renderAssets(story,workspace);
+  assetData = workspace;
+  if (sceneDialog.open) renderSceneViewer();
+  if (candidateDialog.open) renderCandidates();
+  renderAssetCards(story, workspace, assetAttempts);
   renderAssetHistory(story, workspace.asset_jobs);
-  renderTasks($("board-tasks"),workspace.board_jobs,"分镜生成");
+  renderTasks($("board-tasks"),workspace.board_jobs.filter(job => job.status !== "succeeded"),"分镜生成");
   rewrite.runs = workspace.board_jobs;
   rewrite.boards = workspace.boards;
   updateRewriteButtons();
@@ -452,7 +498,10 @@ function renderStoryboard(record, story) {
   function renderShots(clip, start) {
     return clip.shots.map((shot, j) =>
       '<article class="timeline-shot"><h4>镜头 ' + (j + 1) + '</h4><p class="muted">全片 ' + stamp(start + shot.start) + '–' + stamp(start + shot.end) + (start ? ' · 本段 ' + stamp(shot.start) + '–' + stamp(shot.end) : '') + ' · 原片 ' + stamp(shot.source_start) + '–' + stamp(shot.source_end) + '</p><p class="preserve-text" lang="en">' + esc(shot.description) + '</p>' + (shot.asset_indices || []).map(index => {
-      const asset = story.result.assets[index], imageId = record.selected_images?.[index];
+      const asset = story.result.assets[index];
+      const keys = (shot.scene_view_keys || []).filter(key => key.split(":")[0] === String(index));
+      if (keys.length) return keys.map(key => `<a href="/api/assets/${esc(record.selected_images[key])}/image" target="_blank" rel="noopener">${esc(asset.name)} · ${viewName(Number(key.split(":")[1] || 0))}</a> `).join("");
+      const imageId = record.selected_images?.[index];
       return imageId ? `<a href="/api/assets/${esc(imageId)}/image" target="_blank" rel="noopener">${esc(asset.name)}参考图</a> ` : `<span class="muted">${esc(asset.name)}</span> `;
     }).join("") + '</article>'
     ).join('');
@@ -467,9 +516,8 @@ function renderStoryboard(record, story) {
         return `<article class="panel prompt-card"><div class="section-heading"><div><span class="eyebrow">PROMPT ${String(i + 1).padStart(2, "0")}</span><h3>片段 ${i + 1} · ${clip.duration.toFixed(2)} 秒</h3><p class="muted">目标时间 ${stamp(start)}–${stamp(elapsed)} · ${clip.shots.length} 个镜头</p></div><button ${prompts.length === 1 ? "hidden" : ""} class="icon-button" data-copy-prompt="${i}" aria-label="复制片段 ${i + 1}" title="复制片段 ${i + 1}">${icon("copy")}</button></div><details class="prompt-text" ${prompts.length === 1 ? "open" : ""}><summary>英文提示词</summary><pre class="h3-prompt" lang="en">${esc(prompts[i])}</pre></details><details><summary>镜头与来源时间</summary>${renderShots(clip, start)}</details></article>`;
       })
       .join("");
-  $("copy-all-prompts").onclick = () =>
-    copyPrompt(prompts.join("\n\n---\n\n"), "已复制全部提示词。");
   delegateClicks($("storyboard-result"), {
+    "#copy-all-prompts": () => copyPrompt(prompts.join("\n\n---\n\n"), "已复制全部提示词。"),
     "[data-copy-prompt]": (b) =>
       copyPrompt(
         prompts[Number(b.dataset.copyPrompt)],

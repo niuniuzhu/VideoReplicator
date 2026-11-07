@@ -60,9 +60,9 @@ class WorkflowTest(unittest.TestCase):
             self.assertIn(b'name="file"', request.content)
             self.assertIn(b'qwen-audio-3.1-asr-flash', request.content)
             return httpx.Response(200, json={"text": "你好，咖啡。"})
-        payload = json.loads(request.content)
-        if request.url.path.endswith("/images/generations"):
+        if request.url.path.endswith(("/images/generations", "/images/edits")):
             return httpx.Response(200, json={"data": [{"b64_json": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII="}]})
+        payload = json.loads(request.content)
         if "input" in payload:
             self.assertTrue(payload["input"]["messages"][-1]["content"][0]["input_audio"]["data"].startswith("data:audio/wav;base64,"))
             return httpx.Response(200, json={"output": {"text": "你好，咖啡。"}})
@@ -83,6 +83,8 @@ class WorkflowTest(unittest.TestCase):
             self.assertEqual(content[0]["type"], "input_audio")
             self.assertEqual(content[0]["input_audio"]["format"], "wav")
             answer = "你好，咖啡。"
+        elif any(x.get("text", "").startswith('{"scene"') for x in content):
+            answer = json.dumps({"views": self.scene_plan})
         elif any(x.get("text", "").startswith('{"instruction"') for x in content):
             prompt = json.loads(next(x["text"] for x in content if x.get("text", "").startswith('{"instruction"')))
             subject = prompt["instruction"]
@@ -94,7 +96,9 @@ class WorkflowTest(unittest.TestCase):
             answer = json.dumps({"title": "咖啡广告", "summary": "替换产品，保留运镜", "visual_context": "A white ceramic coffee cup in warm light.",
                 "target_duration": duration, "shots": [{"start": i*duration/2, "end": (i+1)*duration/2,
                 "description": "Live-action. A white coffee cup sits on a wooden table. The camera holds a static shot.",
-                "source_start": i, "source_end": i+1} for i in range(2)],
+                "source_start": i, "source_end": i+1,
+                **({"asset_indices": [0], "scene_view_keys": [list(prompt["scene_view_keys"])[i % len(prompt["scene_view_keys"])]]}
+                   if prompt.get("scene_view_keys") else {})} for i in range(2)],
                 "overall_soundscape": "Quiet room tone. No dialogue.", "non_diegetic_music": "None"})
         return httpx.Response(200, json={"choices": [{"message": {"content": answer}, "finish_reason": "stop"}], "usage": {"total_tokens": 12}})
 
@@ -373,6 +377,57 @@ class WorkflowTest(unittest.TestCase):
                 payload = json.loads(self.requests[-1].content)
                 prompt = json.loads(next(c['text'] for c in payload['messages'][1]['content'] if c.get('text','').startswith('{"instruction"')))
                 self.assertIn('Preserve the original plot', prompt['instruction'])
+
+    def test_scene_views_resume_select_and_reuse(self):
+        analysis = self.execute(self.service.enqueue_analysis(self.import_video()["id"]))
+        store = self.service.store
+        for count in (1, 3):
+            self.scene_plan = ["街对面朝店门", "从店门沿路灯看", "从路灯反看店门"][:count]
+            story_id = store.save("story", {"result": {"title": "街道", "narrative": "经过路灯进入店里",
+                "visual_style": "卡通", "assets": [{"kind": "scene", "name": "街道", "design": "店门临街"}]},
+                "target_duration": 2}, analysis["id"])["id"]
+            main = self.execute(self.service.enqueue_from_story(story_id, 0))
+            self.assertEqual(store.get(story_id)["scene_views"]["0"], self.scene_plan)
+            self.assertEqual(self.requests[-1].url.path, "/v1/images/generations")
+            jobs = store.child_jobs(story_id, "asset")
+            if count == 1:
+                self.assertEqual(len(jobs), 1)
+                continue
+            side = self.execute(jobs[0])
+            self.assertEqual(self.requests[-1].url.path, "/v1/images/edits")
+            self.assertEqual(self.requests[-1].content.count(b'name="image[]"'), 1)
+            third_job = store.child_jobs(story_id, "asset")[0]
+            self.assertEqual(third_job["request"]["selected_images"], {"0": main["id"], "0:1": side["id"]})
+            self.fail_status = 400
+            self.assertEqual(self.service.run_until(third_job["id"])["status"], "failed")
+            self.fail_status = None
+            third = self.execute(self.service.retry(third_job["id"]))
+            self.assertEqual(self.requests[-1].content.count(b'name="image[]"'), 2)
+            self.assertEqual(len(store.list("asset", story_id)), 3)
+            group = store.list("scene_group", story_id)[0]
+            with self.assertRaisesRegex(ValueError, "候选组"):
+                store.select_image(story_id, 0, side["id"])
+            store.select_scene_group(story_id, 0, group["id"])
+            board = self.execute(self.service.enqueue_from_story(story_id))
+            self.assertEqual(board["full_script"]["shots"][1]["scene_view_keys"], ["0:1"])
+            spare = self.execute(self.service.enqueue_from_story(story_id, 0, 1, group["id"]))
+            new_group = store.list("scene_group", story_id)[0]["id"]
+            with self.assertRaisesRegex(ValueError, "完整候选组"):
+                store.select_scene_group(story_id, 0, new_group)
+            last = self.execute(store.child_jobs(story_id,"asset")[0])
+            store.select_scene_group(story_id, 0, new_group)
+            with self.assertRaises(ValueError):
+                store.select_scene_group(story_id, 0, group["id"], deselect=True)
+            next_board = self.execute(self.service.enqueue_from_story(story_id))
+            self.assertEqual(next_board["selected_images"], {"0": main["id"], "0:1": spare["id"], "0:2": last["id"]})
+            self.assertEqual(store.get(board["id"])["selected_images"]["0:1"], side["id"])
+            with self.assertRaisesRegex(ValueError, "分镜版本"):
+                self.service.delete("scene_group", group["id"])
+            self.service.delete("storyboard", next_board["job_id"])
+            self.service.delete("scene_group", new_group)
+            self.assertEqual(store.get(story_id).get("selected_images", {}), {})
+            self.assertTrue(store.resolve(main["path"]).exists())
+            self.assertFalse(store.resolve(spare["path"]).exists())
 
     def test_assets_and_storyboards_use_selected_saved_version_after_restart(self):
         video = self.import_video()

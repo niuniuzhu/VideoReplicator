@@ -1,5 +1,4 @@
 from contextlib import asynccontextmanager
-import json
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
@@ -12,7 +11,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from .config import Config
 from .schema import h3_prompt
 from .service import Service
-from .storage import identifier
+from .storage import identifier, read_json
 from . import media
 
 
@@ -133,7 +132,7 @@ def create_app(config_path="config.toml", start_worker=True):
         path = service.store.resolve(f"jobs/{job_id}/calls/{call_id}.json")
         if not path.is_file():
             raise KeyError("调用记录不存在")
-        return json.loads(path.read_text(encoding="utf-8"))
+        return read_json(path)
 
     @app.get("/api/videos/{video_id}/cover")
     def cover(video_id: str):
@@ -218,6 +217,18 @@ def create_app(config_path="config.toml", start_worker=True):
     def deselect_image(story_id: str, index: int, image_id: str):
         return service.store.deselect_image(story_id, index, image_id)
 
+    @app.post("/api/stories/{story_id}/assets/{index}/groups/{group_id}/select")
+    def select_group(story_id: str, index: int, group_id: str):
+        return service.store.select_scene_group(story_id, index, group_id)
+
+    @app.delete("/api/stories/{story_id}/assets/{index}/groups/{group_id}/select")
+    def deselect_group(story_id: str, index: int, group_id: str):
+        return service.store.select_scene_group(story_id, index, group_id, deselect=True)
+
+    @app.delete("/api/scene-groups/{group_id}")
+    def delete_group(group_id: str):
+        return service.delete("scene_group", group_id)
+
     @app.get("/api/stories/{story_id}/workspace")
     def story_workspace(story_id: str):
         story = service.store.get(story_id, "story")
@@ -226,7 +237,8 @@ def create_app(config_path="config.toml", start_worker=True):
             image_configured = True
         except (OSError, ValueError):
             image_configured = False
-        return {"selected_images": story.get("selected_images", {}), "image_configured": image_configured,
+        return {"selected_images": story.get("selected_images", {}), "scene_views": story.get("scene_views", {}), "image_configured": image_configured,
+                "scene_groups": service.store.list("scene_group", story_id), "selected_scene_groups": story.get("selected_scene_groups", {}),
                 "images": service.store.list("asset", story_id), "asset_jobs": service.store.child_jobs(story_id, "asset"),
                 "board_jobs": service.store.child_jobs(story_id, "rewrite"),
                 "boards": service.store.board_versions(story_id)}
@@ -236,8 +248,8 @@ def create_app(config_path="config.toml", start_worker=True):
         return service.enqueue_from_story(story_id)
 
     @app.post("/api/stories/{story_id}/assets/{index}", status_code=202)
-    def asset_from_story(story_id: str, index: int):
-        return service.enqueue_from_story(story_id, index)
+    def asset_from_story(story_id: str, index: int, view: int | None = Query(None, ge=0, le=2), source_group: str | None = None):
+        return service.enqueue_from_story(story_id, index, view, source_group)
 
     @app.delete("/api/assets/{asset_id}")
     def delete_asset(asset_id: str):

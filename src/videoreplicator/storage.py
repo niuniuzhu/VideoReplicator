@@ -11,6 +11,10 @@ def identifier(prefix):
     return f"{prefix}_{uuid.uuid4().hex}"
 
 
+def image_key(index, view=0):
+    return f"{index}:{view}" if view else str(index)
+
+
 def now():
     return datetime.now(timezone.utc).isoformat()
 
@@ -18,6 +22,10 @@ def now():
 def decode_job(row):
     """Convert a database row to the job shape shared by all callers."""
     return {**dict(row), "request": json.loads(row["request"])}
+
+
+def read_json(path):
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
 def write_json(path, value):
@@ -87,6 +95,71 @@ class Store:
                                     '$.story_id','$.instruction')
                 WHERE kind='storyboard' AND json_extract(payload,'$.story_id') IN
                     (SELECT id FROM records WHERE kind='story')""")
+            if con.execute("PRAGMA user_version").fetchone()[0] == 0:
+                self._migrate_scene_groups(con)
+                con.execute("PRAGMA user_version=1")
+
+    @staticmethod
+    def _new_scene_group(con, story, index, images, count, stamp):
+        group = {"id": identifier("group"), "kind": "scene_group", "parent_id": story,
+                 "asset_index": index, "images": images, "view_count": count, "created_at": stamp}
+        con.execute("INSERT INTO records VALUES (?, 'scene_group', ?, ?, ?)",
+                    (group["id"], story, stamp, json.dumps(group)))
+        return group["id"]
+
+    def _migrate_scene_groups(self, con):
+        for row in con.execute("SELECT payload FROM records WHERE kind='story'").fetchall():
+            story = json.loads(row[0])
+            indices = {i for i, a in enumerate(story.get("result", {}).get("assets", [])) if a["kind"] == "scene"}
+            if not indices:
+                continue
+            members = self._migrate_scene_jobs(con, story, indices)
+            # Translate complete old selections to group IDs. Board snapshots keep their original image IDs.
+            selected = story.get("selected_images", {})
+            selected_groups = {}
+            for index in indices:
+                keys = [k for k in selected if k.split(":")[0] == str(index)]
+                count = len(story.get("scene_views", {}).get(str(index), [])) or 1
+                for gid, (i, imgs) in members.items():
+                    if i == index and len(keys) == len(imgs) == count and all(
+                            im and selected.get(image_key(i,v)) == im for v, im in enumerate(imgs)):
+                        selected_groups[str(index)] = gid
+                        break
+                for key in keys:
+                    del selected[key]
+            con.execute("""UPDATE records SET payload=json_set(payload,'$.selected_images',json(?),
+                           '$.selected_scene_groups',json(?)) WHERE id=?""",
+                        (json.dumps(selected), json.dumps(selected_groups), story["id"]))
+
+    def _migrate_scene_jobs(self, con, story, scene_indices):
+        """Reconstruct groups from the per-view jobs in their original execution order."""
+        jobs = con.execute("""SELECT * FROM jobs WHERE kind='asset' AND json_extract(request,'$.story_id')=?
+                              ORDER BY created_at, rowid""", (story["id"],)).fetchall()
+        available = {r[0] for r in con.execute("SELECT id FROM records WHERE kind='asset' AND parent_id=?", (story["id"],))}
+        group_by_job, group_by_image, members = {}, {}, {}
+        for row in jobs:
+            job = decode_job(row)
+            request = job["request"]
+            index, view = request["asset_index"], request.get("view_index", 0)
+            if index not in scene_indices:
+                continue
+            prefix = [request.get("selected_images", {}).get(image_key(index, v)) for v in range(view)]
+            group_id = group_by_job.get(job["retry_of"])
+            if not group_id and request.get("generate_set") and prefix:
+                group_id = group_by_image.get(prefix[-1])
+            prefix = [im if im in available else None for im in prefix]
+            if not group_id:
+                count = len(story.get("scene_views", {}).get(str(index), [])) or 1
+                group_id = self._new_scene_group(con, story["id"], index, prefix, count, job["created_at"])
+            group_by_job[job["id"]] = group_id
+            con.execute("UPDATE jobs SET request=json_set(request,'$.group_id',?) WHERE id=?", (group_id, job["id"]))
+            if job["result_id"] in available:
+                group_by_image[job["result_id"]] = group_id
+                images = prefix + [job["result_id"]]
+                members[group_id] = (index, images)
+                con.execute("UPDATE records SET payload=json_set(payload,'$.images',json(?)) WHERE id=?",
+                            (json.dumps(images), group_id))
+        return members
 
     @contextmanager
     def connect(self):
@@ -116,10 +189,16 @@ class Store:
 
     def get(self, record_id, kind=None):
         with self.connect() as con:
+            con.execute("BEGIN")
             row = con.execute("SELECT payload FROM records WHERE id=?", (record_id,)).fetchone()
-        if not row:
-            raise KeyError(f"找不到记录 {record_id}")
-        record = json.loads(row[0])
+            if not row:
+                raise KeyError(f"找不到记录 {record_id}")
+            record = json.loads(row[0])
+            selected_groups = record.get("selected_scene_groups", {}) if record["kind"] == "story" else {}
+            for index, gid in selected_groups.items():
+                group = con.execute("SELECT payload FROM records WHERE id=? AND parent_id=?", (gid, record_id)).fetchone()
+                for view, image in enumerate(json.loads(group[0])["images"]):
+                    record.setdefault("selected_images", {})[image_key(index,view)] = image
         if kind and record["kind"] != kind:
             raise ValueError(f"{record_id} 不是 {kind} 记录")
         return record
@@ -139,28 +218,75 @@ class Store:
             return [json.loads(r[0]) for r in con.execute(query + " ORDER BY created_at DESC", args)]
 
     def enqueue(self, kind, request, retry_of=None):
-        job_id = identifier("job")
-        stamp = now()
         with self.connect() as con:
             if kind in ("story", "rewrite", "asset"):
                 con.execute("BEGIN IMMEDIATE")
                 owner_kind = "analysis" if kind == "story" else "story"
                 owner_key = owner_kind + "_id"
                 owner = request[owner_key]
-                if kind == "rewrite":
-                    for index, image_id in request.get("selected_images", {}).items():
-                        if not con.execute("""SELECT 1 FROM records WHERE kind='asset' AND id=? AND parent_id=?
-                                AND json_extract(payload,'$.asset_index')=?""", (image_id, owner, int(index))).fetchone():
-                            raise ValueError("分镜参考图已删除，请重新生成分镜")
+                for index, gid in request.get("selected_scene_groups", {}).items():
+                    row = con.execute("SELECT payload FROM records WHERE kind='scene_group' AND id=? AND parent_id=?",
+                                      (gid,owner)).fetchone()
+                    if not row or json.loads(row[0])["asset_index"] != int(index):
+                        raise ValueError("分镜引用的候选组已删除，请重新生成")
+                for key, image_id in request.get("selected_images", {}).items():
+                    row = con.execute("SELECT payload FROM records WHERE kind='asset' AND id=? AND parent_id=?",
+                                      (image_id, owner)).fetchone()
+                    if not row:
+                        raise ValueError("参考图已删除，请重新生成")
+                    image = json.loads(row[0])
+                    if image_key(image["asset_index"], image.get("view_index", 0)) != key:
+                        raise ValueError("参考图与资产视角不匹配")
                 if not con.execute("SELECT id FROM records WHERE id=? AND kind=?", (owner, owner_kind)).fetchone():
                     raise KeyError("上级记录不存在")
                 if con.execute("""SELECT id FROM jobs WHERE kind=? AND json_extract(request, ?)=? AND json_extract(request, '$.asset_index') IS ?
                         AND status IN ('queued','running')""",
                         (kind, "$." + owner_key, owner, request.get("asset_index"))).fetchone():
                     raise ValueError("已有相同类型的任务在排队或处理中")
-            con.execute("INSERT INTO jobs VALUES (?, ?, 'queued', ?, ?, '', ?, NULL, NULL, ?)",
-                        (job_id, kind, stamp, stamp, json.dumps(request, ensure_ascii=False), retry_of))
+            if kind == "asset" and request.get("generate_set") and not request.get("group_id"):
+                parent = json.loads(con.execute("SELECT payload FROM records WHERE id=?", (owner,)).fetchone()[0])
+                index = request["asset_index"]
+                count = len(parent.get("scene_views", {}).get(str(index), []))
+                prefix = list(request.get("selected_images", {}).values())
+                group_id = self._new_scene_group(con, owner, index, prefix, count, now())
+                request = {**request, "group_id": group_id}
+            elif kind == "asset" and request.get("group_id"):
+                group = con.execute("SELECT payload FROM records WHERE id=? AND parent_id=? AND kind='scene_group'",
+                                    (request["group_id"], owner)).fetchone()
+                if not group or len(json.loads(group[0])["images"]) != request.get("view_index", 0):
+                    raise ValueError("候选组已删除或该视角已生成")
+            job_id = self._insert_job(con, kind, request, retry_of)
         return self.job(job_id)
+
+    @staticmethod
+    def _insert_job(con, kind, request, retry_of=None):
+        job_id, stamp = identifier("job"), now()
+        con.execute("INSERT INTO jobs VALUES (?, ?, 'queued', ?, ?, '', ?, NULL, NULL, ?)",
+                    (job_id, kind, stamp, stamp, json.dumps(request, ensure_ascii=False), retry_of))
+        return job_id
+
+    def save_scene_plan(self, story_id, index, views):
+        with self.connect() as con:
+            con.execute("UPDATE records SET payload=json_set(payload, ?, json(?)) WHERE id=? AND kind='story'",
+                        (f'$.scene_views."{index}"', json.dumps(views, ensure_ascii=False), story_id))
+
+    def finish_asset(self, request, job_id, name, path, view_count):
+        index, view = request["asset_index"], request.get("view_index", 0)
+        record = {"id": identifier("asset"), "kind": "asset", "parent_id": request["story_id"],
+                  "job_id": job_id, "asset_index": index, "view_index": view, "name": name,
+                  "path": self.relative(path), "created_at": now()}
+        with self.connect() as con:
+            con.execute("INSERT INTO records VALUES (?, 'asset', ?, ?, ?)",
+                        (record["id"], record["parent_id"], record["created_at"], json.dumps(record, ensure_ascii=False)))
+            con.execute("UPDATE jobs SET status='succeeded', result_id=?, progress='已完成', updated_at=? WHERE id=?",
+                        (record["id"], now(), job_id))
+            if request.get("group_id"):
+                con.execute("""UPDATE records SET payload=json_set(payload,'$.images[#]',?,'$.view_count',?)
+                               WHERE id=?""", (record["id"], view_count, request["group_id"]))
+            if request.get("generate_set") and view + 1 < view_count:
+                refs = {**request.get("selected_images", {}), image_key(index, view): record["id"]}
+                self._insert_job(con, "asset", {**request, "view_index": view + 1, "selected_images": refs})
+        return record
 
     def child_jobs(self, owner_id, kind):
         owner_kind = "analysis" if kind == "story" else "story"
@@ -175,29 +301,67 @@ class Store:
             rows = con.execute("""SELECT id, created_at, json_extract(payload,'$.job_id') AS job_id,
                 json_extract(payload,'$.version_number') AS version_number,
                 json_extract(payload,'$.result.title') AS title,
-                json_extract(payload,'$.selected_images') AS selected_images FROM records
+                json_extract(payload,'$.selected_images') AS selected_images,
+                json_extract(payload,'$.selected_scene_groups') AS selected_scene_groups FROM records
                 WHERE parent_id=? AND kind='storyboard' ORDER BY created_at DESC, id DESC""", (story_id,))
-            return [{**dict(row), "selected_images": json.loads(row["selected_images"] or "{}")} for row in rows]
+            return [{**dict(row), "selected_images": json.loads(row["selected_images"] or "{}"),
+                     "selected_scene_groups": json.loads(row["selected_scene_groups"] or "{}")} for row in rows]
 
     def select_image(self, story_id, index, image_id):
         with self.connect() as con:
             con.execute("BEGIN IMMEDIATE")
-            candidate = con.execute("""SELECT id FROM records WHERE id=? AND parent_id=? AND kind='asset'
+            self._require_single_image_asset(con, story_id, index)
+            candidate = con.execute("""SELECT coalesce(json_extract(payload,'$.view_index'),0) FROM records WHERE id=? AND parent_id=? AND kind='asset'
                     AND json_extract(payload,'$.asset_index')=?""", (image_id, story_id, index)).fetchone()
             if not candidate:
                 raise ValueError("候选图不属于此故事的这项资产")
             con.execute("UPDATE records SET payload=json_set(payload, ?, ?) WHERE id=? AND kind='story'",
-                        (f'$.selected_images."{index}"', image_id, story_id))
+                        (f'$.selected_images."{image_key(index, candidate[0])}"', image_id, story_id))
         return {"selected": image_id}
 
     def deselect_image(self, story_id, index, image_id):
-        key = f'$.selected_images."{index}"'
         with self.connect() as con:
+            con.execute("BEGIN IMMEDIATE")
+            self._require_single_image_asset(con, story_id, index)
+            row = con.execute("SELECT payload FROM records WHERE kind='asset' AND id=? AND parent_id=?", (image_id, story_id)).fetchone()
+            if not row or json.loads(row[0])["asset_index"] != index:
+                raise ValueError("候选图不属于此故事的这项资产")
+            key = f'$.selected_images."{image_key(index, json.loads(row[0]).get("view_index", 0))}"'
             changed = con.execute("""UPDATE records SET payload=json_remove(payload, ?)
                 WHERE kind='story' AND id=? AND json_extract(payload, ?)=?""", (key, story_id, key, image_id))
             if not changed.rowcount:
                 raise ValueError("这张图已不是当前选用的图片，请刷新后重试")
         return {"selected": None}
+
+    @staticmethod
+    def _require_single_image_asset(con, story_id, index):
+        row = con.execute("SELECT payload FROM records WHERE id=? AND kind='story'", (story_id,)).fetchone()
+        if not row:
+            raise KeyError("故事不存在")
+        assets = json.loads(row[0])["result"]["assets"]
+        if not 0 <= index < len(assets) or assets[index]["kind"] == "scene":
+            raise ValueError("场景请按候选组选用")
+
+    def select_scene_group(self, story_id, index, group_id, deselect=False):
+        with self.connect() as con:
+            con.execute("BEGIN IMMEDIATE")
+            row = con.execute("SELECT payload FROM records WHERE kind='scene_group' AND parent_id=? AND id=?",
+                              (story_id, group_id)).fetchone()
+            if not row:
+                raise KeyError("此故事没有该候选组")
+            group = json.loads(row[0])
+            images = group["images"]
+            if group["asset_index"] != index or not images or len(images) != group["view_count"] or not all(images):
+                raise ValueError("请选择此场景的完整候选组")
+            key = f'$.selected_scene_groups."{index}"'
+            if deselect:
+                changed = con.execute("UPDATE records SET payload=json_remove(payload,?) WHERE id=? AND json_extract(payload,?)=?",
+                                      (key, story_id, key, group_id))
+                if not changed.rowcount:
+                    raise ValueError("此候选组已不是当前选用组")
+            else:
+                con.execute("UPDATE records SET payload=json_set(payload,?,?) WHERE id=?", (key,group_id,story_id))
+        return {"selected": None if deselect else group_id}
 
     def job(self, job_id):
         with self.connect() as con:
@@ -238,15 +402,23 @@ class Store:
             result.append(item)
         return list(reversed(result))
 
+    @staticmethod
+    def _require_idle_round(con, video_id):
+        active = con.execute("""
+            SELECT id FROM jobs
+            WHERE kind='analyze' AND json_extract(request, '$.video_id')=?
+                AND status IN ('queued','running')
+        """, (video_id,)).fetchone()
+        if active:
+            raise ValueError("此视频已有等待或执行中的分析轮次")
+
     def new_round(self, video_id):
         with self.connect() as con:
             con.execute("BEGIN IMMEDIATE")
             row = con.execute("SELECT payload FROM records WHERE id=? AND kind='video'", (video_id,)).fetchone()
             if not row:
                 raise KeyError("视频不存在")
-            active = con.execute("SELECT id FROM jobs WHERE kind='analyze' AND json_extract(request, '$.video_id')=? AND status IN ('queued','running')", (video_id,)).fetchone()
-            if active:
-                raise ValueError("此视频已有等待或执行中的分析轮次")
+            self._require_idle_round(con, video_id)
             video = json.loads(row[0])
             count = con.execute("SELECT count(*) FROM jobs WHERE kind='analyze' AND json_extract(request, '$.video_id')=?", (video_id,)).fetchone()[0]
             number = max(video.get("round_counter", 0), count) + 1
@@ -266,9 +438,7 @@ class Store:
             if row["status"] not in ("failed", "interrupted"):
                 raise ValueError("只能继续失败或中断的轮次")
             video_id = json.loads(row["request"])["video_id"]
-            active = con.execute("SELECT id FROM jobs WHERE kind='analyze' AND json_extract(request, '$.video_id')=? AND status IN ('queued','running')", (video_id,)).fetchone()
-            if active:
-                raise ValueError("此视频已有等待或执行中的分析轮次")
+            self._require_idle_round(con, video_id)
             con.execute("UPDATE jobs SET status='queued', error=NULL, progress='等待继续分析', updated_at=? WHERE id=?", (now(), job_id))
         return self.job(job_id)
 
@@ -312,7 +482,7 @@ class Store:
             paths = self.root.glob("jobs/*/calls/*.json")
         entries = []
         for path in paths:
-            item = json.loads(path.read_text(encoding="utf-8"))
+            item = read_json(path)
             item["job_id"] = path.parent.parent.name
             if item["status"] == "running" and self.job(item["job_id"])["status"] not in ("running", "queued"):
                 item["status"] = "interrupted"
