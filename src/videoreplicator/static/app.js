@@ -303,7 +303,17 @@ function renderLibrary() {
 async function refreshLibrary() {
   const request = state.libraryRequest = (state.libraryRequest || 0) + 1;
   const version = state.version;
-  const data = await api("/videos?page=" + state.page);
+  let data;
+  try {
+    data = await api("/videos?page=" + state.page);
+  } catch (error) {
+    if (request !== state.libraryRequest || version !== state.version) return;
+    if (!state.library) {
+      $("videos").innerHTML = empty("无法读取视频库", esc(error.message) + " 请点击“刷新视频库”重试。");
+      return;
+    }
+    throw error;
+  }
   if (request !== state.libraryRequest || version !== state.version) return;
   state.library = data;
   state.page = data.page;
@@ -328,8 +338,8 @@ async function route() {
   const videoId = hash.startsWith("video/")
     ? hash.slice(6).split("?")[0]
     : null;
+  const leavingDetail = state.view === "detail";
   state.view = videoId ? "detail" : hash === "calls" ? "calls" : "library";
-  setRewriteAnalysis(null);
   document.title =
     (state.view === "library"
       ? "视频库"
@@ -343,6 +353,7 @@ async function route() {
   $("nav-calls").classList.toggle("active", state.view === "calls");
   if (state.view !== "detail") $("detail-preview").pause();
   try {
+    if (leavingDetail && typeof setRewriteAnalysis === "function") setRewriteAnalysis(null);
     if (state.view === "library") await refreshLibrary();
     else if (state.view === "calls") await refreshCalls();
     else {
@@ -733,4 +744,4 @@ async function init() {
   await route();
   setTimeout(poll, 2000);
 }
-// storyboard.js starts the page after both scripts have loaded.
+window.addEventListener("DOMContentLoaded", init, { once: true });

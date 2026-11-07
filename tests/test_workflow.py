@@ -228,8 +228,10 @@ class WorkflowTest(unittest.TestCase):
         # TestClient owns its transport; only outbound model/download calls use MockTransport.
         app = create_app(self.config_path, start_worker=False)
         with TestClient(app) as web:
-            self.assertEqual(web.get("/").status_code, 200)
-            self.assertEqual(web.get("/static/app.js").status_code, 200)
+            for url in ("/", "/static/app.js?v=2"):
+                response = web.get(url)
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.headers["cache-control"], "no-cache")
             params = web.get("/openapi.json").json()["paths"]["/api/videos/url"]["post"]["parameters"]
             self.assertTrue(any(p["name"] == "x-videoreplicator" and p["schema"]["default"] == "1" for p in params))
             self.assertIn("https://cdn.jsdelivr.net", web.get("/docs").headers["content-security-policy"])
@@ -386,9 +388,10 @@ class WorkflowTest(unittest.TestCase):
             story_id = store.save("story", {"result": {"title": "街道", "narrative": "经过路灯进入店里",
                 "visual_style": "卡通", "assets": [{"kind": "scene", "name": "街道", "design": "店门临街"}]},
                 "target_duration": 2}, analysis["id"])["id"]
-            main = self.execute(self.service.enqueue_from_story(story_id, 0))
+            main = self.execute(self.service.enqueue_from_story(story_id, 0, quality="low"))
             self.assertEqual(store.get(story_id)["scene_views"]["0"], self.scene_plan)
             self.assertEqual(self.requests[-1].url.path, "/v1/images/generations")
+            self.assertEqual(json.loads(self.requests[-1].content)["quality"], "low")
             jobs = store.child_jobs(story_id, "asset")
             if count == 1:
                 self.assertEqual(len(jobs), 1)
@@ -396,6 +399,7 @@ class WorkflowTest(unittest.TestCase):
             side = self.execute(jobs[0])
             self.assertEqual(self.requests[-1].url.path, "/v1/images/edits")
             self.assertEqual(self.requests[-1].content.count(b'name="image[]"'), 1)
+            self.assertIn(b'name="quality"\r\n\r\nlow\r\n', self.requests[-1].content)
             third_job = store.child_jobs(story_id, "asset")[0]
             self.assertEqual(third_job["request"]["selected_images"], {"0": main["id"], "0:1": side["id"]})
             self.fail_status = 400
@@ -403,6 +407,7 @@ class WorkflowTest(unittest.TestCase):
             self.fail_status = None
             third = self.execute(self.service.retry(third_job["id"]))
             self.assertEqual(self.requests[-1].content.count(b'name="image[]"'), 2)
+            self.assertIn(b'name="quality"\r\n\r\nlow\r\n', self.requests[-1].content)
             self.assertEqual(len(store.list("asset", story_id)), 3)
             group = store.list("scene_group", story_id)[0]
             with self.assertRaisesRegex(ValueError, "候选组"):
@@ -410,7 +415,8 @@ class WorkflowTest(unittest.TestCase):
             store.select_scene_group(story_id, 0, group["id"])
             board = self.execute(self.service.enqueue_from_story(story_id))
             self.assertEqual(board["full_script"]["shots"][1]["scene_view_keys"], ["0:1"])
-            spare = self.execute(self.service.enqueue_from_story(story_id, 0, 1, group["id"]))
+            spare = self.execute(self.service.enqueue_from_story(story_id, 0, 1, group["id"], quality="high"))
+            self.assertIn(b'name="quality"\r\n\r\nhigh\r\n', self.requests[-1].content)
             new_group = store.list("scene_group", story_id)[0]["id"]
             with self.assertRaisesRegex(ValueError, "完整候选组"):
                 store.select_scene_group(story_id, 0, new_group)
@@ -428,6 +434,30 @@ class WorkflowTest(unittest.TestCase):
             self.assertEqual(store.get(story_id).get("selected_images", {}), {})
             self.assertTrue(store.resolve(main["path"]).exists())
             self.assertFalse(store.resolve(spare["path"]).exists())
+
+    def test_asset_quality_is_resolved_when_submitted(self):
+        analysis = self.service.store.save("analysis", {})
+        story = self.service.store.save("story", {"result": {"assets": [
+            {"kind": "prop", "name": "茶杯", "design": "蓝色陶瓷"}], "visual_style": "写实"}}, analysis["id"])
+        original = self.config_path.read_text(encoding="utf-8")
+        with TestClient(create_app(self.config_path, start_worker=False)) as web:
+            path = f"/api/stories/{story['id']}/assets/0"
+            headers = {"X-VideoReplicator": "1"}
+            self.assertEqual(web.post(path, headers=headers, params={"quality": "invalid"}).status_code, 422)
+            for selection, configured in [(None, None), (None, "xhigh"), ("medium", "max")]:
+                settings = f'\n[models.image.parameters]\nquality = "{configured}"\n' if configured else ""
+                self.config_path.write_text(original + settings, encoding="utf-8")
+                response = web.post(path, headers=headers, params={"quality": selection} if selection else {})
+                self.assertEqual(response.status_code, 202)
+                job = response.json()
+                self.assertEqual(job["request"]["quality"], selection or configured)
+                self.config_path.write_text(original + '\n[models.image.parameters]\nquality = "high"\n', encoding="utf-8")
+                self.execute(job)
+                body = json.loads(self.requests[-1].content)
+                if selection or configured:
+                    self.assertEqual(body["quality"], selection or configured)
+                else:
+                    self.assertNotIn("quality", body)
 
     def test_assets_and_storyboards_use_selected_saved_version_after_restart(self):
         video = self.import_video()

@@ -1774,6 +1774,9 @@ dialog .section-heading h2 {
 }
 
 #asset-history { margin-bottom: 12px; }
+.asset-quality { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 16px; }
+.asset-quality label { margin: 0; }
+.asset-quality select { width: 9rem; max-width: 100%; }
 #asset-history > summary { width: fit-content; margin-left: auto; color: var(--brand); padding: 8px; }
 #asset-history-list { padding: 8px 16px; background: var(--bg); border-radius: var(--radius); }
 #asset-history-list p, #asset-history-list details { margin: 6px 0; overflow-wrap: anywhere; }

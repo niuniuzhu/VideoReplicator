@@ -37,8 +37,13 @@ def generate_asset_image(store, request, config, folder, asset, visual_style, vi
     settings = config.model("image")
     if view:
         settings["endpoint"] = settings.get("edit_endpoint", "images/edits")
-    client = ModelClient(config, "image", folder, settings=settings)
-    parameters = dict(client.settings.get("parameters", {}))
+    parameters = dict(settings.get("parameters", {}))
+    # New jobs store None when the provider should choose. Older jobs may lack the field.
+    quality = request.get("quality", parameters.get("quality"))
+    if quality is None:
+        parameters.pop("quality", None)
+    else:
+        parameters["quality"] = quality
     template = config.prompt_path(f"{asset['kind']}.txt")
     prompt = template.read_text(encoding="utf-8").format(
         name=asset["name"], design=asset["design"], visual_style=visual_style)
@@ -48,6 +53,7 @@ def generate_asset_image(store, request, config, folder, asset, visual_style, vi
         parameters.pop("resolution", None)
     if views:
         prompt += f"\n本图机位：{views[view]}。只绘制这个机位的一张空景。"
+    client = ModelClient(config, "image", folder, settings={**settings, "parameters": parameters})
     try:
         body = {**parameters, "model": client.settings["model"], "prompt": prompt, "n": 1}
         if view:

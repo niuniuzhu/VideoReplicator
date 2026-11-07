@@ -36,6 +36,8 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function main() {
   const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'videoreplicator-ui-'));
   const assetJobs = [];
+  let libraryUnavailable = false;
+  let omitStoryboard = false;
   const images = ['first','second', ...Array.from({length:8}, (_,i) => 'extra' + i)].map(id => ({id,asset_index:0}));
   let selected = {0:'second'};
   let selectedScene = 'groupA';
@@ -43,7 +45,12 @@ async function main() {
     try {
       const url = new URL(req.url, 'http://localhost');
       if (url.pathname.startsWith('/api/')) {
-        requests.push({ method: req.method, path: url.pathname });
+        requests.push({ method: req.method, path: url.pathname, query: url.search });
+        if (libraryUnavailable && url.pathname === '/api/videos') {
+          res.writeHead(503, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({detail: '服务暂不可用'}));
+          return;
+        }
         if (/^\/api\/assets\/[^/]+\/image$/.test(url.pathname)) {
           res.writeHead(200, {'Content-Type':'image/svg+xml'});
           res.end('<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720"><rect width="1280" height="720" fill="teal"/></svg>');
@@ -75,7 +82,7 @@ async function main() {
         }
         else if (url.pathname === '/api/stories' && req.method === 'POST') result = {id:'story_job'};
         else if (url.pathname === `/api/stories/${story.id}/assets/0` && req.method === 'POST') {
-          result = {id:'asset_job', request:{asset_index:0}, status:'failed', error:'HTTP 404', created_at:created};
+          result = {id:'asset_job', request:{asset_index:0,quality:url.searchParams.get('quality')}, status:'failed', error:'HTTP 404', created_at:created};
           assetJobs.unshift(result);
         }
         else if (url.pathname === '/api/jobs/asset_job/retry' && req.method === 'POST') {
@@ -97,7 +104,7 @@ async function main() {
       if (!/^[a-z-]+\.(html|css|js)$/.test(name)) { res.writeHead(404); res.end(); return; }
       const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css' };
       res.writeHead(200, { 'Content-Type': types[path.extname(name)] + '; charset=utf-8' });
-      res.end(await fs.readFile(path.join(staticRoot, name)));
+      res.end(omitStoryboard && name === 'storyboard.js' ? '' : await fs.readFile(path.join(staticRoot, name)));
     } catch (error) { res.writeHead(500); res.end(error.message); }
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -241,12 +248,20 @@ async function main() {
     await evaluate("document.querySelector('[data-gallery]').click()");
     assert.ok(await evaluate("document.getElementById('candidate-grid').hidden && document.getElementById('candidate-back').hidden"));
     await click('candidate-close');
+    const writes = requests.filter(r => r.method === 'POST').length;
+    assert.equal(await evaluate("document.getElementById('asset-quality').value"), '');
+    await evaluate("{const q=document.getElementById('asset-quality');q.value='low';q.dispatchEvent(new Event('change'))}");
+    assert.equal(requests.filter(r => r.method === 'POST').length, writes);
     await evaluate("document.querySelector('[data-asset-index]').click()");
     await until("document.querySelector('[data-asset-detail]')");
+    assert.ok(requests.some(r => r.path === `/api/stories/${story.id}/assets/0` && r.query === '?quality=low'));
     await evaluate("document.querySelector('[data-asset-detail]').click()");
     assert.ok(await evaluate("document.querySelector('#asset-history details[open]').innerText.includes('HTTP 404')"));
+    assert.ok(await evaluate("document.querySelector('#asset-history details[open]').innerText.includes('草图')"));
+    await evaluate("{const q=document.getElementById('asset-quality');q.value='high';q.dispatchEvent(new Event('change'))}");
     await evaluate("document.querySelector('[data-retry=asset_job]').click()");
     await until("document.querySelector('[data-asset-index]').innerText.includes('生成中')");
+    assert.ok(requests.some(r => r.path === '/api/jobs/asset_job/retry' && r.query === ''));
     assetJobs[0].status = 'failed';
     assetJobs[0].error = 'HTTP 404';
     await until("document.querySelector('[data-retry=asset_retry]')");
@@ -293,6 +308,7 @@ async function main() {
     }
     await cdp('Page.reload');
     await until("document.getElementById('asset-list')?.innerText.includes('外星人')");
+    assert.equal(await evaluate("document.getElementById('asset-quality').value"), 'high');
     assert.equal(await evaluate("document.getElementById('storyboard-panel').hidden || document.getElementById('story-assets').hidden"),false);
     await click('tab-round-calls');
     await until("document.querySelector('#round-calls [data-call]') !== null");
@@ -303,6 +319,14 @@ async function main() {
     assert.equal(requests.filter(r => r.path.endsWith('/calls/call_test')).length - before, 1);
     assert.ok(requests.some(r => r.path === '/api/jobs/job_image/calls/call_test'));
     await click('close-call');
+    // A failed storyboard script must not prevent the library from loading or retrying.
+    omitStoryboard = true;
+    libraryUnavailable = true;
+    await cdp('Page.navigate', { url: `http://127.0.0.1:${server.address().port}/?startup-test#library` });
+    await until("document.getElementById('videos')?.innerText.includes('无法读取视频库')");
+    libraryUnavailable = false;
+    await click('refresh');
+    await until("document.querySelector('[data-preview]') !== null");
     assert.deepEqual(errors, [], 'Uncaught browser exceptions');
     if (baseline) {
       await fs.mkdir(path.dirname(snapshotPath), { recursive: true });

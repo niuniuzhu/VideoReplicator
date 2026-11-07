@@ -388,8 +388,13 @@ delegateClicks($("rewrite-workspace"), {
   },
   "[data-pick]": (b) => submitWorkspaceRequest(b, `/stories/${rewrite.storyId}/assets/${b.dataset.index}/select/${b.dataset.pick}`),
   "[data-asset-index]": (b) => {
-    const query = b.hasAttribute("data-view") ? "?view=" + b.dataset.view + "&source_group=" + encodeURIComponent(b.dataset.group) : "";
-    submitWorkspaceRequest(b, `/stories/${rewrite.storyId}/assets/${b.dataset.assetIndex}` + query);
+    const query = new URLSearchParams();
+    if (b.hasAttribute("data-view")) {
+      query.set("view", b.dataset.view);
+      query.set("source_group", b.dataset.group);
+    }
+    if (assetQuality.value) query.set("quality", assetQuality.value);
+    submitWorkspaceRequest(b, `/stories/${rewrite.storyId}/assets/${b.dataset.assetIndex}` + (query.size ? "?" + query : ""));
   },
 });
 $("story-select").onchange = () => {
@@ -610,4 +615,3 @@ async function refreshRewriteCalls() {
 $("rewrite-call-details").ontoggle = () => {
   if ($("rewrite-call-details").open) action(null, refreshRewriteCalls);
 };
-init();

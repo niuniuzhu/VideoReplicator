@@ -120,6 +120,10 @@ class Service:
         if old["status"] not in ("failed", "interrupted"):
             raise ValueError("只能重试失败或中断任务")
         request = dict(old["request"])
+        if old["kind"] == "asset" and "quality" not in request:
+            snapshot = self.store.root / "jobs" / job_id / "image-config.json"
+            if snapshot.exists():
+                request["quality"] = read_json(snapshot).get("parameters", {}).get("quality")
         if old["kind"] == "rewrite":
             cached = request.get("script_job_id", job_id)
             if (self.store.root / "jobs" / cached / "full-script.json").exists():
@@ -144,7 +148,7 @@ class Service:
         return self.store.enqueue("story", {"analysis_id": analysis_id, "instruction": instruction,
                                                "target_duration": duration})
 
-    def enqueue_from_story(self, story_id, asset_index=None, view_index=None, source_group=None):
+    def enqueue_from_story(self, story_id, asset_index=None, view_index=None, source_group=None, *, quality=None):
         story = self.store.get(story_id, "story")
         request = {"story_id": story_id}
         if asset_index is None:
@@ -152,7 +156,8 @@ class Service:
                                                   "selected_scene_groups": story.get("selected_scene_groups", {})})
         if not 0 <= asset_index < len(story["result"]["assets"]):
             raise ValueError("此故事版本没有该资产")
-        Config(self.config.path).model("image")
+        settings = Config(self.config.path).model("image")
+        request["quality"] = quality if quality is not None else settings.get("parameters", {}).get("quality")
         request["asset_index"] = asset_index
         if story["result"]["assets"][asset_index]["kind"] == "scene":
             request["generate_set"] = True

@@ -1,3 +1,12 @@
+const assetQuality = $("asset-quality");
+try {
+  const saved = sessionStorage.getItem("vr-asset-quality");
+  if (Array.from(assetQuality.options).some(option => option.value === saved)) assetQuality.value = saved;
+} catch {}
+assetQuality.onchange = () => {
+  try { sessionStorage.setItem("vr-asset-quality", assetQuality.value); } catch {}
+};
+
 function viewName(view) { return view ? "视角 " + (view + 1) : "主视角"; }
 function viewKey(index, view) { return view ? index + ":" + view : String(index); }
 function viewImages(data, index, view) {
@@ -9,7 +18,10 @@ function renderAssetHistory(story, jobs) {
   const markup = jobs.map(job => {
     const asset = story.result.assets[job.request.asset_index];
     const angle = asset?.kind === "scene" ? " · " + viewName(job.request.view_index || 0) : "";
-    const summary = `${esc(asset?.name || "未知资产")}${angle} · ${date(job.created_at)} · ${esc(names[job.status] || job.status)}`;
+    const quality = job.request.quality;
+    const label = quality ? Array.from(assetQuality.options).find(option => option.value === quality)?.text || quality : "模型默认";
+    const detail = quality === undefined ? "" : " · " + esc(label);
+    const summary = `${esc(asset?.name || "未知资产")}${angle}${detail} · ${date(job.created_at)} · ${esc(names[job.status] || job.status)}`;
     return job.error
       ? `<details data-attempt="${esc(job.id)}"><summary>${summary}</summary><p>${esc(job.error)}</p></details>`
       : `<p>${summary}</p>`;

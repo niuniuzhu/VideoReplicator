@@ -4,11 +4,11 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <title>VideoReplicator · 视频库</title>
-    <script src="/static/theme.js"></script>
-    <link rel="stylesheet" href="/static/style.css" />
-    <script src="/static/app.js" defer></script>
-    <script src="/static/assets.js" defer></script>
-    <script src="/static/storyboard.js" defer></script>
+    <script src="/static/theme.js?v=2"></script>
+    <link rel="stylesheet" href="/static/style.css?v=2" />
+    <script src="/static/app.js?v=2" defer></script>
+    <script src="/static/assets.js?v=2" defer></script>
+    <script src="/static/storyboard.js?v=2" defer></script>
   </head>
   <body>
     <svg class="sprite" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -185,10 +185,10 @@
           <div class="pagination">
             <span id="page-info" class="muted"></span>
             <div>
-              <button id="prev-page" class="icon-button" aria-label="上一页" title="上一页">
+              <button id="prev-page" class="icon-button" aria-label="上一页" title="上一页" disabled>
                 <svg aria-hidden="true"><use href="#i-prev" /></svg></button
               ><span id="page-number"></span
-              ><button id="next-page" class="icon-button" aria-label="下一页" title="下一页">
+              ><button id="next-page" class="icon-button" aria-label="下一页" title="下一页" disabled>
                 <svg aria-hidden="true"><use href="#i-next" /></svg>
               </button>
             </div>
@@ -325,6 +325,15 @@
                         <summary>生图记录</summary>
                         <div id="asset-history-list"></div>
                       </details>
+                      <div class="asset-quality">
+                        <label for="asset-quality">生成画质</label>
+                        <select id="asset-quality">
+                          <option value="">跟随配置</option>
+                          <option value="low">草图</option>
+                          <option value="medium">标准</option>
+                          <option value="high">高画质</option>
+                        </select>
+                      </div>
                       <div id="asset-list"></div>
                       <dialog id="scene-dialog" aria-labelledby="scene-title">
                         <header><h2 id="scene-title"></h2>

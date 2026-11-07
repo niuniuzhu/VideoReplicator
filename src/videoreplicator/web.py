@@ -1,5 +1,6 @@
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Literal
 from urllib.parse import unquote, urlsplit
 
 from fastapi import Depends, FastAPI, Header, Query, Request
@@ -55,6 +56,8 @@ def create_app(config_path="config.toml", start_worker=True):
         if request.method not in ("GET", "HEAD", "OPTIONS") and request.headers.get("x-videoreplicator") != "1":
             return JSONResponse({"detail": "缺少 X-VideoReplicator 请求头"}, status_code=403)
         response = await call_next(request)
+        if request.url.path == "/" or request.url.path.startswith("/static/"):
+            response.headers["Cache-Control"] = "no-cache"
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"
         if request.url.path in ("/docs", "/redoc"):
@@ -248,8 +251,9 @@ def create_app(config_path="config.toml", start_worker=True):
         return service.enqueue_from_story(story_id)
 
     @app.post("/api/stories/{story_id}/assets/{index}", status_code=202)
-    def asset_from_story(story_id: str, index: int, view: int | None = Query(None, ge=0, le=2), source_group: str | None = None):
-        return service.enqueue_from_story(story_id, index, view, source_group)
+    def asset_from_story(story_id: str, index: int, view: int | None = Query(None, ge=0, le=2),
+                         source_group: str | None = None, quality: Literal["low", "medium", "high"] | None = None):
+        return service.enqueue_from_story(story_id, index, view, source_group, quality=quality)
 
     @app.delete("/api/assets/{asset_id}")
     def delete_asset(asset_id: str):
