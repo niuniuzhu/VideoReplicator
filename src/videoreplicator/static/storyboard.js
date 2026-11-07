@@ -198,6 +198,7 @@ function setCandidateMarkup(element, markup) {
   if (focusedId) element.querySelector(`[data-pick="${CSS.escape(focusedId)}"]`)?.focus({preventScroll:true});
 }
 function renderCandidates() {
+  if (syncCandidateEdit()) return;
   const images = viewImages(assetData, galleryIndex, galleryView);
   if (!images.length) { candidateDialog.close(); return; }
   const asset = rewrite.story.result.assets[galleryIndex];
@@ -242,19 +243,21 @@ function renderCandidates() {
     full.src = src;
   }
   $("candidate-back").hidden = !!group || images.length < 2;
+  const active = assetData.asset_jobs.some(j => j.request.asset_index === galleryIndex && isActiveJob(j));
+  const editButton = `<button class="secondary" data-edit-candidate ${active || !assetData.image_configured ? "disabled" : ""}>编辑此图</button>`;
+  const origin = image.edited_from ? `<p class="muted edit-origin">编辑版本 · ${esc(image.edit_instruction)}</p>` : "";
   if (group) {
-    const busy = assetData.asset_jobs.some(j => j.request.asset_index === galleryIndex && isActiveJob(j));
     const label = galleryView < group.view_count-1 ? "从此视角起重做为新组" : "重做此视角为新组";
     const view = assetData.scene_views[galleryIndex]?.[galleryView] || "";
-    setCandidateMarkup($("candidate-controls"), `<span class="muted">${esc(view)}</span>
-      <button class="secondary" data-asset-index="${galleryIndex}" data-group="${esc(group.id)}" data-view="${galleryView}" ${busy || !assetData.image_configured ? "disabled" : ""}>${label}</button>`);
+    setCandidateMarkup($("candidate-controls"), `${origin}<span class="muted">${esc(view)}</span>${editButton}
+      <button class="secondary" data-asset-index="${galleryIndex}" data-group="${esc(group.id)}" data-view="${galleryView}" ${active || !assetData.image_configured ? "disabled" : ""}>${label}</button>`);
     return;
   }
   const versions = assetData.boards.flatMap((board,n) => board.selected_images?.[key] === image.id
     ? ["v" + (board.version_number || assetData.boards.length-n)] : []);
   const inUse = [...assetData.board_jobs, ...assetData.asset_jobs].some(job => isActiveJob(job) && job.request.selected_images?.[key] === image.id);
   const reason = versions.length ? `分镜 ${versions.join("、")} 已引用此图，无法删除。` : inUse ? "生成任务正在使用此图，暂时无法删除。" : "";
-  setCandidateMarkup($("candidate-controls"), pickButton(image,chosen) + `<details><summary class="icon-button more-icon" aria-label="候选图操作" title="候选图操作">${icon("more")}</summary>
+  setCandidateMarkup($("candidate-controls"), origin + pickButton(image,chosen) + editButton + `<details><summary class="icon-button more-icon" aria-label="候选图操作" title="候选图操作">${icon("more")}</summary>
     <button class="secondary danger" data-delete-image="${esc(image.id)}" data-label="${esc(full.alt)}" ${chosen ? "data-selected" : ""} ${reason ? "disabled" : ""}>删除此图</button>
     ${reason ? `<small class="muted" id="in-use-${esc(image.id)}">${esc(reason)}</small>` : ""}</details>`);
 }
@@ -280,7 +283,7 @@ function stepCandidate(direction) {
 $("candidate-prev").onclick = () => stepCandidate(-1);
 $("candidate-next").onclick = () => stepCandidate(1);
 candidateDialog.addEventListener("keydown", event => {
-  if (!originalId || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return;
+  if (!$("candidate-editor").hidden || !originalId || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return;
   if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
   event.preventDefault();
   stepCandidate(event.key === "ArrowLeft" ? -1 : 1);
@@ -318,9 +321,11 @@ $("candidate-back").onclick = () => {
 };
 $("candidate-close").onclick = () => candidateDialog.close();
 candidateDialog.oncancel = event => {
+  if (!$("candidate-editor").hidden) { event.preventDefault(); closeCandidateEdit(); return; }
   if (originalId && !$("candidate-back").hidden) { event.preventDefault(); $("candidate-back").click(); }
 };
 candidateDialog.onclose = () => {
+  resetCandidateEdit();
   $("candidate-image").removeAttribute("src");
   const group = galleryGroup ? `[data-group="${CSS.escape(galleryGroup)}"]` : "";
   (sceneDialog.open ? sceneDialog : $("asset-list")).querySelector(`[data-gallery="${galleryIndex}"][data-view="${galleryView}"]${group}`)?.focus({preventScroll:true});
@@ -337,6 +342,7 @@ function submitWorkspaceRequest(button, endpoint) {
 }
 
 delegateClicks($("rewrite-workspace"), {
+  "[data-edit-candidate]": openCandidateEdit,
   "[data-scene-groups]": entry => {
     sceneDialog.dataset.index = entry.dataset.sceneGroups;
     sceneDialog.showModal();

@@ -1,4 +1,6 @@
 import json
+from email.parser import BytesParser
+from email.policy import default as email_policy
 from pathlib import Path
 import re
 import shutil
@@ -405,6 +407,14 @@ class WorkflowTest(unittest.TestCase):
             self.fail_status = 400
             self.assertEqual(self.service.run_until(third_job["id"])["status"], "failed")
             self.fail_status = None
+            original_group = store.list("scene_group", story_id)[0]
+            partial = self.execute(self.service.enqueue_asset_edit(side["id"], "关闭门", original_group["id"]))
+            branch = store.get(partial["group_id"], "scene_group")
+            self.assertEqual(branch["images"], [main["id"], partial["id"]])
+            self.assertEqual(branch["view_count"], 3)
+            missing = self.execute(self.service.enqueue_from_story(story_id, 0, 2, branch["id"]))
+            self.assertEqual(store.get(branch["id"])["images"][2], missing["id"])
+            self.service.delete("scene_group", branch["id"])
             third = self.execute(self.service.retry(third_job["id"]))
             self.assertEqual(self.requests[-1].content.count(b'name="image[]"'), 2)
             self.assertIn(b'name="quality"\r\n\r\nlow\r\n', self.requests[-1].content)
@@ -415,6 +425,16 @@ class WorkflowTest(unittest.TestCase):
             store.select_scene_group(story_id, 0, group["id"])
             board = self.execute(self.service.enqueue_from_story(story_id))
             self.assertEqual(board["full_script"]["shots"][1]["scene_view_keys"], ["0:1"])
+            edit_job = self.service.enqueue_asset_edit(side["id"], "移走路灯", group["id"], quality="medium")
+            edited = self.execute(edit_job)
+            edited_group = store.get(edited["group_id"], "scene_group")
+            self.assertEqual(edited_group["images"], [main["id"], edited["id"], third["id"]])
+            self.assertEqual(store.get(group["id"])["images"], [main["id"], side["id"], third["id"]])
+            self.assertEqual(store.get(story_id)["selected_scene_groups"]["0"], group["id"])
+            self.assertEqual(store.get(board["id"])["selected_images"]["0:1"], side["id"])
+            self.assertFalse(any(j["status"] == "queued" for j in store.child_jobs(story_id, "asset")))
+            self.assertEqual(self.requests[-1].content.count(b'name="image"'), 1)
+            self.assertEqual(self.service.delete("scene_group", edited_group["id"])["deleted_records"], 2)
             spare = self.execute(self.service.enqueue_from_story(story_id, 0, 1, group["id"], quality="high"))
             self.assertIn(b'name="quality"\r\n\r\nhigh\r\n', self.requests[-1].content)
             new_group = store.list("scene_group", story_id)[0]["id"]
@@ -434,6 +454,53 @@ class WorkflowTest(unittest.TestCase):
             self.assertEqual(store.get(story_id).get("selected_images", {}), {})
             self.assertTrue(store.resolve(main["path"]).exists())
             self.assertFalse(store.resolve(spare["path"]).exists())
+
+    def test_edit_candidate_text_region_retry_and_edit_again(self):
+        store = self.service.store
+        analysis = store.save("analysis", {})
+        story = store.save("story", {"result": {"assets": [
+            {"kind": "prop", "name": "茶杯", "design": "蓝色陶瓷"}], "visual_style": "写实"}}, analysis["id"])
+        source = self.execute(self.service.enqueue_from_story(story["id"], 0))
+        path = store.resolve(source["path"])
+        subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
+                        "color=c=red:s=16x16", "-frames:v", "1", str(path)], check=True, capture_output=True)
+        store.select_image(story["id"], 0, source["id"])
+        with TestClient(create_app(self.config_path, start_worker=False)) as web:
+            headers = {"X-VideoReplicator": "1"}
+            endpoint = f"/api/assets/{source['id']}/edits"
+            for invalid in ({"instruction": " "}, {"instruction": "调色", "region": [0.7,0,0.2,1]},
+                            {"instruction": "调色", "region": [-1,0,0.2,1]}):
+                self.assertGreaterEqual(web.post(endpoint, headers=headers, json=invalid).status_code, 400)
+            response = web.post(endpoint, headers=headers, json={"instruction": "加上一朵花",
+                "region": [0.25,0.25,0.75,0.75], "quality": "low"})
+            self.assertEqual(response.status_code, 202)
+            job = response.json()
+            with self.assertRaises(ValueError):
+                self.service.delete("asset", source["id"])
+            self.fail_status = 400
+            self.assertEqual(self.service.run_until(job["id"])["status"], "failed")
+            self.fail_status = None
+            result = self.execute(self.service.retry(job["id"]))
+            request = self.requests[-1]
+            self.assertEqual(request.url.path, "/v1/images/edits")
+            mime = BytesParser(policy=email_policy).parsebytes(
+                b"Content-Type: " + request.headers["content-type"].encode() + b"\r\n\r\n" + request.content)
+            fields = {part.get_param("name", header="content-disposition"): part.get_payload(decode=True)
+                      for part in mime.iter_parts()}
+            self.assertEqual(fields["image"], path.read_bytes())
+            self.assertIn("加上一朵花", fields["prompt"].decode())
+            self.assertEqual(fields["quality"], b"low")
+            alpha = subprocess.run(["ffmpeg", "-loglevel", "error", "-i", "pipe:0", "-vf", "alphaextract",
+                "-f", "rawvideo", "-pix_fmt", "gray", "pipe:1"], input=fields["mask"],
+                capture_output=True, check=True).stdout
+            self.assertEqual(len(alpha), 256)
+            self.assertEqual((alpha[0], alpha[8*16+8], alpha[-1]), (255,0,255))
+            self.assertEqual(result["edited_from"], source["id"])
+            self.assertEqual(store.get(story["id"])["selected_images"], {"0": source["id"]})
+            again = self.execute(self.service.enqueue_asset_edit(result["id"], "换成白色"))
+            self.assertEqual(again["edited_from"], result["id"])
+            self.assertNotIn(b'name="mask"', self.requests[-1].content)
+            self.assertEqual(len(store.list("asset", story["id"])), 3)
 
     def test_asset_quality_is_resolved_when_submitted(self):
         analysis = self.service.store.save("analysis", {})

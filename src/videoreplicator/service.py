@@ -156,8 +156,7 @@ class Service:
                                                   "selected_scene_groups": story.get("selected_scene_groups", {})})
         if not 0 <= asset_index < len(story["result"]["assets"]):
             raise ValueError("此故事版本没有该资产")
-        settings = Config(self.config.path).model("image")
-        request["quality"] = quality if quality is not None else settings.get("parameters", {}).get("quality")
+        request["quality"] = self._image_quality(quality)
         request["asset_index"] = asset_index
         if story["result"]["assets"][asset_index]["kind"] == "scene":
             request["generate_set"] = True
@@ -166,12 +165,45 @@ class Service:
                     raise ValueError("请指定要重做的候选组和视角")
                 group = self.store.get(source_group, "scene_group")
                 if (group["parent_id"] != story_id or group["asset_index"] != asset_index
-                        or not 0 <= view_index < len(group["images"])):
+                        or not 0 <= view_index < group["view_count"] or view_index > len(group["images"])):
                     raise ValueError("此候选组没有该视角")
                 request["view_index"] = view_index
                 request["selected_images"] = {image_key(asset_index,v): im for v,im in enumerate(group["images"][:view_index])}
+                if view_index == len(group["images"]):
+                    request["group_id"] = source_group
         elif view_index is not None or source_group:
             raise ValueError("只有场景支持机位视角")
+        return self.store.enqueue("asset", request)
+
+    def _image_quality(self, quality):
+        settings = Config(self.config.path).model("image")
+        return quality if quality is not None else settings.get("parameters", {}).get("quality")
+
+    def enqueue_asset_edit(self, asset_id, instruction, source_group=None, region=None, quality=None):
+        instruction = instruction.strip()
+        if not instruction:
+            raise ValueError("请填写图片修改要求")
+        if region and (region[0] >= region[2] or region[1] >= region[3]):
+            raise ValueError("编辑区域必须有宽度和高度")
+        source = self.store.get(asset_id, "asset")
+        story = self.store.get(source["parent_id"], "story")
+        index, view = source["asset_index"], source.get("view_index", 0)
+        request = {"story_id": story["id"], "asset_index": index, "view_index": view,
+                   "edit_source": asset_id, "instruction": instruction, "region": region,
+                   "quality": self._image_quality(quality), "selected_images": {image_key(index, view): asset_id}}
+        if story["result"]["assets"][index]["kind"] == "scene":
+            if not source_group:
+                raise ValueError("请选择候选图所在的场景组")
+            group = self.store.get(source_group, "scene_group")
+            if (group["parent_id"] != story["id"] or group["asset_index"] != index
+                    or view >= len(group["images"]) or group["images"][view] != asset_id):
+                raise ValueError("候选图与场景组不匹配")
+            request["selected_scene_groups"] = {str(index): source_group}
+            request["selected_images"] = {image_key(index, v): im for v, im in enumerate(group["images"]) if im}
+            request["group_view_count"] = group["view_count"]
+            request["group_image_count"] = len(group["images"])
+        elif source_group:
+            raise ValueError("只有场景图片属于候选组")
         return self.store.enqueue("asset", request)
 
     def import_video(self, request, config, folder, job_id):
@@ -369,11 +401,12 @@ class Service:
         asset = story["result"]["assets"][index]
         view = request.get("view_index", 0)
         views = story.get("scene_views", {}).get(str(index), [])
-        if asset["kind"] == "scene" and not views:
+        if asset["kind"] == "scene" and not views and not request.get("edit_source"):
             self.store.update_job(job_id, progress="根据故事规划场景视角")
             views = plan_scene_views(config, folder, asset, story["result"]["narrative"])
             self.store.save_scene_plan(story["id"], index, views)
-        self.store.update_job(job_id, progress=f"生成场景视角 {view+1}/{len(views)}" if views else "生成公共资产参考图")
+        progress = f"生成场景视角 {view+1}/{len(views)}" if views else "生成公共资产参考图"
+        self.store.update_job(job_id, progress="编辑候选图" if request.get("edit_source") else progress)
         path = generate_asset_image(self.store, request, config, folder, asset, story["result"]["visual_style"], views)
         return self.store.finish_asset(request, job_id, asset["name"], path, len(views))
 

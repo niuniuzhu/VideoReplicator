@@ -1,6 +1,6 @@
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 from urllib.parse import unquote, urlsplit
 
 from fastapi import Depends, FastAPI, Header, Query, Request
@@ -22,6 +22,16 @@ class URLInput(BaseModel):
 
 class AnalysisInput(BaseModel):
     video_id: str
+
+
+Coordinate = Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)]
+
+
+class AssetEditInput(BaseModel):
+    instruction: str = Field(min_length=1, max_length=4000)
+    region: tuple[Coordinate, Coordinate, Coordinate, Coordinate] | None = None
+    source_group: str | None = None
+    quality: Literal["low", "medium", "high"] | None = None
 
 
 class RewriteInput(BaseModel):
@@ -258,6 +268,10 @@ def create_app(config_path="config.toml", start_worker=True):
     @app.delete("/api/assets/{asset_id}")
     def delete_asset(asset_id: str):
         return service.delete("asset", asset_id)
+
+    @app.post("/api/assets/{asset_id}/edits", status_code=202)
+    def edit_asset(asset_id: str, body: AssetEditInput):
+        return service.enqueue_asset_edit(asset_id, **body.model_dump())
 
     @app.get("/api/assets/{asset_id}/image")
     def asset_image(asset_id: str):

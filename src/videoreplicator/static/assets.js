@@ -21,7 +21,13 @@ function renderAssetHistory(story, jobs) {
     const quality = job.request.quality;
     const label = quality ? Array.from(assetQuality.options).find(option => option.value === quality)?.text || quality : "模型默认";
     const detail = quality === undefined ? "" : " · " + esc(label);
-    const summary = `${esc(asset?.name || "未知资产")}${angle}${detail} · ${date(job.created_at)} · ${esc(names[job.status] || job.status)}`;
+    const edit = job.request.edit_source ? " · 编辑候选图" : "";
+    const summary = `${esc(asset?.name || "未知资产")}${angle}${edit}${detail} · ${date(job.created_at)} · ${esc(names[job.status] || job.status)}`;
+    if (edit && job.error) {
+      const busy = jobs.some(j => j.request.asset_index === job.request.asset_index && isActiveJob(j));
+      return `<details data-attempt="${esc(job.id)}"><summary>${summary}</summary><p>${esc(job.error)}</p>
+        <button class="secondary" data-retry="${esc(job.id)}" ${busy ? "disabled" : ""}>重试编辑</button></details>`;
+    }
     return job.error
       ? `<details data-attempt="${esc(job.id)}"><summary>${summary}</summary><p>${esc(job.error)}</p></details>`
       : `<p>${summary}</p>`;
@@ -40,6 +46,8 @@ function renderSceneGroup(group, number, groups, jobs, data, disabled) {
   const latest = jobs.find(job => job.request.group_id === group.id);
   const retry = latest && ["failed", "interrupted"].includes(latest.status) && !complete;
   const views = data.scene_views[index] || [];
+  const hole = group.images.findIndex(id => !id);
+  const nextView = hole < 0 ? group.images.length : hole;
 
   // Older boards record image IDs only. Shared images survive deletion of this group.
   const exclusive = group.images.filter(id =>
@@ -58,6 +66,8 @@ function renderSceneGroup(group, number, groups, jobs, data, disabled) {
       <img loading="lazy" src="/api/assets/${esc(id)}/image" alt=""><span>${viewName(v)}</span></button>` : "").join("")}</div>
     ${!complete ? `<p class="muted">${latest ? esc(names[latest.status] || latest.status) : "未完成"} · 已有 ${group.images.filter(Boolean).length} / ${group.view_count || "待规划"} 个视角</p>` : ""}
     ${retry ? `<button class="secondary" data-retry="${esc(latest.id)}" ${disabled}>重试缺失视角</button>` : ""}
+    ${!complete && !retry && latest?.request.edit_source && nextView < group.view_count ?
+      `<button class="secondary" data-asset-index="${index}" data-group="${esc(group.id)}" data-view="${nextView}" ${disabled}>${hole < 0 ? "生成剩余机位" : "从缺失机位起生成新组"}</button>` : ""}
     <button class="secondary" data-pick-group="${esc(group.id)}" data-index="${index}" ${chosen ? "data-deselect" : ""} ${complete ? "" : "disabled"}>${chosen ? "取消选用" : "选用整组"}</button>
     <details><summary>更多操作</summary><button class="secondary danger" data-delete-group="${esc(group.id)}" ${reason ? "disabled" : ""}>删除整组</button>
     ${reason ? `<small class="muted">${esc(reason)}</small>` : ""}</details></section>`;

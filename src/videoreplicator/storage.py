@@ -276,6 +276,17 @@ class Store:
                   "job_id": job_id, "asset_index": index, "view_index": view, "name": name,
                   "path": self.relative(path), "created_at": now()}
         with self.connect() as con:
+            if request.get("edit_source"):
+                con.execute("BEGIN IMMEDIATE")
+                record["edited_from"] = request["edit_source"]
+                record["edit_instruction"] = request["instruction"]
+                if request.get("selected_scene_groups"):
+                    refs = request["selected_images"]
+                    images = [refs.get(image_key(index, v)) for v in range(request["group_image_count"])]
+                    images[view] = record["id"]
+                    gid = self._new_scene_group(con, record["parent_id"], index, images, request["group_view_count"], record["created_at"])
+                    record["group_id"] = gid
+                    con.execute("UPDATE jobs SET request=json_set(request, '$.group_id', ?) WHERE id=?", (gid, job_id))
             con.execute("INSERT INTO records VALUES (?, 'asset', ?, ?, ?)",
                         (record["id"], record["parent_id"], record["created_at"], json.dumps(record, ensure_ascii=False)))
             con.execute("UPDATE jobs SET status='succeeded', result_id=?, progress='已完成', updated_at=? WHERE id=?",

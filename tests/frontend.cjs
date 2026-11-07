@@ -81,6 +81,16 @@ async function main() {
           result = {selected:selectedScene};
         }
         else if (url.pathname === '/api/stories' && req.method === 'POST') result = {id:'story_job'};
+        else if (url.pathname === '/api/assets/first/edits') {
+          let text = '';
+          for await (const chunk of req) text += chunk;
+          const body = JSON.parse(text);
+          assert.equal(body.instruction, '让衣服变成深蓝色');
+          assert.ok(body.region[0] < body.region[2] && body.region[1] < body.region[3]);
+          images.unshift({id:'edited',asset_index:0,edited_from:'first',edit_instruction:body.instruction});
+          result = {id:'edit_job', kind:'asset', request:{asset_index:0,edit_source:'first'}, status:'succeeded', result_id:'edited',created_at:created};
+          assetJobs.unshift(result);
+        }
         else if (url.pathname === `/api/stories/${story.id}/assets/0` && req.method === 'POST') {
           result = {id:'asset_job', request:{asset_index:0,quality:url.searchParams.get('quality')}, status:'failed', error:'HTTP 404', created_at:created};
           assetJobs.unshift(result);
@@ -247,6 +257,32 @@ async function main() {
     await evaluate("refreshStoryboards()");
     await evaluate("document.querySelector('[data-gallery]').click()");
     assert.ok(await evaluate("document.getElementById('candidate-grid').hidden && document.getElementById('candidate-back').hidden"));
+    await evaluate("document.querySelector('[data-edit-candidate]').click()");
+    await until("document.activeElement.id === 'edit-instruction'");
+    await evaluate("{const input=document.getElementById('edit-instruction');input.value='让衣服变成深蓝色';input.dispatchEvent(new Event('input'))}");
+    await click('edit-local');
+    assert.ok(await evaluate("document.getElementById('edit-submit').disabled"));
+    for (const key of ['Enter','ArrowRight','ArrowDown','Enter'])
+      await cdp('Input.dispatchKeyEvent',{type:'keyDown',key});
+    assert.ok(await evaluate("!document.getElementById('edit-submit').disabled"));
+    const bounds = await evaluate("document.getElementById('edit-canvas').getBoundingClientRect().toJSON()");
+    await cdp('Input.dispatchMouseEvent',{type:'mousePressed',button:'left',clickCount:1,
+      x:bounds.x+bounds.width*.25,y:bounds.y+bounds.height*.2});
+    await cdp('Input.dispatchMouseEvent',{type:'mouseMoved',buttons:1,
+      x:bounds.x+bounds.width*.65,y:bounds.y+bounds.height*.8});
+    await cdp('Input.dispatchMouseEvent',{type:'mouseReleased',button:'left',
+      x:bounds.x+bounds.width*.65,y:bounds.y+bounds.height*.8});
+    for (const width of [1440,375]) {
+      await cdp('Emulation.setDeviceMetricsOverride',{width,height:850,deviceScaleFactor:1,mobile:false});
+      await capture(`candidate-edit-${width}`);
+      assert.ok(await evaluate("document.getElementById('candidate-editor').scrollWidth <= document.getElementById('candidate-editor').clientWidth"));
+    }
+    await click('edit-submit');
+    await until("document.getElementById('candidate-image').src.endsWith('/edited/image')");
+    assert.ok(await evaluate("document.getElementById('candidate-controls').textContent.includes('编辑版本') && !document.querySelector('[data-pick=edited][data-deselect]')"));
+    await evaluate("document.querySelector('[data-edit-candidate]').click()");
+    await click('edit-back');
+    assert.equal(requests.filter(r=>r.path.endsWith('/edits')).length,1);
     await click('candidate-close');
     const writes = requests.filter(r => r.method === 'POST').length;
     assert.equal(await evaluate("document.getElementById('asset-quality').value"), '');
