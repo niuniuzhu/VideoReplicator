@@ -314,6 +314,8 @@ async function main() {
     assert.ok(await evaluate("!document.getElementById('story-history').open && document.getElementById('story-tasks').textContent.includes('历史改写错误') && !document.getElementById('rewrite-busy').textContent"));
     await evaluate("document.querySelector('[data-scene-groups]').click()");
     await until("document.getElementById('scene-dialog').open");
+    assert.ok(await evaluate("[...document.querySelectorAll('#scene-groups [data-gallery]')].every(button => button.dataset.view === '0')"));
+    await evaluate("const angle=document.getElementById('scene-view');angle.value='1';angle.dispatchEvent(new Event('change'))");
     await evaluate("document.querySelector('[data-gallery][data-view=\"1\"]').click()");
     assert.ok(await evaluate("document.getElementById('candidate-title').textContent.includes('视角 2')"));
     assert.ok(await evaluate("document.querySelector('[data-pick-group=groupA][data-deselect]') && !document.querySelector('[data-pick-group=groupB][data-deselect]')"));

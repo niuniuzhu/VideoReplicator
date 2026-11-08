@@ -1,0 +1,71 @@
+/* Shared by the library, analysis, story workspace and activity views. */
+:root {
+  color-scheme: light;
+  --bg: #f3f6f6;
+  --card: #fff;
+  --surface-subtle: #edf2f2;
+  --ink: #172c33;
+  --muted: #546970;
+  --line: #d4dfe0;
+  --control-line: #809397;
+  --brand: #08766b;
+  --hover: #075e56;
+  --on-brand: #fff;
+  --tint: #e5f4ef;
+  --success: #19664a;
+  --pending: #34549f;
+  --pending-bg: #eaf0ff;
+  --warning: #795313;
+  --warning-bg: #fff2d6;
+  --danger: #a62e40;
+  --danger-bg: #fff0f2;
+  --on-danger: #fff;
+  --scrim: #10212780;
+  --media-bg: #142128;
+  --shadow: 0 16px 56px #12272e24;
+
+  --font-ui: system-ui, "Segoe UI", "Microsoft YaHei", sans-serif;
+  --font-mono: ui-monospace, Consolas, monospace;
+  --text-small: .75rem;
+  --text-label: .875rem;
+  --text-body: 1rem;
+  --text-section: 1.25rem;
+  --text-title: clamp(1.5rem, 2.5vw, 2rem);
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --radius-control: 8px;
+  --radius: 12px;
+  --radius-dialog: 16px;
+  --target: 44px;
+  --page-width: 1280px;
+  --motion: 160ms;
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #101a1f;
+  --card: #19272e;
+  --surface-subtle: #22333b;
+  --ink: #e6eff2;
+  --muted: #aec1c8;
+  --line: #354951;
+  --control-line: #7c939c;
+  --brand: #65ddc1;
+  --hover: #8ae8d1;
+  --on-brand: #102c27;
+  --tint: #203e37;
+  --success: #97dfba;
+  --pending: #c2ceff;
+  --pending-bg: #29364c;
+  --warning: #efd092;
+  --warning-bg: #443924;
+  --danger: #ffa4ad;
+  --danger-bg: #452a33;
+  --on-danger: #351520;
+  --scrim: #000a;
+  --shadow: 0 16px 56px #0005;
+}

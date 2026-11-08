@@ -5,7 +5,8 @@
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <title>VideoReplicator · 视频库</title>
     <script src="/static/theme.js?v=2"></script>
-    <link rel="stylesheet" href="/static/style.css?v=3" />
+    <link rel="stylesheet" href="/static/tokens.css" />
+    <link rel="stylesheet" href="/static/style.css?v=4" />
     <script src="/static/app.js?v=2" defer></script>
     <script src="/static/assets.js?v=3" defer></script>
     <script src="/static/candidate-edit.js?v=3" defer></script>
@@ -79,13 +80,13 @@
       <div class="nav-inner">
         <a class="brand" href="#library"
           ><span class="brand-mark"
-            ><svg><use href="#i-video" /></svg></span
+            ><svg aria-hidden="true"><use href="#i-video" /></svg></span
           >VideoReplicator</a
         >
         <nav aria-label="主导航">
           <a href="#library" id="nav-library" class="nav-link active">视频库</a
           ><a href="#calls" id="nav-calls" class="nav-link"
-            ><svg><use href="#i-clock" /></svg>模型调用</a
+            ><svg aria-hidden="true"><use href="#i-clock" /></svg>模型调用</a
           >
         </nav>
         <span class="local-label"><span class="dot"></span>本地工作空间</span
@@ -107,12 +108,11 @@
         </button>
       </div>
     </header>
-    <main id="main">
+    <main id="main" tabindex="-1">
       <div id="notice" role="status" aria-live="polite" hidden></div>
       <section id="library-view">
         <div class="page-intro">
-          <div class="eyebrow">YOUR VIDEO WORKSPACE</div>
-          <h1>从一段视频开始</h1>
+          <h1>视频工作台</h1>
           <p>导入参考视频，分析镜头与对白，生成可改写的分镜提示词。</p>
         </div>
         <section class="import-panel" aria-labelledby="import-title">
@@ -122,9 +122,9 @@
           </div>
           <div class="segmented source-tabs" role="group" aria-label="视频来源">
             <button id="source-file" type="button" aria-pressed="true">
-              <svg><use href="#i-upload" /></svg>本地视频</button
+              <svg aria-hidden="true"><use href="#i-upload" /></svg>本地视频</button
             ><button id="source-url" type="button" aria-pressed="false">
-              <svg><use href="#i-link" /></svg>视频链接
+              <svg aria-hidden="true"><use href="#i-link" /></svg>视频链接
             </button>
           </div>
           <form id="import-form">
@@ -134,7 +134,7 @@
                 type="button"
               >
                 <span class="upload-icon"
-                  ><svg><use href="#i-upload" /></svg></span
+                  ><svg aria-hidden="true"><use href="#i-upload" /></svg></span
                 ><span
                   ><strong id="file-title">点击选择，或将视频拖到这里</strong
                   ><span id="file-hint" class="muted">MP4、MOV、WebM 等格式 · 最大 500 MB</span></span
@@ -155,7 +155,7 @@
             <div class="import-footer">
               <p class="muted">导入后保存到视频库，再选择视频开始分析。</p>
               <button id="import-submit" class="primary" type="submit">
-                导入视频<svg><use href="#i-arrow" /></svg>
+                导入视频<svg aria-hidden="true"><use href="#i-arrow" /></svg>
               </button>
             </div>
           </form>
@@ -169,13 +169,13 @@
             </div>
             <div class="toolbar">
               <button id="refresh" class="icon-button" aria-label="刷新视频库" title="刷新视频库">
-                <svg><use href="#i-refresh" /></svg>
+                <svg aria-hidden="true"><use href="#i-refresh" /></svg>
               </button>
               <div class="segmented" role="group" aria-label="视频展示方式">
                 <button id="view-list" aria-label="行列表模式" title="行列表模式" aria-pressed="true">
-                  <svg><use href="#i-list" /></svg></button
+                  <svg aria-hidden="true"><use href="#i-list" /></svg></button
                 ><button id="view-grid" aria-label="卡片模式" title="卡片模式" aria-pressed="false">
-                  <svg><use href="#i-grid" /></svg>
+                  <svg aria-hidden="true"><use href="#i-grid" /></svg>
                 </button>
               </div>
             </div>
@@ -202,12 +202,11 @@
         ></a>
         <div class="section-heading">
           <div>
-            <div class="eyebrow">VIDEO ANALYSIS</div>
             <h1 id="detail-title">视频分析</h1>
             <p id="detail-meta" class="muted"></p>
           </div>
           <button id="new-round" class="primary">
-            <svg><use href="#i-plus" /></svg>新一轮分析
+            <svg aria-hidden="true"><use href="#i-plus" /></svg>新一轮分析
           </button>
         </div>
         <div class="analysis-overview">
@@ -218,14 +217,14 @@
             <div id="round-state"></div>
             <div class="round-actions">
               <button id="continue-round" class="primary" hidden>
-                <svg><use href="#i-refresh" /></svg>继续分析
+                <svg aria-hidden="true"><use href="#i-refresh" /></svg>继续分析
               </button>
               <details class="round-more">
                 <summary class="icon-button more-icon" aria-label="分析轮次操作" title="分析轮次操作">
                   <svg aria-hidden="true"><use href="#i-more" /></svg>
                 </summary>
                 <button id="delete-round" class="danger secondary" hidden>
-                  <svg><use href="#i-trash" /></svg>删除该轮次
+                  <svg aria-hidden="true"><use href="#i-trash" /></svg>删除该轮次
                 </button>
               </details>
             </div>
@@ -335,13 +334,17 @@
                         <div id="asset-history-list"></div>
                       </details>
                       <dialog id="scene-dialog" aria-labelledby="scene-title">
-                        <header><h2 id="scene-title"></h2>
+                        <header class="dialog-heading"><h2 id="scene-title"></h2>
                           <button class="icon-button" id="scene-close" aria-label="关闭候选组"><svg aria-hidden="true"><use href="#i-close" /></svg></button>
                         </header>
+                        <div class="scene-view-control">
+                          <label for="scene-view">对比视角</label>
+                          <select id="scene-view"></select>
+                        </div>
                         <div id="scene-groups"></div>
                       </dialog>
                       <dialog id="candidate-dialog" aria-labelledby="candidate-title">
-                        <header>
+                        <header class="dialog-heading">
                           <h2 id="candidate-title"></h2>
                           <button
                             id="candidate-close"
@@ -438,7 +441,6 @@
       <section id="calls-view" hidden>
         <div class="section-heading">
           <div>
-            <div class="eyebrow">MODEL ACTIVITY</div>
             <h1>模型调用记录</h1>
             <p class="muted">查看请求状态、耗时与返回结果。密钥和媒体编码不会展示。</p>
           </div>
@@ -459,7 +461,7 @@
           </div>
         </div>
       </section>
-      <footer><span>素材保存在本地，模型按需调用。</span><span>VideoReplicator / 工作空间</span></footer>
+      <footer>素材保存在本地，模型按需调用。</footer>
     </main>
     <dialog id="confirm-dialog" aria-labelledby="confirm-title">
       <h2 id="confirm-title">确认删除</h2>
@@ -471,25 +473,25 @@
       </div>
     </dialog>
     <dialog id="call-dialog" class="wide-dialog" aria-labelledby="call-title">
-      <div class="section-heading">
+      <div class="dialog-heading">
         <h2 id="call-title">调用详情</h2>
         <button class="icon-button" id="close-call" aria-label="关闭调用详情" title="关闭调用详情">
-          <svg><use href="#i-close" /></svg>
+          <svg aria-hidden="true"><use href="#i-close" /></svg>
         </button>
       </div>
       <div id="call-content"></div>
     </dialog>
     <dialog id="preview-dialog" class="wide-dialog" aria-labelledby="preview-title">
-      <div class="section-heading">
+      <div class="dialog-heading">
         <h2 id="preview-title">视频预览</h2>
         <button id="close-preview" class="icon-button" aria-label="关闭视频预览" title="关闭视频预览">
-          <svg><use href="#i-close" /></svg>
+          <svg aria-hidden="true"><use href="#i-close" /></svg>
         </button>
       </div>
       <video id="modal-video" controls preload="metadata"></video>
     </dialog>
     <dialog id="copy-dialog" class="wide-dialog" aria-labelledby="copy-title">
-      <div class="section-heading">
+      <div class="dialog-heading">
         <h2 id="copy-title">手动复制提示词</h2>
         <button id="close-copy" class="icon-button" aria-label="关闭复制窗口" title="关闭复制窗口">
           <svg aria-hidden="true"><use href="#i-close" /></svg>

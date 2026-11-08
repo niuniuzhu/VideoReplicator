@@ -39,7 +39,7 @@ function renderAssetHistory(story, jobs) {
   box.querySelectorAll("details").forEach(row => row.open = opened.has(row.dataset.attempt));
 }
 
-function renderSceneGroup(group, number, groups, jobs, data, disabled) {
+function renderSceneGroup(group, number, groups, jobs, data, disabled, view) {
   const index = group.asset_index;
   const complete = group.images.length > 0 && group.images.length === group.view_count && group.images.every(Boolean);
   const chosen = data.selected_scene_groups[index] === group.id;
@@ -61,9 +61,10 @@ function renderSceneGroup(group, number, groups, jobs, data, disabled) {
   if (boards.length) reason = "分镜 " + boards.map(board => "v" + board.version_number).join("、") + " 已引用，无法删除。";
   else if (busy) reason = "生成任务正在使用此组。";
 
-  return `<section class="scene-group"><h5>候选组 ${number}${chosen ? " · 已选用" : ""}</h5>
-    <div class="scene-thumbs">${group.images.map((id,v) => id ? `<button class="candidate-entry" data-gallery="${index}" data-group="${esc(group.id)}" data-view="${v}" title="${esc(views[v] || viewName(v))}">
-      <img loading="lazy" src="/api/assets/${esc(id)}/image" alt=""><span>${viewName(v)}</span></button>` : "").join("")}</div>
+  const id = group.images[view];
+  return `<section class="scene-group${chosen ? " chosen" : ""}"><h5>候选组 ${number}${chosen ? " · 已选用" : ""}</h5>
+    ${id ? `<button class="scene-preview" data-gallery="${index}" data-group="${esc(group.id)}" data-view="${view}" title="${esc(views[view] || viewName(view))}" aria-label="查看候选组 ${number} · ${viewName(view)}原图">
+      <img loading="lazy" src="/api/assets/${esc(id)}/image" alt=""></button>` : `<div class="scene-preview muted">${viewName(view)}暂无图片</div>`}
     ${!complete ? `<p class="muted">${latest ? esc(names[latest.status] || latest.status) : "未完成"} · 已有 ${group.images.filter(Boolean).length} / ${group.view_count || "待规划"} 个视角</p>` : ""}
     ${retry ? `<button class="secondary" data-retry="${esc(latest.id)}" ${disabled}>重试缺失视角</button>` : ""}
     ${!complete && !retry && latest?.request.edit_source && nextView < group.view_count ?

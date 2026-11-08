@@ -44,8 +44,8 @@ const names = {
 const roles = { vision: "视觉分析", asr: "语音识别", rewrite: "故事与分镜", image: "资产生图" };
 const badge = (s) =>
   `<span class="badge ${esc(s)}">${esc(names[s] || s)}</span>`;
-const empty = (title, body) =>
-  `<div class="empty">${icon("video")}<h3>${esc(title)}</h3><p>${esc(body)}</p></div>`;
+const empty = (title, body, symbol = "video") =>
+  `<div class="empty">${icon(symbol)}<h3>${esc(title)}</h3><p>${esc(body)}</p></div>`;
 const state = {
   source: "file",
   file: null,
@@ -97,13 +97,19 @@ const post = (path, body = {}) =>
     body: JSON.stringify(body),
   });
 async function action(button, fn) {
-  if (button) button.disabled = true;
+  if (button) {
+    button.disabled = true;
+    button.setAttribute("aria-busy", "true");
+  }
   try {
     await fn();
   } catch (e) {
     notice(e.message, true);
   } finally {
-    if (button) button.disabled = false;
+    if (button) {
+      button.disabled = false;
+      button.removeAttribute("aria-busy");
+    }
   }
 }
 function source(mode) {
@@ -309,7 +315,7 @@ async function refreshLibrary() {
   } catch (error) {
     if (request !== state.libraryRequest || version !== state.version) return;
     if (!state.library) {
-      $("videos").innerHTML = empty("无法读取视频库", esc(error.message) + " 请点击“刷新视频库”重试。");
+      $("videos").innerHTML = empty("无法读取视频库", error.message + " 请点击“刷新视频库”重试。", "refresh");
       return;
     }
     throw error;
@@ -332,6 +338,25 @@ $("next-page").onclick = () =>
     state.page++;
     await refreshLibrary();
   });
+document.querySelector(".skip-link").onclick = event => {
+  event.preventDefault();
+  $("main").focus();
+  $("main").scrollIntoView();
+};
+const moreMenus = document.querySelectorAll(".round-more, .story-more");
+document.addEventListener("click", event => {
+  for (const menu of moreMenus) {
+    if (menu.open && !menu.contains(event.target)) menu.open = false;
+  }
+});
+for (const menu of moreMenus) {
+  menu.addEventListener("keydown", event => {
+    if (event.key === "Escape" && menu.open) {
+      menu.open = false;
+      menu.querySelector("summary").focus();
+    }
+  });
+}
 async function route() {
   const generation = ++state.version;
   const hash = location.hash.slice(1);
@@ -351,6 +376,8 @@ async function route() {
   $("calls-view").hidden = state.view !== "calls";
   $("nav-library").classList.toggle("active", state.view !== "calls");
   $("nav-calls").classList.toggle("active", state.view === "calls");
+  $("nav-library").setAttribute("aria-current", state.view === "library" ? "page" : state.view === "detail" ? "location" : "false");
+  $("nav-calls").setAttribute("aria-current", state.view === "calls" ? "page" : "false");
   if (state.view !== "detail") $("detail-preview").pause();
   try {
     if (leavingDetail && typeof setRewriteAnalysis === "function") setRewriteAnalysis(null);
@@ -429,6 +456,7 @@ async function selectRound(id) {
     $("round-call-list").innerHTML = empty(
       "尚无模型调用",
       "新建分析轮次后，调用记录会出现在这里。",
+      "clock",
     );
     return;
   }
@@ -488,7 +516,7 @@ function renderAnalysis(analysis) {
   const uncertainties = r.uncertainties.map(value => `<li>${esc(value)}</li>`).join("");
   $("analysis-result").innerHTML = `
     <div class="section-heading">
-      <div><div class="eyebrow">SOURCE INSIGHTS</div><h2>视频概述</h2></div>
+      <div><h2>视频概述</h2></div>
       <button id="use-analysis" class="primary">根据本轮改写故事${icon("arrow")}</button>
     </div>
     <div class="analysis-stats">
@@ -581,7 +609,8 @@ function renderCalls(target, data) {
   target.innerHTML = !data.items.length
     ? empty(
         "还没有调用记录",
-        "开始分析后，可在这里查看每次模型请求。旧版任务未记录的耗时与请求信息不会补造。",
+        "开始分析后，可以在这里查看每次请求的状态、耗时和返回结果。",
+        "clock",
       )
     : `<div class="table-wrap"><table class="call-table"><thead><tr><th>阶段 / 模型</th><th>开始时间</th><th>状态</th><th>耗时</th><th>Token 用量</th><th></th></tr></thead><tbody>${data.items.map((c) => `<tr><td><div class="call-model">${roles[c.role] || esc(c.role)}</div>${c.source ? `<a class="call-source" href="#video/${esc(c.source.id)}">${esc(c.source.name)}</a>` : ""}<div class="call-secondary">${esc(c.model)} · 第 ${c.attempt} 次请求</div></td><td><span class="call-mobile-label">开始时间</span>${date(c.started_at)}</td><td>${badge(c.status)}${c.http_status >= 400 ? `<div class="call-secondary">HTTP ${c.http_status}</div>` : ""}</td><td><span class="call-mobile-label">耗时</span>${c.elapsed_seconds == null ? "—" : c.elapsed_seconds.toFixed(1) + "s"}</td><td><span class="call-mobile-label">Token</span>${c.usage?.total_tokens ?? "—"}</td><td><button class="icon-button" data-call="${esc(c.id)}" data-job="${esc(c.job_id)}" aria-label="查看${esc(roles[c.role] || c.role)}调用详情" title="查看调用详情">${icon("eye")}</button></td></tr>`).join("")}</tbody></table></div>`;
   delegateClicks(target, {

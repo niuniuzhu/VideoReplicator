@@ -174,10 +174,16 @@ function renderSceneViewer() {
   if (!groups.length) { sceneDialog.close(); return; }
   const jobs = assetData.asset_jobs.filter(job => job.request.asset_index === index);
   const disabled = !assetData.image_configured || jobs.some(isActiveJob) ? "disabled" : "";
+  const count = Math.max(1, ...groups.map(group => Math.max(group.view_count || 0, group.images.length)));
+  const picker = $("scene-view");
+  const view = Math.min(Number(picker.value), count - 1);
+  setOptions(picker, Array.from({length:count}, (_,i) => `<option value="${i}">${viewName(i)}</option>`).join(""), String(view));
+  picker.parentElement.hidden = count === 1;
   $("scene-title").textContent = rewrite.story.result.assets[index].name + " · 候选组";
   setCandidateMarkup($("scene-groups"), groups.map((group,i) =>
-    renderSceneGroup(group,groups.length-i,groups,jobs,assetData,disabled)).join(""));
+    renderSceneGroup(group,groups.length-i,groups,jobs,assetData,disabled,view)).join(""));
 }
+$("scene-view").onchange = renderSceneViewer;
 $("scene-close").onclick = () => sceneDialog.close();
 let galleryIndex = 0;
 let galleryView = 0;
@@ -325,10 +331,14 @@ candidateDialog.oncancel = event => {
   if (originalId && !$("candidate-back").hidden) { event.preventDefault(); $("candidate-back").click(); }
 };
 candidateDialog.onclose = () => {
+  // A queued close event may arrive after the user reopens the viewer.
+  if (candidateDialog.open) return;
   resetCandidateEdit();
   $("candidate-image").removeAttribute("src");
   const group = galleryGroup ? `[data-group="${CSS.escape(galleryGroup)}"]` : "";
-  (sceneDialog.open ? sceneDialog : $("asset-list")).querySelector(`[data-gallery="${galleryIndex}"][data-view="${galleryView}"]${group}`)?.focus({preventScroll:true});
+  const opener = sceneDialog.open ? sceneDialog.querySelector(`[data-gallery]${group}`)
+    : $("asset-list").querySelector(`[data-gallery="${galleryIndex}"][data-view="${galleryView}"]`);
+  opener?.focus({preventScroll:true});
 };
 function submitWorkspaceRequest(button, endpoint) {
   const visit = assetAttempts;
@@ -345,6 +355,7 @@ delegateClicks($("rewrite-workspace"), {
   "[data-edit-candidate]": openCandidateEdit,
   "[data-scene-groups]": entry => {
     sceneDialog.dataset.index = entry.dataset.sceneGroups;
+    $("scene-view").value = "0";
     sceneDialog.showModal();
     renderSceneViewer();
     $("scene-groups").scrollTop = 0;
@@ -519,12 +530,12 @@ function renderStoryboard(record, story) {
   }
   let elapsed = 0;
   $("storyboard-result").innerHTML =
-    `<section class="panel storyboard-summary"><div class="section-heading"><div><div class="eyebrow">MINIMAX H3 · ENGLISH</div><h2>${esc(r.title)}</h2></div><button id="copy-all-prompts" class="${prompts.length === 1 ? "icon-button" : "secondary"}" aria-label="复制${prompts.length === 1 ? "提示词" : "全部提示词"}" title="复制${prompts.length === 1 ? "提示词" : "全部提示词"}">${icon("copy")}${prompts.length === 1 ? "" : "复制全部"}</button></div><p class="summary">${esc(r.summary)}</p><div class="analysis-stats"><span>${r.clips.length} 段独立提示词</span><span>共 ${r.target_duration} 秒</span></div><details><summary>查看本次改写要求与场景描述</summary><h3>改写要求</h3><p class="preserve-text">${esc(story.instruction || "")}</p><h3>角色与场景</h3><p class="preserve-text" lang="en">${esc(r.continuity)}</p></details><p id="copy-status" class="muted" role="status" aria-live="polite"></p></section>` +
+    `<section class="panel storyboard-summary"><div class="section-heading"><div><h2>${esc(r.title)}</h2></div><button id="copy-all-prompts" class="${prompts.length === 1 ? "icon-button" : "secondary"}" aria-label="复制${prompts.length === 1 ? "提示词" : "全部提示词"}" title="复制${prompts.length === 1 ? "提示词" : "全部提示词"}">${icon("copy")}${prompts.length === 1 ? "" : "复制全部"}</button></div><p class="summary">${esc(r.summary)}</p><div class="analysis-stats"><span>${r.clips.length} 段独立提示词</span><span>共 ${r.target_duration} 秒</span></div><details><summary>查看本次改写要求与场景描述</summary><h3>改写要求</h3><p class="preserve-text">${esc(story.instruction || "")}</p><h3>角色与场景</h3><p class="preserve-text" lang="en">${esc(r.continuity)}</p></details><p id="copy-status" class="muted" role="status" aria-live="polite"></p></section>` +
     r.clips
       .map((clip, i) => {
         const start = elapsed;
         elapsed += clip.duration;
-        return `<article class="panel prompt-card"><div class="section-heading"><div><span class="eyebrow">PROMPT ${String(i + 1).padStart(2, "0")}</span><h3>片段 ${i + 1} · ${clip.duration.toFixed(2)} 秒</h3><p class="muted">目标时间 ${stamp(start)}–${stamp(elapsed)} · ${clip.shots.length} 个镜头</p></div><button ${prompts.length === 1 ? "hidden" : ""} class="icon-button" data-copy-prompt="${i}" aria-label="复制片段 ${i + 1}" title="复制片段 ${i + 1}">${icon("copy")}</button></div><details class="prompt-text" ${prompts.length === 1 ? "open" : ""}><summary>英文提示词</summary><pre class="h3-prompt" lang="en">${esc(prompts[i])}</pre></details><details><summary>镜头与来源时间</summary>${renderShots(clip, start)}</details></article>`;
+        return `<article class="panel prompt-card"><div class="section-heading"><div><h3>片段 ${i + 1} · ${clip.duration.toFixed(2)} 秒</h3><p class="muted">目标时间 ${stamp(start)}–${stamp(elapsed)} · ${clip.shots.length} 个镜头</p></div><button ${prompts.length === 1 ? "hidden" : ""} class="icon-button" data-copy-prompt="${i}" aria-label="复制片段 ${i + 1}" title="复制片段 ${i + 1}">${icon("copy")}</button></div><details class="prompt-text" ${prompts.length === 1 ? "open" : ""}><summary>英文提示词</summary><pre class="h3-prompt" lang="en">${esc(prompts[i])}</pre></details><details><summary>镜头与来源时间</summary>${renderShots(clip, start)}</details></article>`;
       })
       .join("");
   delegateClicks($("storyboard-result"), {
