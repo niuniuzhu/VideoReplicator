@@ -2036,6 +2036,107 @@
           }
         }
       }
+    },
+    "/api/storyboards/{board_id}/clips/{clip_index}/videos": {
+      "post": {
+        "operationId": "generate_clip_video_api_storyboards__board_id__clips__clip_index__videos_post",
+        "parameters": [
+          {
+            "name": "board_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Board Id"
+            }
+          },
+          {
+            "name": "clip_index",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Clip Index"
+            }
+          },
+          {
+            "name": "x-videoreplicator",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "1",
+              "title": "X-Videoreplicator"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/jobs/{job_id}/video": {
+      "get": {
+        "operationId": "download_generated_video_api_jobs__job_id__video_get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          },
+          {
+            "name": "x-videoreplicator",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "1",
+              "title": "X-Videoreplicator"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {

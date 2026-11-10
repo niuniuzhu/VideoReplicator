@@ -254,6 +254,7 @@ def create_app(config_path="config.toml", start_worker=True):
                 "scene_groups": service.store.list("scene_group", story_id), "selected_scene_groups": story.get("selected_scene_groups", {}),
                 "images": service.store.list("asset", story_id), "asset_jobs": service.store.child_jobs(story_id, "asset"),
                 "board_jobs": service.store.child_jobs(story_id, "rewrite"),
+                "video_jobs": service.store.child_jobs(story_id, "video_generation"),
                 "boards": service.store.board_versions(story_id)}
 
     @app.post("/api/stories/{story_id}/storyboards", status_code=202)
@@ -316,6 +317,19 @@ def create_app(config_path="config.toml", start_worker=True):
         extension = {"markdown": "md", "json": "json", "txt": "txt"}[format]
         return Response(text, media_type="application/json" if format == "json" else "text/plain",
                         headers={"Content-Disposition": f'attachment; filename="{record_id}.{extension}"'})
+
+    @app.post("/api/storyboards/{board_id}/clips/{clip_index}/videos", status_code=202)
+    def generate_clip_video(board_id: str, clip_index: int):
+        return service.enqueue_video(board_id, clip_index)
+
+    @app.get("/api/jobs/{job_id}/video")
+    def download_generated_video(job_id: str):
+        job = service.store.job(job_id)
+        path = service.store.resolve(f"jobs/{job_id}/result.mp4")
+        if job["kind"] != "video_generation" or job["status"] != "succeeded" or not path.is_file():
+            raise KeyError("此任务尚无可下载的视频")
+        clip = job["request"]["clip_index"] + 1
+        return FileResponse(path, media_type="video/mp4", filename=f"clip-{clip}-{job_id}.mp4")
 
     static = Path(__file__).parent / "static"
     app.mount("/static", StaticFiles(directory=static), name="static")

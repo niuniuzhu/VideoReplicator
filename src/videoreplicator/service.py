@@ -16,6 +16,7 @@ from .schema import Analysis, FullScript, Story, Storyboard, VisualResult, h3_pr
 from .partition import compile_script, default_duration
 from .storage import Store, decode_job, identifier, image_key, process_lock, read_json, write_json
 from .transcripts import transcript_rows, timing_note
+from .video_generation import advance_video
 
 
 def _deletion_targets(kind, target_id, records, jobs):
@@ -40,7 +41,8 @@ def _deletion_targets(kind, target_id, records, jobs):
     while True:
         old_size = len(record_ids) + len(job_ids)
         record_ids.update(r["id"] for r in records if r.get("parent_id") in record_ids or r.get("job_id") in job_ids)
-        job_ids.update(j["id"] for j in jobs if j.get("result_id") in record_ids or j["request"].get("analysis_id") in record_ids or j["request"].get("story_id") in record_ids)
+        job_ids.update(j["id"] for j in jobs if j.get("result_id") in record_ids or any(
+            j["request"].get(key) in record_ids for key in ("analysis_id", "story_id", "storyboard_id")))
         if old_size == len(record_ids) + len(job_ids):
             break
     if any(j["status"] in ("queued", "running") for j in jobs if j["id"] in job_ids):
@@ -87,7 +89,9 @@ class Service:
             if not job:
                 return
             job_id = job["id"]
-            self.store.update_job(job_id, status="running", progress="开始处理")
+            if job["status"] == "queued":
+                self.store.update_job(job_id, status="running", progress="开始处理")
+            config = self.config
             try:
                 # Model credentials and prompts are loaded for each task, then snapshotted.
                 config = Config(self.config.path)
@@ -97,13 +101,16 @@ class Service:
                 folder.mkdir(parents=True, exist_ok=True)
                 if not (folder / "processing-config.json").exists():
                     write_json(folder / "processing-config.json", config.app.model_dump())
+                if job["kind"] == "video_generation":
+                    advance_video(self.store, job, config, folder)
+                    return
                 handler = {"import": self.import_video, "analyze": self.analyze, "rewrite": self.rewrite,
                            "story": self.generate_story, "asset": self.generate_asset}[job["kind"]]
                 record = handler(job["request"], config, folder, job_id)
                 if job["kind"] != "asset":  # Asset completion also schedules its dependent view atomically.
                     self.store.update_job(job_id, status="succeeded", progress="已完成", result_id=record["id"])
             except Exception as exc:
-                self.store.update_job(job_id, status="failed", error=self.config.redact(str(exc))[:2500], progress="处理失败")
+                self.store.update_job(job_id, status="failed", error=config.redact(str(exc))[:2500], progress="处理失败")
 
     def run_until(self, job_id):
         while True:
@@ -120,6 +127,9 @@ class Service:
         if old["status"] not in ("failed", "interrupted"):
             raise ValueError("只能重试失败或中断任务")
         request = dict(old["request"])
+        request.pop("retry_delay", None)
+        if old["kind"] == "video_generation" and request.get("remote_failed"):
+            return self.enqueue_video(request["storyboard_id"], request["clip_index"])
         if old["kind"] == "asset" and "quality" not in request:
             snapshot = self.store.root / "jobs" / job_id / "image-config.json"
             if snapshot.exists():
@@ -129,6 +139,14 @@ class Service:
             if (self.store.root / "jobs" / cached / "full-script.json").exists():
                 request["script_job_id"] = cached
         return self.store.enqueue(old["kind"], request, retry_of=job_id)
+
+    def enqueue_video(self, board_id, clip_index):
+        board = self.store.get(board_id, "storyboard")
+        if not 0 <= clip_index < len(board["result"]["clips"]):
+            raise ValueError("片段序号无效")
+        settings = Config(self.config.path).model("video")
+        return self.store.enqueue("video_generation", {"story_id": board["parent_id"],
+            "storyboard_id": board_id, "clip_index": clip_index, "base_url": settings["base_url"].rstrip("/")})
 
     def enqueue_analysis(self, video_id):
         return self.store.new_round(video_id)

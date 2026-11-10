@@ -219,6 +219,16 @@ class Store:
 
     def enqueue(self, kind, request, retry_of=None):
         with self.connect() as con:
+            if kind == "video_generation":
+                con.execute("BEGIN IMMEDIATE")
+                board = con.execute("SELECT parent_id FROM records WHERE kind='storyboard' AND id=?",
+                                    (request["storyboard_id"],)).fetchone()
+                if not board or board[0] != request["story_id"]:
+                    raise KeyError("分镜版本不存在")
+                if con.execute("""SELECT 1 FROM jobs WHERE kind=? AND status IN ('queued','running')
+                        AND json_extract(request,'$.storyboard_id')=? AND json_extract(request,'$.clip_index')=?""",
+                        (kind, request["storyboard_id"], request["clip_index"])).fetchone():
+                    raise ValueError("此片段已有视频生成任务正在处理")
             if kind in ("story", "rewrite", "asset"):
                 con.execute("BEGIN IMMEDIATE")
                 owner_kind = "analysis" if kind == "story" else "story"
@@ -387,8 +397,10 @@ class Store:
         return [decode_job(row) for row in rows]
 
     def update_job(self, job_id, **values):
-        if not set(values) <= {"status", "progress", "result_id", "error"}:
+        if not set(values) <= {"status", "progress", "result_id", "error", "request"}:
             raise ValueError("Invalid job update")
+        if "request" in values:
+            values["request"] = json.dumps(values["request"], ensure_ascii=False)
         values["updated_at"] = now()
         with self.connect() as con:
             con.execute("UPDATE jobs SET " + ", ".join(f"{k}=?" for k in values) + " WHERE id=?",
@@ -397,9 +409,16 @@ class Store:
     def next_job(self):
         # Called only while holding the process lock: no other worker can be running.
         with self.connect() as con:
-            con.execute("UPDATE jobs SET status='interrupted', error=?, updated_at=? WHERE status='running'",
+            con.execute("""UPDATE jobs SET status='interrupted', error=?, updated_at=? WHERE status='running'
+                        AND (kind!='video_generation' OR json_extract(request,'$.remote_id') IS NULL)""",
                         ("上次执行中断，可重试。", now()))
-            row = con.execute("SELECT id FROM jobs WHERE status='queued' ORDER BY created_at LIMIT 1").fetchone()
+            row = con.execute("""SELECT id FROM jobs WHERE
+                    (status='queued' AND (kind!='video_generation' OR json_extract(request,'$.remote_id') IS NOT NULL
+                     OR (SELECT count(*) FROM jobs WHERE kind='video_generation' AND status='running') < 4))
+                    OR (status='running' AND kind='video_generation'
+                        AND julianday(updated_at) + coalesce(json_extract(request,'$.retry_delay'),3)/86400.0
+                            <= julianday('now'))
+                    ORDER BY updated_at, created_at LIMIT 1""").fetchone()
         return self.job(row[0]) if row else None
 
     def rounds(self, video_id):

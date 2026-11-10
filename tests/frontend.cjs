@@ -36,6 +36,7 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function main() {
   const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'videoreplicator-ui-'));
   const assetJobs = [];
+  const videoJobs = [];
   let libraryUnavailable = false;
   let omitStoryboard = false;
   const images = ['first','second', ...Array.from({length:8}, (_,i) => 'extra' + i)].map(id => ({id,asset_index:0}));
@@ -62,7 +63,11 @@ async function main() {
         else if (url.pathname === `/api/records/${video.id}`) result = video;
         else if (url.pathname === `/api/videos/${video.id}/rounds`) result = [round];
         else if (url.pathname === `/api/rounds/${round.id}`) result = round;
-        else if (url.pathname === `/api/stories/${story.id}/workspace`) result = {boards:[{id:storyboard.id,job_id:job.id,title:storyboard.result.title,created_at:created,version_number:2,selected_images:{0:'first'}}],images,asset_jobs:assetJobs,board_jobs:[job],selected_images:selected,image_configured:true};
+        else if (url.pathname === `/api/stories/${story.id}/workspace`) result = {boards:[{id:storyboard.id,job_id:job.id,title:storyboard.result.title,created_at:created,version_number:2,selected_images:{0:'first'}}],images,asset_jobs:assetJobs,board_jobs:[job],video_jobs:videoJobs,selected_images:selected,image_configured:true};
+        else if (url.pathname === `/api/storyboards/${storyboard.id}/clips/0/videos` && req.method === 'POST') {
+          result = {id:'clip_job',status:'queued',request:{storyboard_id:storyboard.id,clip_index:0},created_at:created};
+          videoJobs.push(result);
+        }
         else if (url.pathname.startsWith(`/api/stories/${story.id}/assets/0/select/`)) {
           selected = req.method === 'DELETE' ? {} : {0:url.pathname.split('/').pop()};
           result = {selected:selected[0] || null};
@@ -190,7 +195,7 @@ async function main() {
       await evaluate("location.hash='#video/video_test'");
       await until("document.querySelector('[data-seek]') !== null");
       await click('tab-result'); await capture(`analysis-${width}`);
-      await click('tab-storyboard'); await until("document.getElementById('copy-all-prompts') !== null");
+      await click('tab-storyboard'); await until("document.querySelector('[data-copy-prompt]') !== null");
       await click('story-text-tab'); await capture(`story-text-${width}`);
       await click('story-assets-tab'); await capture(`assets-${width}`);
       await evaluate("document.querySelector('[data-gallery]').click()");
@@ -219,13 +224,18 @@ async function main() {
     await click('tab-result'); await until("document.getElementById('use-analysis') !== null");
     await evaluate("Object.defineProperty(document.getElementById('detail-preview'),'currentTime',{configurable:true,set(value){window.seekTime=value}});document.querySelector('.frame-button img').click()");
     assert.equal(await evaluate('window.seekTime'), 1);
-    await click('use-analysis'); await until("document.getElementById('copy-all-prompts') !== null");
+    await click('use-analysis'); await until("document.querySelector('[data-copy-prompt]') !== null");
     await click('story-boards-tab');
+    await evaluate("document.querySelector('[data-generate-video]').click()");
+    await until("document.querySelector('[data-generate-video]').disabled && document.querySelector('[data-video-status]').textContent.length > 0");
+    videoJobs[0].status = 'succeeded';
+    await until("document.querySelector('[data-video-download]:not([hidden])')?.getAttribute('href') === '/api/jobs/clip_job/video'");
+    assert.equal(requests.filter(r => r.method === 'POST' && r.path.endsWith('/clips/0/videos')).length, 1);
     await evaluate("Object.defineProperty(navigator,'clipboard',{value:{writeText:async()=>{throw Error('denied')}}});document.querySelector('[data-copy-prompt] use').dispatchEvent(new MouseEvent('click',{bubbles:true}))");
     await until("document.getElementById('copy-dialog').open");
     assert.equal(await evaluate("document.getElementById('copy-text').value"), 'An English prompt.');
     await click('close-copy');
-    await evaluate("navigator.clipboard.writeText=async text=>{window.copied=text}"); await click('copy-all-prompts');
+    await evaluate("navigator.clipboard.writeText=async text=>{window.copied=text}"); await evaluate("document.querySelector('[data-copy-prompt]').click()");
     await until("window.copied==='An English prompt.'");
     await click('generate-storyboard');
     await until("!document.getElementById('generate-storyboard').disabled");

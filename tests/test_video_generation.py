@@ -1,0 +1,198 @@
+import base64
+from http.server import BaseHTTPRequestHandler, HTTPServer
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import threading
+import unittest
+from unittest.mock import patch
+
+import httpx
+from fastapi.testclient import TestClient
+
+from videoreplicator.config import initialize
+from videoreplicator.web import create_app
+
+HTTP_CLIENT = httpx.Client
+
+
+class VideoGenerationTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.path = initialize(Path(temp.name) / "config.toml")
+        self.app = create_app(self.path, start_worker=False)
+        self.api = TestClient(self.app, headers={"X-VideoReplicator": "1"})
+        self.service = self.app.state.service
+        self.store = self.service.store
+        analysis = self.store.save("analysis", {})
+        self.story = self.store.save("story", {"result": {"assets": [{"name": "Cat"}]}}, analysis["id"])
+        self.png = self.store.root / "asset.png"
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=red:s=64x64",
+                        "-frames:v", "1", str(self.png)], check=True)
+        image = self.store.save("asset", {"path": "asset.png"}, self.story["id"])
+        self.clip = {"duration": 3.25, "shots": [{"description": "Cat waits."}],
+                     "overall_soundscape": "Quiet", "non_diegetic_music": "None"}
+        self.board = self.store.save("storyboard", {"result": {"clips": [self.clip]},
+            "selected_images": {"0": image["id"]}}, self.story["id"])
+        self.route = "/api/storyboards/" + self.board["id"] + "/clips/0/videos"
+        self.requests = []
+        self.transport = None
+        client = httpx.Client
+        def record(request):
+            self.requests.append(request)
+            return self.transport(request)
+        self.enterContext(patch("videoreplicator.video_generation.httpx.Client", side_effect=lambda **kw:
+                                client(**kw, transport=httpx.MockTransport(record))))
+        self.enterContext(patch.dict(os.environ, VIDEOREPLICATOR_VIDEO_KEY=""))
+
+    def poll_now(self, job):
+        with self.store.connect() as con:
+            con.execute("UPDATE jobs SET updated_at='2000-01-01' WHERE id=?", (job["id"],))
+        self.service.tick()
+
+    def test_submit_resume_and_download_without_key(self):
+        movie = self.store.root / "mock.mp4"
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=red:s=64x64:d=1",
+                        "-c:v", "libx264", str(movie)], check=True)
+        responses = iter([httpx.Response(202, json={"job_id": "remote-1"}),
+                          httpx.Response(200, json={"status": "running"}),
+                          httpx.Response(200, json={"status": "succeeded"}),
+                          httpx.Response(403, json={"error": "access denied"}),
+                          httpx.Response(200, json={"status": "succeeded"}),
+                          httpx.Response(200, content=movie.read_bytes())])
+        self.transport = lambda request: next(responses)
+        job = self.api.post(self.route).json()
+        self.assertEqual(self.api.post(self.route).status_code, 400)
+        self.service.tick()
+        sent = json.loads(self.requests[0].content)
+        self.assertEqual(sent["model"], "Pika_Flex_Ref2VA_FirstLast")
+        self.assertEqual(sent["duration"], 4)
+        text, image = sent["content"]
+        self.assertIn("Cat waits.", text["text"])
+        self.assertIn("<Picture 1> Cat", text["text"])
+        self.assertEqual(image["role"], "reference_image")
+        self.assertEqual(base64.b64decode(image["image_url"]["url"].split(",")[1]), self.png.read_bytes())
+        self.assertEqual(self.requests[0].url.path, "/v1/pika/ref2va-firstlast/jobs")
+        # Reopen the same database with a new worker. A known ID must only be queried.
+        self.service = create_app(self.path, start_worker=False).state.service
+        self.poll_now(job)
+        self.assertEqual(self.store.job(job["id"])["progress"], "正在生成视频")
+        self.poll_now(job)
+        self.assertEqual(self.store.job(job["id"])["status"], "failed")
+        retry = self.api.post("/api/jobs/" + job["id"] + "/retry").json()
+        self.service.tick()
+        download = self.api.get("/api/jobs/" + retry["id"] + "/video")
+        self.assertEqual(download.status_code, 200)
+        self.assertEqual(download.content, movie.read_bytes())
+        self.assertIn("attachment", download.headers["content-disposition"])
+        self.assertEqual([r.method for r in self.requests], ["POST", "GET", "GET", "GET", "GET", "GET"])
+        self.assertEqual(self.requests[-1].url.path, "/v1/jobs/remote-1/result")
+        self.assertTrue(all("X-API-Key" not in r.headers for r in self.requests))
+        self.assertEqual(self.api.get("/api/jobs/" + job["id"] + "/video").status_code, 404)
+
+    def test_socket_disconnect_then_download_same_job(self):
+        movie = self.store.root / "source.mp4"
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=blue:s=64x64:d=1",
+                        "-c:v", "libx264", str(movie)], check=True)
+        video = movie.read_bytes()
+        calls = []
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                calls.append(self.path)
+                self.rfile.read(int(self.headers["Content-Length"]))
+                self.send_response(202)
+                self.end_headers()
+                self.wfile.write(b'{"job_id":"same-id"}')
+
+            def do_GET(self):
+                calls.append(self.path)
+                attempt = calls.count(self.path)
+                if self.path.endswith("/result"):
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(video)))
+                    self.end_headers()
+                    self.wfile.write(video[:100] if attempt == 1 else video)
+                elif attempt == 1:
+                    return  # Close the socket before the status line.
+                elif attempt == 2:
+                    self.send_error(503)
+                else:
+                    self.send_response(200)
+                    self.end_headers()
+                    self.wfile.write(b'{"status":"succeeded"}')
+
+        with HTTPServer(("127.0.0.1", 0), Handler) as server:
+            address = f"http://127.0.0.1:{server.server_port}"
+            config = self.path.read_text(encoding="utf-8")
+            self.path.write_text(config.replace(self.service.config.model("video")["base_url"], address), encoding="utf-8")
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                with patch("videoreplicator.video_generation.httpx.Client",
+                           side_effect=lambda **kw: HTTP_CLIENT(trust_env=False, **kw)):
+                    job = self.api.post(self.route).json()
+                    self.service.tick()
+                    for delay in (5, 10, 20):
+                        self.poll_now(job)
+                        current = self.store.job(job["id"])
+                        self.assertEqual(current["status"], "running")
+                        self.assertEqual(current["request"]["retry_delay"], delay)
+                        self.assertEqual(current["request"]["remote_id"], "same-id")
+                        self.assertIsNone(self.store.next_job())
+                    folder = self.store.root / "jobs" / job["id"]
+                    self.assertFalse((folder / "result.part").exists())
+                    self.assertFalse((folder / "result.mp4").exists())
+                    self.service = create_app(self.path, start_worker=False).state.service
+                    self.poll_now(job)
+            finally:
+                server.shutdown()
+                thread.join()
+        self.assertEqual(self.api.get("/api/jobs/" + job["id"] + "/video").content, video)
+        status = "/v1/jobs/same-id"
+        self.assertEqual(calls, ["/v1/pika/ref2va-firstlast/jobs", status, status, status,
+                                 status + "/result", status, status + "/result"])
+
+    def test_text_only_optional_key_and_report_remote_failure(self):
+        board = self.store.save("storyboard", {"result": {"clips": [self.clip]}}, self.story["id"])
+        self.transport = lambda r: httpx.Response(202, json={"job_id": "remote-2"}) if r.method == "POST" else (
+            httpx.Response(200, json={"status": "failed", "error": "workflow failed"}))
+        with patch.dict(os.environ, VIDEOREPLICATOR_VIDEO_KEY="optional-key"):
+            job = self.service.enqueue_video(board["id"], 0)
+            self.service.tick()
+            self.poll_now(job)
+        self.assertEqual(len(json.loads(self.requests[0].content)["content"]), 1)
+        self.assertTrue(all(r.headers["X-API-Key"] == "optional-key" for r in self.requests))
+        self.assertEqual(self.store.job(job["id"])["error"], "workflow failed")
+        self.assertTrue(self.store.job(job["id"])["request"]["remote_failed"])
+
+    def test_lost_submission_response_is_not_retried(self):
+        def disconnect(request):
+            raise httpx.ReadError("connection reset", request=request)
+        self.transport = disconnect
+        job = self.api.post(self.route).json()
+        self.service.tick()
+        self.poll_now(job)
+        self.assertEqual(self.store.job(job["id"])["status"], "failed")
+        self.assertEqual([r.method for r in self.requests], ["POST"])
+
+    def test_exhausted_retries_can_continue_with_same_remote_id(self):
+        self.transport = lambda r: (httpx.Response(202, json={"job_id": "remote-3"}) if r.method == "POST"
+                                    else httpx.Response(504))
+        job = self.api.post(self.route).json()
+        self.service.tick()
+        for delay in (5, 10, 20, 40, 60):
+            self.poll_now(job)
+            self.assertEqual(self.store.job(job["id"])["request"]["retry_delay"], delay)
+        self.poll_now(job)
+        self.assertEqual(self.store.job(job["id"])["status"], "failed")
+        retry = self.api.post("/api/jobs/" + job["id"] + "/retry").json()
+        self.service.tick()
+        self.assertEqual(self.store.job(retry["id"])["request"]["retry_delay"], 5)
+        self.assertTrue(all(r.url.path == "/v1/jobs/remote-3" for r in self.requests[1:]))
+        self.assertEqual(sum(r.method == "POST" for r in self.requests), 1)

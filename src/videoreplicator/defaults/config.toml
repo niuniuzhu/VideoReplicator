@@ -69,3 +69,10 @@ api_key_env = "VIDEOREPLICATOR_IMAGE_KEY"
 endpoint = "images/generations"
 timeout_seconds = 180
 retries = 0
+
+[models.video]
+base_url = "https://8rd-2ayrgdeyy5whwnyjt-adfwyd0w-custom.service.onethingrobot.com"
+model = "Pika_Flex_Ref2VA_FirstLast"
+api_key = ""
+api_key_env = "VIDEOREPLICATOR_VIDEO_KEY"
+timeout_seconds = 180

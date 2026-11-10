@@ -33,6 +33,9 @@ class Config:
         self.app = AppConfig.model_validate(self.raw.get("app", {}))
         self.data = (self.path.parent / self.app.data_dir).resolve()
         self.models = self.raw.get("models", {})
+        if "video" not in self.models:
+            with (Path(__file__).parent / "defaults" / "config.toml").open("rb") as f:
+                self.models["video"] = tomllib.load(f)["models"]["video"]
 
     def prompt_path(self, filename):
         local = self.path.parent / "prompts" / filename
@@ -54,7 +57,7 @@ class Config:
             item.setdefault("endpoint", "images/generations")
             item.setdefault("retries", 0)
         prompt_file = item.get("system_prompt_file", "")
-        if not prompt_file and role != "image":
+        if not prompt_file and role not in ("image", "video"):
             raise ValueError(f"models.{role}.system_prompt_file 未设置")
         if prompt_file:
             item["system_prompt"] = (self.path.parent / prompt_file).read_text(encoding="utf-8")

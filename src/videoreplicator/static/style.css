@@ -1308,9 +1308,15 @@ textarea::placeholder {
   margin: 10px 0 0;
   color: var(--brand);
 }
-.prompt-card .section-heading {
-  align-items: flex-start;
-}
+.clip-meta { margin: var(--space-2) 0 var(--space-3); }
+.clip-actions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); margin-bottom: var(--space-4); }
+.clip-actions [role="status"]:empty { display: none; }
+.prompt-card > details, .clip-prompt { margin: 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.clip-prompt { position: relative; }
+.clip-prompt .prompt-text { margin: 0; }
+.clip-prompt summary { margin-inline-end: var(--target); }
+.clip-prompt .icon-button { position: absolute; top: 0; right: 0; }
+.clip-history p { margin: 0; padding-block: var(--space-2); }
 .prompt-card h3 {
   margin-bottom: 0;
 }
@@ -1372,9 +1378,6 @@ textarea::placeholder {
   .prompt-card .h3-prompt {
     padding: 14px;
     font-size: var(--text-body);
-  }
-  .prompt-card .section-heading {
-    flex-wrap: wrap;
   }
   .detail-tabs {
     gap: var(--space-5);
@@ -1682,7 +1685,6 @@ dialog h2 {
   }
   .asset-card:only-child .asset-actions { align-self: center; }
 }
-.prompt-card details + details { margin-top: var(--space-4); }
 @media (max-width: 700px) {
   .round-panel { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 4px 8px; align-items: center; }
   .round-panel label, #round-state { grid-column: 1 / -1; }

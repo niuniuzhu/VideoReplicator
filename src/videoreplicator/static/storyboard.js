@@ -504,14 +504,71 @@ async function showBoard(board) {
     $("storyboard-result").innerHTML = empty("尚无分镜版本","根据当前故事生成第一版分镜。");
     return;
   }
-  if (rewrite.signature === board.id) return;
+  if (rewrite.signature === board.id) {
+    renderVideoJobs(board.id);
+    return;
+  }
   $("storyboard-result").replaceChildren();
   const record = await api("/records/" + board.id);
   if (seq !== rewrite.selection || rewrite.storyId !== story.id) return;
   if (record.parent_id !== story.id) throw Error("分镜与当前故事不匹配");
   renderStoryboard(record,story);
+  renderVideoJobs(board.id);
   rewrite.signature = board.id;
   if ($("rewrite-call-details").open) await refreshRewriteCalls();
+}
+
+const submittingClips = new Set();
+
+function renderVideoJobs(boardId) {
+  const jobs = (assetData.video_jobs || []).filter(job => job.request.storyboard_id === boardId);
+  for (const button of $("storyboard-result").querySelectorAll("[data-generate-video]")) {
+    const index = Number(button.dataset.generateVideo);
+    const history = jobs.filter(job => job.request.clip_index === index);
+    const latest = history[0];
+    const resume = latest?.request.remote_id && !latest.request.remote_failed && ["failed", "interrupted"].includes(latest.status);
+    button.dataset.resume = resume ? latest.id : "";
+    const pending = submittingClips.has(boardId + "/" + index);
+    const active = history.find(isActiveJob);
+    const saved = history.find(job => job.status === "succeeded");
+    const card = button.closest(".prompt-card");
+    button.disabled = pending || !!active;
+    button.textContent = pending ? "正在提交…" : active ? "生成中…" : resume ? "继续获取视频" : latest ? "重新生成视频" : "生成视频";
+    button.className = saved ? "secondary" : "primary";
+    const link = card.querySelector("[data-video-download]");
+    link.hidden = !saved;
+    if (saved) link.href = "/api/jobs/" + encodeURIComponent(saved.id) + "/video";
+    const status = card.querySelector("[data-video-status]");
+    const summary = active ? (active.progress || names[active.status]) : latest?.status === "succeeded" ? "已生成" : latest ? "最近一次生成" + names[latest.status] : "";
+    if (status.textContent !== summary) status.textContent = summary;
+    const list = card.querySelector("[data-video-history]");
+    list.parentElement.hidden = !history.length;
+    list.previousElementSibling.textContent = `视频生成记录（${history.length}）`;
+    const markup = history.map(job => `<p>${badge(job.status)} ${date(job.created_at)} · ${esc(job.progress || "等待提交")}${job.error ? " · " + esc(job.error) : ""}
+      ${job.status === "succeeded" ? `<a href="/api/jobs/${encodeURIComponent(job.id)}/video" download>下载 MP4</a>` : ""}</p>`).join("");
+    if (list.dataset.markup !== markup) {
+      list.innerHTML = markup;
+      list.dataset.markup = markup;
+    }
+  }
+}
+
+async function submitClipVideo(button, boardId) {
+  const index = button.dataset.generateVideo;
+  const key = boardId + "/" + index;
+  if (submittingClips.has(key)) return;
+  submittingClips.add(key);
+  renderVideoJobs(boardId);
+  try {
+    await post(button.dataset.resume ? "/jobs/" + button.dataset.resume + "/retry"
+      : `/storyboards/${boardId}/clips/${index}/videos`);
+    await refreshStoryboards();
+  } catch (error) {
+    notice(error.message, true);
+  } finally {
+    submittingClips.delete(key);
+    if (rewrite.selected === boardId) renderVideoJobs(boardId);
+  }
 }
 
 function renderStoryboard(record, story) {
@@ -530,15 +587,32 @@ function renderStoryboard(record, story) {
   }
   let elapsed = 0;
   $("storyboard-result").innerHTML =
-    `<section class="panel storyboard-summary"><div class="section-heading"><div><h2>${esc(r.title)}</h2></div><button id="copy-all-prompts" class="${prompts.length === 1 ? "icon-button" : "secondary"}" aria-label="复制${prompts.length === 1 ? "提示词" : "全部提示词"}" title="复制${prompts.length === 1 ? "提示词" : "全部提示词"}">${icon("copy")}${prompts.length === 1 ? "" : "复制全部"}</button></div><p class="summary">${esc(r.summary)}</p><div class="analysis-stats"><span>${r.clips.length} 段独立提示词</span><span>共 ${r.target_duration} 秒</span></div><details><summary>查看本次改写要求与场景描述</summary><h3>改写要求</h3><p class="preserve-text">${esc(story.instruction || "")}</p><h3>角色与场景</h3><p class="preserve-text" lang="en">${esc(r.continuity)}</p></details><p id="copy-status" class="muted" role="status" aria-live="polite"></p></section>` +
+    `<section class="panel storyboard-summary"><div class="section-heading"><div><h2>${esc(r.title)}</h2></div>${prompts.length > 1 ? `<button id="copy-all-prompts" class="secondary">${icon("copy")}复制全部提示词</button>` : ""}</div><p class="summary">${esc(r.summary)}</p><div class="analysis-stats"><span>${r.clips.length} 段独立提示词</span><span>共 ${r.target_duration} 秒</span></div><details><summary>查看本次改写要求与场景描述</summary><h3>改写要求</h3><p class="preserve-text">${esc(story.instruction || "")}</p><h3>角色与场景</h3><p class="preserve-text" lang="en">${esc(r.continuity)}</p></details><p id="copy-status" class="muted" role="status" aria-live="polite"></p></section>` +
     r.clips
       .map((clip, i) => {
         const start = elapsed;
         elapsed += clip.duration;
-        return `<article class="panel prompt-card"><div class="section-heading"><div><h3>片段 ${i + 1} · ${clip.duration.toFixed(2)} 秒</h3><p class="muted">目标时间 ${stamp(start)}–${stamp(elapsed)} · ${clip.shots.length} 个镜头</p></div><button ${prompts.length === 1 ? "hidden" : ""} class="icon-button" data-copy-prompt="${i}" aria-label="复制片段 ${i + 1}" title="复制片段 ${i + 1}">${icon("copy")}</button></div><details class="prompt-text" ${prompts.length === 1 ? "open" : ""}><summary>英文提示词</summary><pre class="h3-prompt" lang="en">${esc(prompts[i])}</pre></details><details><summary>镜头与来源时间</summary>${renderShots(clip, start)}</details></article>`;
+        const references = Object.keys(record.selected_images || {}).length;
+        const output = Math.max(4, Math.ceil(clip.duration));
+        return `<article class="panel prompt-card">
+          <h3>片段 ${i + 1}</h3>
+          <p class="clip-meta muted">目标时间 ${stamp(start)}–${stamp(elapsed)} · ${clip.shots.length} 个镜头 · ${references ? references + " 张参考图" : "纯文本生成"}${output !== clip.duration ? " · 输出 " + output + " 秒" : ""}</p>
+          <div class="clip-actions">
+            <span class="muted" role="status" data-video-status></span>
+            <a class="primary" data-video-download download hidden>下载 MP4</a>
+            <button class="primary" data-generate-video="${i}">生成视频</button>
+          </div>
+          <details><summary>镜头与来源时间（${clip.shots.length}）</summary>${renderShots(clip, start)}</details>
+          <div class="clip-prompt">
+            <details class="prompt-text"><summary>英文提示词</summary><pre class="h3-prompt" lang="en">${esc(prompts[i])}</pre></details>
+            <button class="icon-button" data-copy-prompt="${i}" aria-label="复制片段 ${i + 1} 的提示词" title="复制提示词">${icon("copy")}</button>
+          </div>
+          <details class="clip-history" hidden><summary>视频生成记录</summary><div data-video-history></div></details>
+        </article>`;
       })
       .join("");
   delegateClicks($("storyboard-result"), {
+    "[data-generate-video]": b => submitClipVideo(b, record.id),
     "#copy-all-prompts": () => copyPrompt(prompts.join("\n\n---\n\n"), "已复制全部提示词。"),
     "[data-copy-prompt]": (b) =>
       copyPrompt(
