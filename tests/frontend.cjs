@@ -300,19 +300,28 @@ async function main() {
       })()`);
       const moveTo = async selector => cdp('Input.dispatchMouseEvent', {type:'mouseMoved', ...await centerOf(selector)});
       await until(`document.querySelectorAll('#mv-gallery img').length === ${width === 375 ? 9 : 2} && [...document.querySelectorAll('#mv-gallery img')].every(img => img.complete && img.naturalWidth > 0)`);
+      assert.equal(await evaluate("document.getElementById('mv-image-count').textContent"), width === 375 ? '9 / 9' : '2 / 9');
       if (width === 1440) {
         assert.equal(await evaluate("document.getElementById('mv-max-shot-value').textContent"), '15 秒');
         await evaluate("document.querySelector('#mv-shot-menu summary').click(); document.querySelector('#mv-shot-menu button[value=\"10\"]').click()");
         await click('mv-generate');
         await until("!document.getElementById('mv-result').hidden && document.getElementById('mv-output').textContent.includes('<Picture 2>')");
+        assert.equal(await evaluate("document.getElementById('mv-version-label').textContent"), '分镜版本');
+        assert.equal(await evaluate("document.getElementById('mv-result-title')"), null);
         assert.equal(await evaluate("document.querySelectorAll('#mv-output article [data-generate]').length"), 2);
+        assert.equal(await evaluate("document.querySelector('#mv-output article:first-child [data-prompt-disclosure]').open"), true);
+        assert.equal(await evaluate("document.querySelector('#mv-output article:nth-child(2) [data-prompt-disclosure]').open"), false);
         await assertFillsTextColumn('#mv-output .h3-prompt');
         await evaluate("document.querySelector('#mv-jumps button:nth-child(2)').click()");
         assert.equal(await evaluate("document.activeElement.id"), "mv-shot-title-2");
-        await evaluate("document.querySelector('#mv-output article:nth-child(2) [data-top]').click()");
-        await until("window.scrollY === 0 && document.activeElement.id === 'mv-title'");
+        assert.equal(await evaluate("document.querySelector('#mv-output article:nth-child(2) [data-prompt-disclosure]').open"), true);
+        await until("document.querySelector('#mv-jumps button:nth-child(2)[aria-current=location]')");
+        assert.ok(await evaluate("!document.getElementById('mv-back-to-shots').hidden"), 'back-to-index control appears after leaving the first shot');
+        await click('mv-back-to-shots');
+        await until("document.activeElement.id === 'mv-version' && Math.abs(document.getElementById('mv-version').getBoundingClientRect().top) < 100");
         await evaluate("document.querySelector('#mv-output article:nth-child(2) [data-generate]').click()");
         await until("document.querySelector('#mv-output article:nth-child(2) [data-history]').value === 'mvvideo0'");
+        await until("document.querySelector('#mv-output article:nth-child(2) [data-clip-status]').dataset.state === 'succeeded' && document.querySelector('#mv-output article:nth-child(2) [data-clip-status]').textContent.includes('720p')");
         await evaluate("document.querySelector('#mv-output article:nth-child(2) [data-resolution]').value='1080p'; document.querySelector('#mv-output article:nth-child(2) [data-generate]').click()");
         await until("document.querySelector('#mv-output article:nth-child(2) [data-history]').value === 'mvvideo1'");
         await evaluate("const historySelect = document.querySelector('#mv-output article:nth-child(2) [data-history]'); historySelect.value='mvvideo0'; historySelect.dispatchEvent(new Event('change'))");
@@ -375,8 +384,16 @@ async function main() {
       if (width === 1440) {
         await evaluate("document.querySelector('#mv-list a').click()");
         await until("document.getElementById('mv-version').value === '1' && !document.getElementById('mv-detail-tools').hidden");
-        await evaluate("document.getElementById('mv-name').value='改名'; document.getElementById('mv-rename').click()");
+        await click('mv-edit-name');
+        assert.equal(await evaluate("document.activeElement.id"), 'mv-name');
+        await evaluate("document.getElementById('mv-name').value='改名'");
+        const renamePoint = await centerOf('#mv-version');
+        await cdp('Input.dispatchMouseEvent', {type:'mousePressed', button:'left', clickCount:1, ...renamePoint});
+        await cdp('Input.dispatchMouseEvent', {type:'mouseReleased', button:'left', ...renamePoint});
         await until("document.getElementById('mv-title').textContent === '改名'");
+        await click('mv-edit-name');
+        await evaluate("document.getElementById('mv-name').value='临时名称'; document.getElementById('mv-name').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))");
+        assert.equal(await evaluate("document.getElementById('mv-title').textContent"), '改名');
         await until("[...document.querySelectorAll('#mv-gallery img')].every(img=>img.naturalWidth)");
         await evaluate("document.getElementById('mv-prompt').value='另一种运镜'");
         await click('mv-generate');

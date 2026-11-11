@@ -47,6 +47,12 @@
         <symbol id="i-back" viewBox="0 0 24 24">
           <path d="M20 12H4m6-6-6 6 6 6" />
         </symbol>
+        <symbol id="i-up" viewBox="0 0 24 24">
+          <path d="M12 19V5m-7 7 7-7 7 7" />
+        </symbol>
+        <symbol id="i-edit" viewBox="0 0 24 24">
+          <path d="m15 5 4 4M4 20l4-1L19 8a2.1 2.1 0 0 0-3-3L5 16l-1 4Z" />
+        </symbol>
         <symbol id="i-plus" viewBox="0 0 24 24">
           <path d="M12 4v16M4 12h16" />
         </symbol>
@@ -97,7 +103,7 @@
           id="theme-toggle"
           class="icon-button theme-toggle"
           type="button"
-          aria-label="深色主题"
+          aria-label="切换主题"
           aria-pressed="false"
           title="切换为深色主题"
         >
@@ -201,23 +207,28 @@
       </section>
       <section id="mv-view" hidden aria-labelledby="nav-mv">
         <a id="mv-back" class="back-link icon-button" href="#mv" aria-label="返回 MV 制作记录" title="返回 MV 制作记录" hidden><svg aria-hidden="true"><use href="#i-back" /></svg></a>
-        <h1 id="mv-title" tabindex="-1">MV制作</h1>
-        <div id="mv-detail-tools" class="clip-actions" hidden>
-          <label>记录名称 <input id="mv-name" maxlength="255" /></label>
-          <button id="mv-rename" class="secondary" type="button">保存名称</button>
-          <label>分镜版本 <select id="mv-version"></select></label>
-          <button id="mv-delete" class="icon-button danger" type="button" aria-label="删除记录" title="删除记录"><svg aria-hidden="true"><use href="#i-trash" /></svg></button>
+        <div class="mv-title-row">
+          <h1 id="mv-title" tabindex="-1">MV制作</h1>
+          <button id="mv-edit-name" class="icon-button" type="button" aria-label="编辑记录名称" title="编辑记录名称" hidden><svg aria-hidden="true"><use href="#i-edit" /></svg></button>
+          <div id="mv-name-editor" hidden><input id="mv-name" maxlength="255" aria-label="记录名称" autocomplete="off" /></div>
+          <div id="mv-detail-tools" class="mv-title-tools" hidden>
+            <button id="mv-delete" class="icon-button danger" type="button" aria-label="删除记录" title="删除记录"><svg aria-hidden="true"><use href="#i-trash" /></svg></button>
+          </div>
         </div>
         <div class="panel mv-composer">
           <div class="mv-row">
-            <div class="mv-anchor"><div class="mv-images" id="mv-images">
-              <input id="mv-image-input" hidden type="file" multiple accept="image/png,image/jpeg,image/webp" />
-              <button id="mv-stack" class="mv-stack" type="button" aria-expanded="false" aria-controls="mv-gallery" hidden></button>
-              <div id="mv-gallery" class="mv-gallery" inert></div>
-              <button class="mv-slot" id="mv-add" type="button" aria-label="添加参考图"><span aria-hidden="true">＋</span>参考图</button>
-              <button id="mv-add-more" type="button" aria-label="添加参考图" hidden>＋</button>
-            </div></div>
-            <div class="mv-song">
+            <div class="mv-media-field mv-reference-field">
+              <span class="mv-field-label">参考画面 <span id="mv-image-count" aria-live="polite">0 / 9</span></span>
+              <div class="mv-anchor"><div class="mv-images" id="mv-images">
+                <input id="mv-image-input" hidden type="file" multiple accept="image/png,image/jpeg,image/webp" />
+                <button id="mv-stack" class="mv-stack" type="button" aria-expanded="false" aria-controls="mv-gallery" hidden></button>
+                <div id="mv-gallery" class="mv-gallery" inert></div>
+                <button class="mv-slot" id="mv-add" type="button" aria-label="添加参考图"><span aria-hidden="true">＋</span>参考图</button>
+                <button id="mv-add-more" type="button" aria-label="添加参考图" hidden>＋</button>
+              </div></div>
+            </div>
+            <div class="mv-media-field mv-song">
+              <span class="mv-field-label">歌曲</span>
               <input id="mv-audio-input" hidden type="file" accept=".mp3,.wav,.flac" />
               <button class="mv-slot" id="mv-audio-add" type="button" aria-label="选择歌曲"><span aria-hidden="true">＋</span>歌曲</button>
               <div id="mv-player" hidden>
@@ -225,7 +236,10 @@
                 <audio id="mv-audio" controls preload="metadata"></audio>
               </div>
             </div>
-            <textarea id="mv-prompt" aria-label="MV 提示词" placeholder="描述画面、运镜或演唱方式。可用 &lt;Picture 1&gt; 引用第一张参考图。"></textarea>
+            <div class="mv-prompt-field">
+              <label for="mv-prompt">画面与演唱提示词</label>
+              <textarea id="mv-prompt" placeholder="描述画面、运镜或演唱方式。可用 &lt;Picture 1&gt; 引用第一张参考图。"></textarea>
+            </div>
           </div>
           <div class="mv-settings">
             <details name="mv-setting" id="mv-shot-menu">
@@ -248,10 +262,11 @@
           <h2 id="mv-history-title">制作记录</h2>
           <div id="mv-list"></div>
         </section>
-        <section id="mv-result" aria-labelledby="mv-result-title" hidden>
-          <div class="section-heading"><h2 id="mv-result-title" tabindex="-1">分镜提示词</h2><button class="icon-button" id="mv-copy" type="button" aria-label="复制全部提示词" title="复制全部提示词"><svg aria-hidden="true"><use href="#i-copy" /></svg></button></div>
-          <nav id="mv-shot-nav" aria-label="分镜导航"><strong>跳转分镜</strong><div id="mv-jumps"></div></nav>
+        <section id="mv-result" aria-labelledby="mv-version-label" hidden>
+          <div class="section-heading mv-result-heading"><label id="mv-version-label" for="mv-version">分镜版本</label><select id="mv-version"></select><button class="icon-button" id="mv-copy" type="button" aria-label="复制全部提示词" title="复制全部提示词"><svg aria-hidden="true"><use href="#i-copy" /></svg></button></div>
+          <nav id="mv-shot-nav" aria-label="分镜导航"><strong>跳转分镜</strong><div id="mv-jumps" role="group" aria-label="按原曲时间跳转到分镜"></div></nav>
           <div id="mv-output"></div>
+          <button id="mv-back-to-shots" class="icon-button secondary" type="button" aria-label="返回分镜导航" title="返回分镜导航" hidden><svg aria-hidden="true"><use href="#i-up" /></svg></button>
         </section>
       </section>
       <section id="detail-view" hidden>

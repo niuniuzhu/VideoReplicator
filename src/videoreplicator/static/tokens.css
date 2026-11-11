@@ -32,8 +32,8 @@
   --text-body: 1rem;
   --text-section: 1.25rem;
   --text-card: 1.125rem;
-  --text-title: clamp(1.75rem, 1.5rem + .6vw, 2rem);
-  --text-story-title: clamp(1.375rem, 1.25rem + .4vw, 1.625rem);
+  --text-title: 2rem;
+  --text-story-title: 1.5rem;
   --space-1: 4px;
   --space-2: 8px;
   --space-3: 12px;

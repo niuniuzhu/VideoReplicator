@@ -11,6 +11,9 @@
   let currentRecord = null;
   let viewGeneration = 0;
   let expanded = false;
+  let nameEditing = false;
+  let nameSaving = false;
+  let nameBeforeEdit = "";
 
   const row = group.closest(".mv-row");
   function showImages(open) {
@@ -27,6 +30,7 @@
   }
 
   function layout() {
+    get("image-count").textContent = images.length + " / 9";
     images.forEach((card, i) => {
       card.style.setProperty("--col", i);
       card.style.setProperty("--layer", 10 - i);
@@ -182,6 +186,19 @@
   }
   const generate = get("generate");
   let fullPrompt = "";
+  let shotObserver;
+  const backToShots = get("back-to-shots");
+  function updateBackToShots() {
+    const active = get("jumps").querySelector('[aria-current="location"]');
+    const activeIndex = Number(active?.dataset.clipIndex || 0);
+    backToShots.hidden = get("result").hidden || activeIndex === 0;
+  }
+  window.addEventListener("scroll", updateBackToShots, {passive:true});
+  backToShots.onclick = () => {
+    const version = get("version");
+    version.focus({preventScroll:true});
+    version.scrollIntoView({block:"start", behavior:matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth"});
+  };
 
   function asDataURL(blob) {
     return new Promise((resolve, reject) => {
@@ -199,6 +216,7 @@
   }
 
   function resetForm() {
+    resetNameEditor();
     images.length = 0;
     gallery.replaceChildren();
     showImages(false);
@@ -215,6 +233,7 @@
     setLimit(15);
     validate();
     get("result").hidden = true;
+    backToShots.hidden = true;
   }
 
   function setLimit(limit) {
@@ -231,10 +250,11 @@
       <a class="secondary" href="#mv/${encodeURIComponent(record.id)}">进入编辑</a>
       <button type="button" class="icon-button danger" data-remove="${esc(record.id)}" aria-label="删除 ${esc(record.name)}" title="删除记录">${icon("trash")}</button>
     </article>`).join("") : '<p class="muted">暂无制作记录。</p>';
-    for (const button of get("list").querySelectorAll("[data-remove]")) {
-      button.onclick = () => removeRecord(button.dataset.remove, button.closest("article").querySelector("a").textContent);
-    }
   }
+
+  delegateClicks(get("list"), {
+    "[data-remove]": button => removeRecord(button.dataset.remove, button.closest("article").querySelector("a").textContent),
+  });
 
   function removeRecord(id, name) {
     confirmDelete("删除 MV 制作记录", `删除「${name}」及其所有分镜版本、素材和已生成的视频？`, async () => {
@@ -245,16 +265,80 @@
     });
   }
 
-  get("delete").onclick = () => removeRecord(currentRecord, get("title").textContent);
-  get("rename").onclick = () => action(get("rename"), async () => {
+  function showNameEditor(open) {
+    get("title").hidden = open;
+    get("name-editor").hidden = !open;
+    get("edit-name").hidden = !currentRecord || open;
+  }
+  function resetNameEditor() {
+    nameEditing = false;
+    get("name").disabled = false;
+    get("name-editor").hidden = true;
+    get("title").hidden = false;
+    get("edit-name").hidden = true;
+  }
+  function beginNameEdit() {
+    if (!currentRecord || nameSaving) return;
+    nameBeforeEdit = get("title").textContent;
+    get("name").value = nameBeforeEdit;
+    nameEditing = true;
+    showNameEditor(true);
+    get("name").focus({preventScroll:true});
+    get("name").select();
+  }
+  function cancelNameEdit() {
+    if (!nameEditing) return;
+    nameEditing = false;
+    get("name").value = nameBeforeEdit;
+    showNameEditor(false);
+    get("edit-name").focus();
+  }
+  async function commitNameEdit(returnFocus = false) {
+    if (!nameEditing || nameSaving) return;
     const id = currentRecord;
-    const result = await api("/mv/records/" + id, {method:"PATCH", headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({name:get("name").value})});
-    if (currentRecord === id) {
-      get("title").textContent = get("name").value = result.name;
-      notice("记录名称已保存。");
+    const value = get("name").value;
+    if (!id || value === nameBeforeEdit) {
+      nameEditing = false;
+      showNameEditor(false);
+      if (returnFocus && id) get("edit-name").focus();
+      return;
     }
+    nameEditing = false;
+    nameSaving = true;
+    get("name").disabled = true;
+    try {
+      const result = await api("/mv/records/" + id, {method:"PATCH", headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({name:value})});
+      if (currentRecord !== id) return;
+      get("title").textContent = result.name;
+      get("name").value = result.name;
+      nameBeforeEdit = result.name;
+      showNameEditor(false);
+      notice("记录名称已保存。");
+      if (returnFocus) get("edit-name").focus();
+    } catch (error) {
+      if (currentRecord !== id) return;
+      nameEditing = true;
+      get("name").disabled = false;
+      showNameEditor(true);
+      get("name").focus();
+      notice(error.message, true);
+    } finally {
+      nameSaving = false;
+      get("name").disabled = false;
+    }
+  }
+  get("edit-name").onclick = beginNameEdit;
+  get("name").onblur = () => { if (nameEditing) void commitNameEdit(); };
+  get("name").onkeydown = event => {
+    if (event.key === "Enter") { event.preventDefault(); void commitNameEdit(true); }
+    else if (event.key === "Escape") { event.preventDefault(); cancelNameEdit(); }
+  };
+  document.addEventListener("pointerdown", event => {
+    if (nameEditing && !get("name-editor").contains(event.target)) void commitNameEdit();
   });
+
+  get("delete").onclick = () => removeRecord(currentRecord, get("title").textContent);
   get("version").onchange = () => { location.hash = `mv/${currentRecord}?version=${get("version").value}`; };
 
   window.openMVView = async hash => {
@@ -268,6 +352,8 @@
     get("back").hidden = !id;
     get("detail-tools").hidden = true;
     get("title").textContent = "MV制作";
+    get("edit-name").hidden = true;
+    get("name-editor").hidden = true;
     generate.textContent = id ? "生成新版本" : "生成分镜";
     composer.hidden = !!id;
     if (!id) return refreshRecords();
@@ -276,6 +362,7 @@
     if (generation !== viewGeneration || location.hash !== "#" + hash) return;
     const snapshot = record.snapshot;
     get("title").textContent = get("name").value = record.name;
+    get("edit-name").hidden = false;
     get("version").replaceChildren(...record.versions.map(v => new Option("V" + v.number + " · " + date(v.created_at), v.number)));
     get("version").value = record.number;
     for (const picture of snapshot.images) appendPhoto(picture, picture.url);
@@ -291,14 +378,63 @@
     validate();
     displayBoard({...snapshot, record_id:id, number:record.number});
     get("result").hidden = get("detail-tools").hidden = composer.hidden = false;
+    updateBackToShots();
   };
 
   function displayBoard(board) {
     fullPrompt = board.prompt;
+    shotObserver?.disconnect();
     get("output").replaceChildren();
     get("jumps").replaceChildren();
     const path = "/mv/records/" + board.record_id + "/versions/" + board.number;
     const cards = [];
+    const jumpButtons = [];
+    let requestedShot = null;
+    let requestedShotTimer;
+    const formatClipTime = value => {
+      const centiseconds = Math.max(0, Math.round(Number(value) * 100));
+      const minutes = Math.floor(centiseconds / 6000);
+      const seconds = Math.floor(centiseconds / 100) % 60;
+      const fraction = centiseconds % 100;
+      const suffix = fraction ? "." + String(fraction).padStart(2, "0").replace(/0$/, "") : "";
+      return String(minutes).padStart(2, "0") + ":" + String(seconds).padStart(2, "0") + suffix;
+    };
+    const setActiveShot = index => {
+      jumpButtons.forEach((button, i) => {
+        if (i === index) button.setAttribute("aria-current", "location");
+        else button.removeAttribute("aria-current");
+      });
+      jumpButtons[index]?.scrollIntoView({block:"nearest", inline:"nearest"});
+      updateBackToShots();
+    };
+    const syncActiveShot = () => {
+      if (requestedShot !== null) {
+        const rect = cards[requestedShot].getBoundingClientRect();
+        const anchor = Math.max(get("shot-nav").getBoundingClientRect().bottom + 16, innerHeight * 0.24);
+        if (rect.top <= anchor && rect.bottom > anchor) {
+          requestedShot = null;
+          clearTimeout(requestedShotTimer);
+        } else {
+          setActiveShot(requestedShot);
+          return;
+        }
+      }
+      const anchor = Math.max(get("shot-nav").getBoundingClientRect().bottom + 16, innerHeight * 0.24);
+      let index = cards.findIndex(card => {
+        const rect = card.getBoundingClientRect();
+        return rect.top <= anchor && rect.bottom > anchor;
+      });
+      if (index < 0) {
+        index = cards.reduce((closest, card, current) =>
+          Math.abs(card.getBoundingClientRect().top - anchor) < Math.abs(cards[closest].getBoundingClientRect().top - anchor)
+            ? current : closest, 0);
+      }
+      if (cards.length) setActiveShot(index);
+    };
+    shotObserver = new IntersectionObserver(syncActiveShot, {
+      rootMargin:"-18% 0px -68% 0px",
+      threshold:0
+    });
     let timer;
     let sequence = 0;
     const hash = location.hash;
@@ -314,8 +450,19 @@
           const latest = history[0];
           const pending = ["queued", "running"].includes(latest?.status);
           card.querySelector("[data-generate]").disabled = pending || card.dataset.submitting === "true";
-          card.querySelector("[role=status]").textContent = latest?.error || latest?.progress || (pending ? "排队中" : "");
           const videos = history.filter(job => job.status === "succeeded");
+          const status = card.querySelector("[data-clip-status]");
+          const latestVideo = videos[0];
+          const ratio = latestVideo?.request.ratio === "adaptive" ? "自适应" : latestVideo?.request.ratio;
+          status.dataset.state = latest?.status || "idle";
+          status.textContent = latest?.error || (pending
+            ? latest.progress || (latest.status === "queued" ? "排队中" : "生成中")
+            : latest?.status === "succeeded"
+              ? `已生成 · ${videos.length} 个版本 · ${latestVideo?.request.resolution || "分辨率未知"} · ${ratio || "比例未知"}`
+              : latest?.status === "failed" ? "生成失败 · 可重新生成"
+                : latest?.status === "interrupted" ? "任务中断 · 可重新生成" : "尚未生成");
+          if (pending || latest?.error) status.setAttribute("role", "status");
+          else status.removeAttribute("role");
           const select = card.querySelector("[data-history]");
           if (videos.length && select.dataset.latest !== videos[0].id) {
             select.replaceChildren(...videos.map((job, i) => {
@@ -331,23 +478,35 @@
         if (jobs.some(job => ["queued","running"].includes(job.status))) timer = setTimeout(refresh, 3000);
       } catch (error) {
         if (run !== sequence || !active()) return;
-        cards[0].querySelector("[role=status]").textContent = error.message;
+        const status = cards[0]?.querySelector("[data-clip-status]");
+        if (status) {
+          status.dataset.state = "failed";
+          status.setAttribute("role", "status");
+          status.textContent = error.message;
+        }
         timer = setTimeout(refresh, 5000);
       }
     }
     board.clips.forEach((clip, index) => {
       const card = document.createElement("article");
       card.className = "panel prompt-card";
+      card.dataset.clipIndex = index;
       const heading = "分镜 " + (index + 1);
-      card.innerHTML = `<div class="section-heading"><div><h3 tabindex="-1">${heading}</h3>
-        <p class="clip-meta muted">原曲 ${esc(clip.start)}–${esc(clip.end)} 秒 · 参考图 ${esc(clip.picture)}</p></div>
-        <button type="button" class="secondary" data-top>回到顶部</button></div>
-        <pre class="h3-prompt" lang="en"></pre>
-        <div class="clip-actions">
-          <span class="muted" role="status"></span>
-          <button class="icon-button" data-copy aria-label="复制本段提示词" title="复制本段提示词">${icon("copy")}</button>
-          <label>分辨率 <select data-resolution><option>480p</option><option selected>720p</option><option>1080p</option></select></label>
-          <label>画面比例 <select data-ratio><option value="adaptive">自适应</option>${["16:9","4:3","1:1","3:4","9:16","21:9"].map(r => `<option>${r}</option>`).join("")}</select></label>
+      const duration = Math.max(0, Number(clip.end) - Number(clip.start)).toFixed(2).replace(/\.?0+$/, "");
+      card.innerHTML = `<div class="section-heading clip-heading"><div><h3 tabindex="-1">${heading}</h3>
+        <p class="clip-meta muted"><span>原曲 ${formatClipTime(clip.start)}–${formatClipTime(clip.end)}</span><span>${duration} 秒</span><span>参考图 ${esc(clip.picture)}</span></p></div>
+        <span class="clip-status" data-clip-status data-state="loading">读取生成状态…</span></div>
+        <div class="mv-prompt-tools">
+          <details class="mv-prompt-disclosure" data-prompt-disclosure ${index === 0 ? "open" : ""}>
+            <summary>完整英文提示词</summary><pre class="h3-prompt" lang="en"></pre>
+          </details>
+          <button class="icon-button mv-prompt-copy" data-copy aria-label="复制本段提示词" title="复制本段提示词">${icon("copy")}</button>
+        </div>
+        <div class="clip-output-row">
+          <fieldset class="clip-output-settings"><legend>视频输出</legend>
+            <label>分辨率 <select data-resolution><option>480p</option><option selected>720p</option><option>1080p</option></select></label>
+            <label>画面比例 <select data-ratio><option value="adaptive">自适应</option>${["16:9","4:3","1:1","3:4","9:16","21:9"].map(r => `<option>${r}</option>`).join("")}</select></label>
+          </fieldset>
           <button class="primary" data-generate>生成视频</button>
         </div>
         <div data-results hidden>
@@ -361,20 +520,34 @@
       const jump = document.createElement("button");
       jump.type = "button";
       jump.className = "secondary";
-      jump.textContent = heading;
+      jump.dataset.clipIndex = index;
+      const number = document.createElement("span");
+      number.className = "mv-jump-number";
+      number.textContent = String(index + 1).padStart(2, "0");
+      const time = document.createElement("span");
+      time.className = "mv-jump-time";
+      time.textContent = formatClipTime(clip.start) + "–" + formatClipTime(clip.end);
+      jump.append(number, time);
+      jump.setAttribute("aria-label", "跳转到" + heading + "，原曲 " + formatClipTime(clip.start) + " 至 " + formatClipTime(clip.end));
       jump.setAttribute("aria-controls", title.id);
       jump.onclick = () => {
+        requestedShot = index;
+        clearTimeout(requestedShotTimer);
+        requestedShotTimer = setTimeout(() => {
+          requestedShot = null;
+          syncActiveShot();
+        }, 1500);
+        setActiveShot(index);
+        card.querySelector("[data-prompt-disclosure]").open = true;
         title.focus({preventScroll:true});
-        card.scrollIntoView({block:"start"});
+        card.scrollIntoView({block:"start", behavior:matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth"});
       };
       get("jumps").append(jump);
-      card.querySelector("[data-top]").onclick = () => {
-        get("title").focus({preventScroll:true});
-        window.scrollTo({top:0});
-      };
+      jumpButtons.push(jump);
+      shotObserver.observe(card);
       card.querySelector("[data-copy]").onclick = () => copyPrompt(clip.prompt, "本段提示词已复制");
       const button = card.querySelector("[data-generate]");
-      const status = card.querySelector("[role=status]");
+      const status = card.querySelector("[data-clip-status]");
       const select = card.querySelector("[data-history]");
       select.onchange = () => {
         const url = "/api/jobs/" + encodeURIComponent(select.value) + "/video";
@@ -384,6 +557,8 @@
       button.onclick = async () => {
         button.disabled = true;
         card.dataset.submitting = "true";
+        status.dataset.state = "running";
+        status.setAttribute("role", "status");
         status.textContent = "正在提交…";
         try {
           await post(path + "/clips/" + index + "/videos", {
@@ -393,6 +568,8 @@
           await refresh();
         } catch (error) {
           delete card.dataset.submitting;
+          status.dataset.state = "failed";
+          status.setAttribute("role", "status");
           status.textContent = error.message;
           button.disabled = false;
         }
@@ -432,6 +609,7 @@
       else {
         displayBoard(result);
         get("result").hidden = false;
+        updateBackToShots();
         await refreshRecords();
         notice("分镜已保存为新记录 V1。");
       }

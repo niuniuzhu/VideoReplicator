@@ -8,6 +8,7 @@
     document.documentElement.dataset.theme = theme;
     const button = document.getElementById('theme-toggle');
     if (button) {
+      button.setAttribute('aria-label', '切换主题');
       button.setAttribute('aria-pressed', String(theme === 'dark'));
       button.title = theme === 'dark' ? '切换为浅色主题' : '切换为深色主题';
     }

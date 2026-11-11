@@ -50,6 +50,33 @@ def _deletion_targets(kind, target_id, records, jobs):
     return record_ids, job_ids
 
 
+def _unlink_asset_selection(con, kind, target_id, record_ids, records, jobs):
+    if kind == "asset":
+        if any(r["kind"] == "scene_group" and target_id in r["images"] for r in records):
+            raise ValueError("此图属于场景候选组，请删除整组")
+        if any(r["kind"] == "storyboard" and target_id in r.get("selected_images", {}).values() for r in records):
+            raise ValueError("已有分镜版本引用了这张图，无法删除")
+        if any(j["status"] in ("queued", "running") and target_id in j["request"].get("selected_images", {}).values() for j in jobs):
+            raise ValueError("生成任务正在使用这张图，请等待任务结束")
+        image = next(r for r in records if r["id"] == target_id)
+        key = f'$.selected_images."{image_key(image["asset_index"], image.get("view_index", 0))}"'
+        parent_id = image["parent_id"]
+    elif kind == "scene_group":
+        group = next(r for r in records if r["id"] == target_id)
+        if any(r["kind"] == "storyboard" and (target_id in r.get("selected_scene_groups", {}).values()
+               or record_ids.intersection(r.get("selected_images", {}).values())) for r in records):
+            raise ValueError("已有分镜版本引用了此组图片，无法删除")
+        if any(j["status"] in ("queued", "running") and (target_id in j["request"].get("selected_scene_groups", {}).values()
+               or record_ids.intersection(j["request"].get("selected_images", {}).values())) for j in jobs):
+            raise ValueError("生成任务正在引用此组图片，暂时无法删除")
+        key = f'$.selected_scene_groups."{group["asset_index"]}"'
+        parent_id = group["parent_id"]
+    else:
+        return
+    con.execute("UPDATE records SET payload=json_remove(payload,?) WHERE id=? AND json_extract(payload,?)=?",
+                (key, parent_id, key, target_id))
+
+
 class Service:
     def __init__(self, config):
         self.config = config
@@ -576,29 +603,7 @@ class Service:
                 records = [json.loads(r[0]) for r in con.execute("SELECT payload FROM records")]
                 jobs = [decode_job(r) for r in con.execute("SELECT * FROM jobs")]
                 record_ids, job_ids = _deletion_targets(kind, target_id, records, jobs)
-                if kind == "asset":
-                    if any(r["kind"] == "scene_group" and target_id in r["images"] for r in records):
-                        raise ValueError("此图属于场景候选组，请删除整组")
-                    if any(r["kind"] == "storyboard" and target_id in r.get("selected_images", {}).values() for r in records):
-                        raise ValueError("已有分镜版本引用了这张图，无法删除")
-                    if any(j["status"] in ("queued", "running") and target_id in j["request"].get("selected_images", {}).values() for j in jobs):
-                        raise ValueError("生成任务正在使用这张图，请等待任务结束")
-                    image = next(r for r in records if r["id"] == target_id)
-                    key = f'$.selected_images."{image_key(image["asset_index"], image.get("view_index", 0))}"'
-                    con.execute("""UPDATE records SET payload=json_remove(payload, ?)
-                                   WHERE id=? AND json_extract(payload, ?)=?""",
-                                (key, image["parent_id"], key, target_id))
-                elif kind == "scene_group":
-                    group = next(r for r in records if r["id"] == target_id)
-                    if any(r["kind"] == "storyboard" and (target_id in r.get("selected_scene_groups", {}).values()
-                           or record_ids.intersection(r.get("selected_images", {}).values())) for r in records):
-                        raise ValueError("已有分镜版本引用了此组图片，无法删除")
-                    if any(j["status"] in ("queued", "running") and (target_id in j["request"].get("selected_scene_groups", {}).values()
-                           or record_ids.intersection(j["request"].get("selected_images", {}).values())) for j in jobs):
-                        raise ValueError("生成任务正在引用此组图片，暂时无法删除")
-                    key = f'$.selected_scene_groups."{group["asset_index"]}"'
-                    con.execute("UPDATE records SET payload=json_remove(payload,?) WHERE id=? AND json_extract(payload,?)=?",
-                                (key,group["parent_id"],key,target_id))
+                _unlink_asset_selection(con, kind, target_id, record_ids, records, jobs)
                 folders = [self.store.resolve(f"jobs/{job_id}") for job_id in job_ids]
                 if kind == "video":
                     folders.append(self.store.resolve(f"videos/{target_id}"))

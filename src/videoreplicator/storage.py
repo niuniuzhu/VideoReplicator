@@ -502,15 +502,23 @@ class Store:
             total = con.execute("SELECT count(*) FROM records WHERE kind='video'").fetchone()[0]
             pages = max(1, (total + page_size - 1) // page_size)
             page = min(page, pages)
-            rows = con.execute("SELECT payload FROM records WHERE kind='video' ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?", (page_size, (page - 1) * page_size)).fetchall()
-        items = []
-        for row in rows:
-            item = json.loads(row[0])
-            rounds = self.rounds(item["id"])
-            item["round_count"] = len(rounds)
-            item["analysis_status"] = rounds[0]["status"] if rounds else "not_started"
-            item["busy"] = any(r["status"] in ("queued", "running") for r in rounds)
-            items.append(item)
+            rows = con.execute("SELECT payload FROM records WHERE kind='video' ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?", (page_size, (page - 1) * page_size))
+            items = [dict(json.loads(row[0]), round_count=0, analysis_status="not_started", busy=False)
+                     for row in rows]
+            by_id = {item["id"]: item for item in items}
+            if by_id:
+                placeholders = ",".join("?" for _ in by_id)
+                rounds = con.execute(f"""
+                    SELECT json_extract(request, '$.video_id'), status FROM jobs
+                    WHERE kind='analyze' AND json_extract(request, '$.video_id') IN ({placeholders})
+                    ORDER BY created_at DESC, id DESC
+                """, tuple(by_id))
+                for video_id, status in rounds:
+                    item = by_id[video_id]
+                    if not item["round_count"]:
+                        item["analysis_status"] = status
+                    item["round_count"] += 1
+                    item["busy"] |= status in ("queued", "running")
         return {"items": items, "total": total, "page": page, "page_size": page_size, "pages": pages}
 
     def calls(self, job_id=None, page=1, page_size=20, *, round_id=None):
