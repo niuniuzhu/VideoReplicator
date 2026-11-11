@@ -5,9 +5,11 @@
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <title>VideoReplicator · 视频库</title>
     <script src="/static/theme.js?v=2"></script>
-    <link rel="stylesheet" href="/static/tokens.css" />
+    <link rel="stylesheet" href="/static/tokens.css?v=2" />
     <link rel="stylesheet" href="/static/style.css?v=4" />
-    <script src="/static/app.js?v=2" defer></script>
+    <script src="/static/app.js?v=4" defer></script>
+    <link rel="stylesheet" href="/static/mv.css?v=5" />
+    <script src="/static/mv.js?v=9" defer></script>
     <script src="/static/assets.js?v=3" defer></script>
     <script src="/static/candidate-edit.js?v=3" defer></script>
     <script src="/static/storyboard.js?v=3" defer></script>
@@ -85,6 +87,7 @@
         >
         <nav aria-label="主导航">
           <a href="#library" id="nav-library" class="nav-link active">视频库</a
+          ><a href="#mv" id="nav-mv" class="nav-link">MV制作</a
           ><a href="#calls" id="nav-calls" class="nav-link"
             ><svg aria-hidden="true"><use href="#i-clock" /></svg>模型调用</a
           >
@@ -196,6 +199,61 @@
           </div>
         </section>
       </section>
+      <section id="mv-view" hidden aria-labelledby="nav-mv">
+        <a id="mv-back" class="back-link icon-button" href="#mv" aria-label="返回 MV 制作记录" title="返回 MV 制作记录" hidden><svg aria-hidden="true"><use href="#i-back" /></svg></a>
+        <h1 id="mv-title" tabindex="-1">MV制作</h1>
+        <div id="mv-detail-tools" class="clip-actions" hidden>
+          <label>记录名称 <input id="mv-name" maxlength="255" /></label>
+          <button id="mv-rename" class="secondary" type="button">保存名称</button>
+          <label>分镜版本 <select id="mv-version"></select></label>
+          <button id="mv-delete" class="icon-button danger" type="button" aria-label="删除记录" title="删除记录"><svg aria-hidden="true"><use href="#i-trash" /></svg></button>
+        </div>
+        <div class="panel mv-composer">
+          <div class="mv-row">
+            <div class="mv-anchor"><div class="mv-images" id="mv-images">
+              <input id="mv-image-input" hidden type="file" multiple accept="image/png,image/jpeg,image/webp" />
+              <button id="mv-stack" class="mv-stack" type="button" aria-expanded="false" aria-controls="mv-gallery" hidden></button>
+              <div id="mv-gallery" class="mv-gallery" inert></div>
+              <button class="mv-slot" id="mv-add" type="button" aria-label="添加参考图"><span aria-hidden="true">＋</span>参考图</button>
+              <button id="mv-add-more" type="button" aria-label="添加参考图" hidden>＋</button>
+            </div></div>
+            <div class="mv-song">
+              <input id="mv-audio-input" hidden type="file" accept=".mp3,.wav,.flac" />
+              <button class="mv-slot" id="mv-audio-add" type="button" aria-label="选择歌曲"><span aria-hidden="true">＋</span>歌曲</button>
+              <div id="mv-player" hidden>
+                <button class="text-button" id="mv-audio-change" type="button" title="更换歌曲"></button>
+                <audio id="mv-audio" controls preload="metadata"></audio>
+              </div>
+            </div>
+            <textarea id="mv-prompt" aria-label="MV 提示词" placeholder="描述画面、运镜或演唱方式。可用 &lt;Picture 1&gt; 引用第一张参考图。"></textarea>
+          </div>
+          <div class="mv-settings">
+            <details name="mv-setting" id="mv-shot-menu">
+              <summary><svg aria-hidden="true"><use href="#i-clock" /></svg> 分镜最长时间 <span id="mv-max-shot-value">15 秒</span></summary>
+              <div class="mv-shot-options" role="group" aria-labelledby="mv-shot-heading">
+                <strong id="mv-shot-heading">分镜最长时间</strong>
+                <button type="button" value="5" aria-pressed="false"><svg aria-hidden="true"><use href="#i-clock" /></svg>5 秒</button>
+                <button type="button" value="10" aria-pressed="false"><svg aria-hidden="true"><use href="#i-clock" /></svg>10 秒</button>
+                <button type="button" value="15" aria-pressed="true"><svg aria-hidden="true"><use href="#i-clock" /></svg>15 秒</button>
+              </div>
+            </details>
+            <details name="mv-setting"><summary>种子 <span id="mv-seed-value">随机</span></summary>
+              <label>随机种子<input id="mv-seed" type="text" inputmode="numeric" placeholder="留空则随机" /></label>
+            </details>
+            <button id="mv-generate" class="primary" type="button">生成分镜</button>
+          </div>
+          <p class="muted" id="mv-feedback" aria-live="polite"></p>
+        </div>
+        <section id="mv-history" aria-labelledby="mv-history-title">
+          <h2 id="mv-history-title">制作记录</h2>
+          <div id="mv-list"></div>
+        </section>
+        <section id="mv-result" aria-labelledby="mv-result-title" hidden>
+          <div class="section-heading"><h2 id="mv-result-title" tabindex="-1">分镜提示词</h2><button class="icon-button" id="mv-copy" type="button" aria-label="复制全部提示词" title="复制全部提示词"><svg aria-hidden="true"><use href="#i-copy" /></svg></button></div>
+          <nav id="mv-shot-nav" aria-label="分镜导航"><strong>跳转分镜</strong><div id="mv-jumps"></div></nav>
+          <div id="mv-output"></div>
+        </section>
+      </section>
       <section id="detail-view" hidden>
         <a href="#library" class="back-link icon-button" aria-label="返回视频库" title="返回视频库">
           <svg aria-hidden="true"><use href="#i-back" /></svg
@@ -223,8 +281,8 @@
                 <summary class="icon-button more-icon" aria-label="分析轮次操作" title="分析轮次操作">
                   <svg aria-hidden="true"><use href="#i-more" /></svg>
                 </summary>
-                <button id="delete-round" class="danger secondary" hidden>
-                  <svg aria-hidden="true"><use href="#i-trash" /></svg>删除该轮次
+                <button id="delete-round" class="icon-button danger" aria-label="删除该轮次" title="删除该轮次" hidden>
+                  <svg aria-hidden="true"><use href="#i-trash" /></svg>
                 </button>
               </details>
             </div>
@@ -302,7 +360,7 @@
                       <summary class="icon-button more-icon" aria-label="故事版本操作" title="故事版本操作">
                         <svg aria-hidden="true"><use href="#i-more" /></svg>
                       </summary>
-                      <button class="secondary danger" id="delete-story">删除此故事</button>
+                      <button class="icon-button danger" id="delete-story" aria-label="删除此故事" title="删除此故事"><svg aria-hidden="true"><use href="#i-trash" /></svg></button>
                     </details>
                   </div>
                   <div id="story-workspace" hidden>
@@ -331,7 +389,7 @@
                       <div id="asset-list"></div>
                       <details id="asset-history">
                         <summary>生图记录</summary>
-                        <div id="asset-history-list"></div>
+                        <ol id="asset-history-list" class="job-log"></ol>
                       </details>
                       <dialog id="scene-dialog" aria-labelledby="scene-title">
                         <header class="dialog-heading"><h2 id="scene-title"></h2>
@@ -407,14 +465,14 @@
                             <p id="edit-region-hint" class="muted" hidden>拖动或依次点选两个对角。键盘可用方向键移动，回车确定角点。</p>
                             <p id="edit-quality" class="muted"></p>
                             <div class="edit-actions"><button class="primary" type="submit" id="edit-submit">生成新候选图</button>
-                              <button type="button" class="secondary" id="edit-back">返回预览</button></div>
+                              <button type="button" class="icon-button" id="edit-back" aria-label="返回预览" title="返回预览"><svg aria-hidden="true"><use href="#i-back" /></svg></button></div>
                             <p id="edit-status" role="status"></p>
                           </div>
                         </form>
                       </dialog>
                     </section>
                     <section id="story-boards" hidden>
-                      <div id="board-tasks"></div>
+                      <ol id="board-tasks" class="job-log"></ol>
                       <div class="generation-history">
                         <label for="storyboard-select">已保存的分镜版本</label
                         ><select id="storyboard-select" disabled>
@@ -430,7 +488,7 @@
                   </div>
                   <details id="story-history" hidden>
                     <summary>故事改写记录</summary>
-                    <div id="story-tasks"></div>
+                    <ol id="story-tasks" class="job-log"></ol>
                   </details>
                 </section>
               </section>

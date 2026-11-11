@@ -1,0 +1,1 @@
+At {minutes:02d}:{seconds:06.3f}, the camera cuts to:

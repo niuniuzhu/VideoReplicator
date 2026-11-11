@@ -1,0 +1,1 @@
+Selected story asset {key} {view}

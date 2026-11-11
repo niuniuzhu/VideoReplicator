@@ -1,3 +1,4 @@
+import base64
 import json
 from email.parser import BytesParser
 from email.policy import default as email_policy
@@ -85,6 +86,17 @@ class WorkflowTest(unittest.TestCase):
             self.assertEqual(content[0]["type"], "input_audio")
             self.assertEqual(content[0]["input_audio"]["format"], "wav")
             answer = "你好，咖啡。"
+        elif any(x.get("text", "").startswith('{"duration_seconds"') for x in content):
+            brief = json.loads(next(x["text"] for x in content if x.get("text", "").startswith('{"duration_seconds"')))
+            self.assertEqual(brief["lyric_ranges"][-1]["end"], brief["duration_seconds"])
+            self.assertTrue(all(row["text"] == "你好，咖啡。" for row in brief["lyric_ranges"]))
+            self.assertEqual(brief["max_shot_seconds"], 1)
+            self.assertTrue(any(x["type"] == "image_url" for x in content))
+            duration = int(brief["duration_seconds"])
+            boundaries = list(range(duration + 1)) if content[-1]["type"] == "text" else [0, duration]
+            answer = json.dumps({"shots": [{"start": start, "end": end, "picture": 1,
+                "action": "The singer turns.", "camera": "Track forward."}
+                for start, end in zip(boundaries, boundaries[1:])]})
         elif any(x.get("text", "").startswith('{"scene"') for x in content):
             answer = json.dumps({"views": self.scene_plan})
         elif any(x.get("text", "").startswith('{"instruction"') for x in content):
@@ -213,6 +225,13 @@ class WorkflowTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "HTTP 401"):
             client.transcribe(audio, "unauthorized")
         self.assertEqual(len(list((self.root / "raw").glob("unauthorized-attempt-*.json"))), 1)
+        with patch("httpx.Response.json", return_value={
+            "code": "CLIENT_ERROR", "message": "ASR_RESPONSE_HAVE_NO_WORDS"
+        }):
+            self.fail_status = 400
+            self.assertEqual(client.transcribe(audio, "instrumental"), "")
+        with self.assertRaisesRegex(ValueError, "HTTP 400"):
+            client.transcribe(audio, "other-client-error")
 
     def test_lock_and_interrupted_job_recovery(self):
         job = self.service.store.enqueue("analyze", {"video_id": "missing"})
@@ -226,6 +245,51 @@ class WorkflowTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.service.store.resolve("../secret.txt")
 
+    def test_mv_storyboard_corrects_oversized_shot(self):
+        self.config_path.write_text(self.config_path.read_text(encoding="utf-8").replace(
+            "max_duration_seconds = 300", "max_duration_seconds = 20"), encoding="utf-8")
+        app = create_app(self.config_path, start_worker=False)
+        with TestClient(app) as web:
+            response = web.post("/api/mv/storyboard", headers={"X-VideoReplicator": "1"}, json={
+                "instruction": "live performance", "duration": 31, "max_shot": 1,
+                "images": ["data:image/png;base64,iVBORw0KGgo="],
+                "pcm": base64.b64encode(bytes(32000 * 31)).decode()})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertIn("0.0–1.0s: <Picture 1>", response.json()["prompt"])
+        self.assertIn("30.0–31.0s: <Picture 1>", response.json()["prompt"])
+        self.assertEqual(len(self.requests), 4)
+
+    def test_mv_record_versions_survive_reopen_and_delete_together(self):
+        app = create_app(self.config_path, start_worker=False)
+        body = {"duration": 2, "max_shot": 1, "instruction": "first",
+                "images": ["data:image/png;base64,iVBORw0KGgo="],
+                "pcm": base64.b64encode(bytes(64000)).decode(), "song_name": "音乐.wav"}
+        headers = {"X-VideoReplicator": "1"}
+        with TestClient(app, headers=headers) as web:
+            with patch("videoreplicator.web.generate_mv_prompt", side_effect=ValueError("failed")):
+                self.assertEqual(web.post("/api/mv/storyboard", json=body).status_code, 400)
+            self.assertEqual(web.get("/api/mv/records").json(), [])
+            v1 = web.post("/api/mv/storyboard", json=body).json()
+            url = "/api/mv/records/" + v1["record_id"]
+            v2 = web.post(url + "/versions", json={**body, "instruction": "second", "seed": "42"}).json()
+            self.assertEqual(v2["number"], 2)
+            self.assertEqual(web.patch(url, json={"name":"正式版"}).json()["name"], "正式版")
+            with patch("videoreplicator.web.generate_mv_prompt", side_effect=ValueError("failed")):
+                self.assertEqual(web.post(url + "/versions", json=body).status_code, 400)
+        with TestClient(create_app(self.config_path, start_worker=False), headers=headers) as web:
+            listing = web.get("/api/mv/records").json()
+            self.assertEqual([(r["name"], r["versions"]) for r in listing], [("正式版", 2)])
+            self.assertEqual(web.get(url).json()["snapshot"]["instruction"], "second")
+            old = web.get(url + "?version=1").json()["snapshot"]
+            self.assertEqual((old["instruction"], old["seed"], old["clips"]), ("first", "", v1["clips"]))
+            self.assertEqual(web.get(old["song"]["url"]).content[:4], b"RIFF")
+            with self.service.store.connect() as con:
+                self.assertEqual(con.execute("SELECT count(*) FROM mv_media").fetchone()[0], 2)
+            self.assertEqual(web.delete(url).status_code, 200)
+            self.assertEqual(web.get(url).status_code, 404)
+            self.assertEqual(web.get(old["song"]["url"]).status_code, 404)
+            self.assertEqual(web.get("/api/mv/records").json(), [])
+
     def test_api_upload_preview_and_safety(self):
         # TestClient owns its transport; only outbound model/download calls use MockTransport.
         app = create_app(self.config_path, start_worker=False)
@@ -234,6 +298,7 @@ class WorkflowTest(unittest.TestCase):
                 response = web.get(url)
                 self.assertEqual(response.status_code, 200)
                 self.assertEqual(response.headers["cache-control"], "no-cache")
+                self.assertIn("media-src 'self' blob:", response.headers["content-security-policy"])
             params = web.get("/openapi.json").json()["paths"]["/api/videos/url"]["post"]["parameters"]
             self.assertTrue(any(p["name"] == "x-videoreplicator" and p["schema"]["default"] == "1" for p in params))
             self.assertIn("https://cdn.jsdelivr.net", web.get("/docs").headers["content-security-policy"])

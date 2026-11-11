@@ -1,4 +1,6 @@
 """Submit a storyboard clip and advance its remote job one step at a time."""
+import base64
+from decimal import Decimal
 import json
 import math
 import re
@@ -18,7 +20,7 @@ def build_request(store, board, index, config):
     if len(selected) > 9:
         raise ValueError("此版分镜选用了超过 9 张参考图，请减少选图并生成新分镜")
     story = store.get(board["parent_id"], "story")
-    prompt = h3_prompt(clip)
+    prompt = h3_prompt(clip, config.prompts)
     content = [{"type": "text", "text": prompt}]
     raw_size = 0
     for number, (key, image_id) in enumerate(selected.items(), 1):
@@ -44,7 +46,7 @@ def build_request(store, board, index, config):
         views = story.get("scene_views", {}).get(asset_index, [])
         if int(view or 0) < len(views):
             label += " · " + views[int(view or 0)]
-        content[0]["text"] += f"\n<Picture {number}> {label}"
+        content[0]["text"] += "\n" + config.prompts["h3_reference"].format(number=number, label=label)
         content.append({"type": "image_url", "role": "reference_image",
                         "image_url": {"url": media.data_uri(path, "image/png", 32)}})
     body = {"model": config.model("video")["model"], "content": content,
@@ -52,6 +54,47 @@ def build_request(store, board, index, config):
     encoded = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode()
     if len(encoded) > MAX_BYTES:
         raise ValueError("参考图编码后的请求超过 32 MiB，请缩小参考图后生成新分镜")
+    return encoded
+
+
+def build_mv_request(store, request):
+    owner = request["mv_record_id"]
+    with store.connect() as con:
+        row = con.execute("SELECT snapshot FROM mv_versions WHERE record_id=? AND number=?",
+                          (owner, request["version"])).fetchone()
+        if not row:
+            raise KeyError("MV 分镜版本不存在")
+        snapshot = json.loads(row[0])
+        clip = snapshot["clips"][request["clip_index"]]
+        duration = Decimal(str(clip["end"])) - Decimal(str(clip["start"]))
+        if not Decimal("0.2") <= duration <= 30:
+            raise ValueError("H3 要求每段分镜时长在 0.2 至 30 秒之间")
+        content = [{"type": "text", "text": clip["prompt"]}]
+        size = 0
+        assets = [("image_url", image) for image in snapshot["images"]]
+        assets.append(("audio_url", snapshot["song"]))
+        for kind, asset in assets:
+            digest = asset["url"].rsplit("/", 1)[-1]
+            media_row = con.execute("SELECT mime, content FROM mv_media WHERE record_id=? AND digest=?",
+                                    (owner, digest)).fetchone()
+            if not media_row:
+                raise ValueError("此版本的参考素材已丢失")
+            mime, data = media_row
+            size += 4 * ((len(data) + 2) // 3)
+            if size > MAX_BYTES:
+                raise ValueError("歌曲和参考图编码后的请求超过 32 MiB，请缩小素材后生成新版本")
+            url = "data:" + mime + ";base64," + base64.b64encode(data).decode("ascii")
+            content.append({"type": kind, kind: {"url": url}})
+    body = {"model": "H3_Multi_Reference_Music_Video", "content": content,
+            "resolution": request["resolution"], "ratio": request["ratio"],
+            "start": clip["start"], "duration": float(duration)}
+    if snapshot.get("seed"):
+        if int(snapshot["seed"]) >= 2**64:
+            raise ValueError("随机种子必须是无符号 64 位整数")
+        body["seed"] = snapshot["seed"]
+    encoded = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode()
+    if len(encoded) > MAX_BYTES:
+        raise ValueError("编码后的请求超过 32 MiB，请缩小素材后生成新版本")
     return encoded
 
 
@@ -94,14 +137,21 @@ def _advance_video(store, job, config, folder):
     with httpx.Client(base_url=base + "/", headers=headers, timeout=settings.get("timeout_seconds", 180)) as client:
         remote_id = request.get("remote_id")
         if not remote_id:
-            board = store.get(request["storyboard_id"], "storyboard")
-            body = build_request(store, board, request["clip_index"], config)
-            response = client.post("v1/pika/ref2va-firstlast/jobs", content=body,
+            if "mv_record_id" in request:
+                endpoint = "v1/h3/music-video/jobs"
+                body = build_mv_request(store, request)
+            else:
+                endpoint = "v1/pika/ref2va-firstlast/jobs"
+                board = store.get(request["storyboard_id"], "storyboard")
+                body = build_request(store, board, request["clip_index"], config)
+            response = client.post(endpoint, content=body,
                                    headers={"Content-Type": "application/json"})
             check_response(response)
             remote_id = response.json().get("job_id")
             if not isinstance(remote_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", remote_id):
                 raise ValueError("视频服务未返回有效任务 ID，请检查远端提交结果")
+            if "mv_record_id" in request and response.json().get("seed") is not None:
+                request["result_seed"] = str(response.json()["seed"])
             store.update_job(job["id"], request={**request, "remote_id": remote_id}, progress="远端排队中")
             return
 

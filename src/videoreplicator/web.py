@@ -1,18 +1,22 @@
 from contextlib import asynccontextmanager
+import json
+import shutil
 from pathlib import Path
 from typing import Annotated, Literal
 from urllib.parse import unquote, urlsplit
 
 from fastapi import Depends, FastAPI, Header, Query, Request
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.openapi.docs import get_redoc_html, get_swagger_ui_html, get_swagger_ui_oauth2_redirect_html
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .config import Config
+from .mv import MVInput, generate_mv_prompt, save_version
 from .schema import h3_prompt
 from .service import Service
-from .storage import identifier, read_json
+from .storage import decode_job, identifier, read_json
 from . import media
 
 
@@ -22,6 +26,15 @@ class URLInput(BaseModel):
 
 class AnalysisInput(BaseModel):
     video_id: str
+
+
+class MVVideoOptions(BaseModel):
+    resolution: Literal["480p", "720p", "1080p"] = "720p"
+    ratio: Literal["adaptive", "16:9", "4:3", "1:1", "3:4", "9:16", "21:9"] = "adaptive"
+
+
+class MVName(BaseModel):
+    name: str = Field(min_length=1, max_length=255)
 
 
 Coordinate = Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)]
@@ -54,9 +67,27 @@ def create_app(config_path="config.toml", start_worker=True):
     def documented_header(x_videoreplicator: str = Header(default="1")):
         """Expose the local write-request header in the generated API documentation."""
 
-    app = FastAPI(title="VideoReplicator", lifespan=lifespan, dependencies=[Depends(documented_header)])
+    app = FastAPI(title="VideoReplicator", lifespan=lifespan, dependencies=[Depends(documented_header)],
+                  docs_url=None, redoc_url=None)
     app.state.service = service
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1", "[::1]", "testserver"])
+
+    @app.api_route("/docs", methods=["GET", "HEAD"], name="swagger_ui_html", include_in_schema=False)
+    @app.api_route("/redoc", methods=["GET", "HEAD"], name="redoc_html", include_in_schema=False)
+    def api_documentation(request: Request):
+        root = request.scope.get("root_path", "").rstrip("/")
+        schema_url = root + app.openapi_url
+        if request.url.path.endswith("/redoc"):
+            page = get_redoc_html(openapi_url=schema_url, title=f"{app.title} - ReDoc")
+        else:
+            page = get_swagger_ui_html(openapi_url=schema_url, title=f"{app.title} - Swagger UI",
+                                       oauth2_redirect_url=root + app.swagger_ui_oauth2_redirect_url)
+        stylesheet = b'<link rel="stylesheet" href="static/docs.css">'
+        return HTMLResponse(page.body.replace(b"</head>", stylesheet + b"</head>", 1))
+
+    @app.api_route(app.swagger_ui_oauth2_redirect_url, methods=["GET", "HEAD"], include_in_schema=False)
+    def swagger_ui_redirect():
+        return get_swagger_ui_oauth2_redirect_html()
 
     @app.middleware("http")
     async def local_only(request, call_next):
@@ -73,7 +104,7 @@ def create_app(config_path="config.toml", start_worker=True):
         if request.url.path in ("/docs", "/redoc"):
             response.headers["Content-Security-Policy"] = "default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; img-src 'self' data: https://fastapi.tiangolo.com; font-src 'self' https://fonts.gstatic.com; frame-ancestors 'none'"
         else:
-            response.headers["Content-Security-Policy"] = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self'; frame-ancestors 'none'"
+            response.headers["Content-Security-Policy"] = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self' blob:; frame-ancestors 'none'"
         return response
 
     @app.exception_handler(KeyError)
@@ -87,6 +118,96 @@ def create_app(config_path="config.toml", start_worker=True):
     @app.exception_handler(ValidationError)
     async def validation(request, exc):
         return JSONResponse({"detail": str(exc)}, status_code=422)
+
+    @app.post("/api/mv/storyboard")
+    def mv_storyboard(body: MVInput):
+        return generate_version(None, body)
+
+    def generate_version(record_id, body):
+        current = Config(config.path)
+        clips = generate_mv_prompt(current, body)
+        return save_version(service.store, record_id, body, clips, current.app.max_upload_mb)
+
+    @app.get("/api/mv/records")
+    def mv_records():
+        with service.store.connect() as con:
+            return [dict(row) for row in con.execute("""
+                SELECT r.*, COUNT(v.number) AS versions, MAX(v.created_at) AS updated_at
+                FROM mv_records r JOIN mv_versions v ON v.record_id=r.id
+                GROUP BY r.id ORDER BY updated_at DESC, r.id DESC""")]
+
+    @app.get("/api/mv/records/{record_id}")
+    def mv_record(record_id: str, version: int | None = Query(default=None, ge=1)):
+        with service.store.connect() as con:
+            con.execute("BEGIN")
+            record = con.execute("SELECT * FROM mv_records WHERE id=?", (record_id,)).fetchone()
+            if not record:
+                raise KeyError("找不到 MV 制作记录")
+            versions = [dict(row) for row in con.execute(
+                "SELECT number, created_at FROM mv_versions WHERE record_id=? ORDER BY number DESC", (record_id,))]
+            number = version or versions[0]["number"]
+            selected = con.execute("SELECT snapshot FROM mv_versions WHERE record_id=? AND number=?",
+                                   (record_id, number)).fetchone()
+            if not selected:
+                raise KeyError("找不到该分镜版本")
+            return {**dict(record), "versions": versions, "number": number, "snapshot": json.loads(selected[0])}
+
+    @app.post("/api/mv/records/{record_id}/versions")
+    def new_mv_version(record_id: str, body: MVInput):
+        with service.store.connect() as con:
+            if not con.execute("SELECT 1 FROM mv_records WHERE id=?", (record_id,)).fetchone():
+                raise KeyError("找不到 MV 制作记录")
+        return generate_version(record_id, body)
+
+    @app.post("/api/mv/records/{record_id}/versions/{version}/clips/{clip_index}/videos", status_code=202)
+    def generate_mv_video(record_id: str, version: int, clip_index: int, body: MVVideoOptions):
+        settings = Config(config.path).model("video")
+        return service.store.enqueue("video_generation", {"mv_record_id": record_id, "version": version,
+            "clip_index": clip_index, "base_url": settings["base_url"].rstrip("/"), **body.model_dump()})
+
+    @app.get("/api/mv/records/{record_id}/versions/{version}/videos")
+    def mv_videos(record_id: str, version: int):
+        with service.store.connect() as con:
+            rows = con.execute("""SELECT * FROM jobs WHERE kind='video_generation'
+                AND json_extract(request,'$.mv_record_id')=? AND json_extract(request,'$.version')=?
+                ORDER BY created_at DESC, rowid DESC""", (record_id, version))
+            return [decode_job(row) for row in rows]
+
+    @app.patch("/api/mv/records/{record_id}")
+    def rename_mv_record(record_id: str, body: MVName):
+        name = body.name.strip()
+        if not name:
+            raise ValueError("请填写记录名称")
+        with service.store.connect() as con:
+            if not con.execute("UPDATE mv_records SET name=? WHERE id=?", (name, record_id)).rowcount:
+                raise KeyError("找不到 MV 制作记录")
+        return {"name": name}
+
+    @app.delete("/api/mv/records/{record_id}")
+    def delete_mv_record(record_id: str):
+        with service.store.connect() as con:
+            con.execute("BEGIN IMMEDIATE")
+            jobs = con.execute("SELECT id,status FROM jobs WHERE json_extract(request,'$.mv_record_id')=?",
+                               (record_id,)).fetchall()
+            if any(job["status"] in ("queued", "running") for job in jobs):
+                raise ValueError("请等待该记录的视频任务完成后再删除")
+            con.executemany("DELETE FROM jobs WHERE id=?", [(job["id"],) for job in jobs])
+            if not con.execute("DELETE FROM mv_records WHERE id=?", (record_id,)).rowcount:
+                raise KeyError("找不到 MV 制作记录")
+        for job in jobs:
+            folder = service.store.resolve("jobs/" + job["id"])
+            if folder.is_dir():
+                shutil.rmtree(folder)
+        return {"deleted": True}
+
+    @app.get("/api/mv/records/{record_id}/media/{digest}")
+    def mv_media(record_id: str, digest: str):
+        with service.store.connect() as con:
+            row = con.execute("SELECT mime, content FROM mv_media WHERE record_id=? AND digest=?",
+                              (record_id, digest)).fetchone()
+            if not row:
+                raise KeyError("找不到此版本的素材")
+            return Response(row["content"], media_type=row["mime"])
 
     @app.get("/api/status")
     def status():
@@ -161,7 +282,8 @@ def create_app(config_path="config.toml", start_worker=True):
     def record(record_id: str):
         result = service.store.get(record_id)
         if result["kind"] == "storyboard":
-            result["h3_prompts"] = [h3_prompt(c) for c in result["result"]["clips"]]
+            templates = config.prompts
+            result["h3_prompts"] = [h3_prompt(c, templates) for c in result["result"]["clips"]]
         return result
 
     @app.post("/api/videos/url", status_code=202)
@@ -323,13 +445,14 @@ def create_app(config_path="config.toml", start_worker=True):
         return service.enqueue_video(board_id, clip_index)
 
     @app.get("/api/jobs/{job_id}/video")
-    def download_generated_video(job_id: str):
+    def download_generated_video(job_id: str, preview: bool = False):
         job = service.store.job(job_id)
         path = service.store.resolve(f"jobs/{job_id}/result.mp4")
         if job["kind"] != "video_generation" or job["status"] != "succeeded" or not path.is_file():
             raise KeyError("此任务尚无可下载的视频")
         clip = job["request"]["clip_index"] + 1
-        return FileResponse(path, media_type="video/mp4", filename=f"clip-{clip}-{job_id}.mp4")
+        return FileResponse(path, media_type="video/mp4", filename=f"clip-{clip}-{job_id}.mp4",
+                            content_disposition_type="inline" if preview else "attachment")
 
     static = Path(__file__).parent / "static"
     app.mount("/static", StaticFiles(directory=static), name="static")

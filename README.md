@@ -113,13 +113,36 @@ endpoint = "images/generations"
 
 `dashscope` 的 `base_url` 应填写原生服务的域名前缀。它也可以用于转发原生 Qwen 请求的中转。
 
-Chat Completions 模式默认传裸 Base64；若中转要求 `data:audio/wav;base64,...`，将 `audio_data_uri = true`。完整音轨转为 16 kHz 单声道 WAV，一次提交。`models.asr.max_duration_seconds` 默认 300 秒，应按服务商限制设置；超限直接报错，不自动分段。
+Chat Completions 模式默认传裸 Base64；若中转要求 `data:audio/wav;base64,...`，将 `audio_data_uri = true`。视频库分析时，完整音轨转为 16 kHz 单声道 WAV，一次提交。`models.asr.max_duration_seconds` 默认 300 秒，应按服务商限制设置；超限直接报错，不自动分段。
 
 ASR 只用于还原对白，不识别原片的音乐或音效。程序读取接口返回的句级或稳定词级时间戳，按句展示并支持点击定位原视频。词级时间按句末标点合并，保留原始对白；时间缺失、不完整、未稳定或越界时明确显示“未提供时间戳”，不会估算。带时间的对白会用于分镜改写。没有音轨时自动跳过 ASR；有音轨但 ASR 失败则本轮失败，成功的视觉结果仍会保留。
 
 ### 提示词
 
-四个提示词文件都可以编辑：`prompts/vision.txt`、`prompts/asr.txt`、`prompts/story.txt`（故事改写）、`prompts/rewrite.txt`（分镜）。应用会追加输出 JSON Schema 和每次任务的业务输入。每轮首次执行时读取配置和提示词，并保存不含 API key 的快照；继续本轮使用原参数与提示词，以及当前密钥。调整参数后应新建轮次。修改 `data_dir` 需要重启服务。
+在 `config.toml` 同目录的 `prompts/` 下编辑 UTF-8 文本。每份文件对应一种用途，保存后，新任务会读取修改后的内容。视频分析轮次会保存提示词快照，继续已有轮次时沿用快照；要验证新提示词，请新建轮次。
+
+| 想调整的内容 | 提示词文件 |
+|---|---|
+| 视频画面分析、整段分析指令、抽帧时间标签 | `vision.txt`、`vision-request.txt`、`vision-frame.txt` |
+| 视频对白和 MV 歌词转写 | `asr.txt`；哪些协议发送该提示词见上方 ASR 协议表 |
+| 故事改写、未填写改写要求时的默认指令、关键帧标签 | `story.txt`、`story-default.txt`、`story-frame.txt` |
+| 根据故事生成分镜、分镜中的资产标签 | `rewrite.txt`、`story-asset.txt` |
+| 场景机位规划、当前机位说明、已有机位参考图说明 | `scene-plan.txt`、`scene-view.txt`、`scene-reference.txt` |
+| 角色、场景、道具生图 | `character.txt`、`scene.txt`、`prop.txt` |
+| 编辑候选图、限定遮罩修改范围 | `asset-edit.txt`、`asset-mask.txt` |
+| **MV 制作 → 生成分镜** | **`mv-storyboard.txt`** 决定创作要求，`picture.txt` 标注输入参考图，`mv-retry.txt` 用于校验失败后的纠正，`mv-shot.txt` 决定每镜的可复制文本格式 |
+| 故事分镜的 H3 输出格式 | `h3-clip.txt` 组织整段，`h3-shot.txt` 格式化单镜，`h3-cut.txt` 格式化切镜时间，`h3-reference.txt` 标注视频生成请求中的参考图 |
+| 告知模型所需的 JSON 结构 | `json-schema.txt`；程序将当前任务的结构定义填入 `{schema}` |
+
+MV 制作默认分析整首歌曲。超过 ASR 单次时长或文件大小上限时，后台分段转写并合并到全曲时间线；分镜模型结合全曲歌词、声音强弱变化和参考图统一规划，每镜受页面的「每段分镜最长时间」约束。歌曲总时长遵循 `app.max_duration_seconds`。
+
+在 MV 首页生成成功后，页面下方的「制作记录」会新增一条以歌曲命名的记录，首次结果为 V1。点击「进入编辑」可以重命名、切换版本，或修改素材和参数后点击「生成新版本」。每版保存当时的歌曲、参考图及顺序、参数和分镜；失败的生成不会新增版本。删除记录会一并删除该记录的全部版本和素材副本。
+
+每个 MV 分镜可独立选择分辨率（480p、720p、1080p，默认 720p）和画面比例（默认自适应），点击「生成视频」提交 H3。服务复用 `models.video` 的地址和密钥，将该版本的参考图、原曲和本段提示词提交到 `/v1/h3/music-video/jobs`，起始时间取分镜起点，时长取终点减起点。请求体上限为 32 MiB。成功后 MP4 保存到本地，分镜默认显示最新成片，可切换历史成片查看参数、播放或下载。删除制作记录会同时删除其成片。
+
+例如，要调整 MV 的运镜风格，编辑 `prompts/mv-storyboard.txt` 后再次点击「生成分镜」。模板里的 `{picture}`、`{start:f}` 等占位符会在运行时填入实际值，修改周围文字时请保留所需占位符。每段分镜的时长上限仍由页面参数和服务端校验控制。
+
+`config.toml` 中已有的 `system_prompt_file` 和 `story_prompt_file` 可指定自定义路径。其余文件使用表中的固定文件名，启动时会从随程序分发的默认模板补齐缺失文件。修改 `data_dir` 需要重启服务。
 
 ## 网页操作
 

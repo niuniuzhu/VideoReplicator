@@ -23,6 +23,20 @@ class AppConfig(BaseModel):
     ffprobe: str = "ffprobe"
 
 
+class PromptFiles:
+    """Read editable templates on demand, falling back to the packaged defaults."""
+    defaults = Path(__file__).parent / "defaults" / "prompts"
+
+    def __init__(self, directory=None):
+        self.directory = directory or self.defaults
+
+    def __getitem__(self, key):
+        name = key.replace("_", "-") + ".txt"
+        local = self.directory / name
+        path = local if local.is_file() else self.defaults / name
+        return path.read_text(encoding="utf-8").rstrip("\r\n")
+
+
 class Config:
     def __init__(self, path="config.toml"):
         self.path = Path(path).resolve()
@@ -32,16 +46,11 @@ class Config:
             self.raw = tomllib.load(f)
         self.app = AppConfig.model_validate(self.raw.get("app", {}))
         self.data = (self.path.parent / self.app.data_dir).resolve()
+        self.prompts = PromptFiles(self.path.parent / "prompts")
         self.models = self.raw.get("models", {})
         if "video" not in self.models:
             with (Path(__file__).parent / "defaults" / "config.toml").open("rb") as f:
                 self.models["video"] = tomllib.load(f)["models"]["video"]
-
-    def prompt_path(self, filename):
-        local = self.path.parent / "prompts" / filename
-        if local.exists():
-            return local
-        return Path(__file__).parent / "defaults" / "prompts" / filename
 
     def model(self, role):
         item = dict(self.models.get(role, {}))

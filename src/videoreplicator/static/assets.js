@@ -20,18 +20,16 @@ function renderAssetHistory(story, jobs) {
     const angle = asset?.kind === "scene" ? " · " + viewName(job.request.view_index || 0) : "";
     const quality = job.request.quality;
     const label = quality ? Array.from(assetQuality.options).find(option => option.value === quality)?.text || quality : "模型默认";
-    const detail = quality === undefined ? "" : " · " + esc(label);
+    const detail = quality === undefined ? "" : " · " + label;
     const edit = job.request.edit_source ? " · 编辑候选图" : "";
-    const summary = `${esc(asset?.name || "未知资产")}${angle}${edit}${detail} · ${date(job.created_at)} · ${esc(names[job.status] || job.status)}`;
+    const summary = (asset?.name || "未知资产") + angle + edit + detail;
+    let retry = "";
     if (edit && job.error) {
       const busy = jobs.some(j => j.request.asset_index === job.request.asset_index && isActiveJob(j));
-      return `<details data-attempt="${esc(job.id)}"><summary>${summary}</summary><p>${esc(job.error)}</p>
-        <button class="secondary" data-retry="${esc(job.id)}" ${busy ? "disabled" : ""}>重试编辑</button></details>`;
+      retry = `<button class="secondary" data-retry="${esc(job.id)}" ${busy ? "disabled" : ""}>重试编辑</button>`;
     }
-    return job.error
-      ? `<details data-attempt="${esc(job.id)}"><summary>${summary}</summary><p>${esc(job.error)}</p></details>`
-      : `<p>${summary}</p>`;
-  }).join("") || '<p class="muted">暂无生图记录</p>';
+    return jobLogRow(job, summary, retry, true);
+  }).join("") || '<li class="muted">暂无生图记录</li>';
   if (box.dataset.markup === markup) return;
   const opened = new Set(Array.from(box.querySelectorAll("details[open]"), row => row.dataset.attempt));
   box.innerHTML = markup;
@@ -70,7 +68,7 @@ function renderSceneGroup(group, number, groups, jobs, data, disabled, view) {
     ${!complete && !retry && latest?.request.edit_source && nextView < group.view_count ?
       `<button class="secondary" data-asset-index="${index}" data-group="${esc(group.id)}" data-view="${nextView}" ${disabled}>${hole < 0 ? "生成剩余机位" : "从缺失机位起生成新组"}</button>` : ""}
     <button class="secondary" data-pick-group="${esc(group.id)}" data-index="${index}" ${chosen ? "data-deselect" : ""} ${complete ? "" : "disabled"}>${chosen ? "取消选用" : "选用整组"}</button>
-    <details><summary>更多操作</summary><button class="secondary danger" data-delete-group="${esc(group.id)}" ${reason ? "disabled" : ""}>删除整组</button>
+    <details><summary class="icon-button more-icon" aria-label="候选组 ${number} 更多操作" title="更多操作">${icon("more")}</summary><button class="icon-button danger" data-delete-group="${esc(group.id)}" aria-label="删除整组" title="删除整组" ${reason ? "disabled" : ""}>${icon("trash")}</button>
     ${reason ? `<small class="muted">${esc(reason)}</small>` : ""}</details></section>`;
 }
 

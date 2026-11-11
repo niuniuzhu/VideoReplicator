@@ -1,0 +1,5 @@
+integrated_multimodal_description: {shots}
+
+overall_soundscape: {overall_soundscape}
+
+non_diegetic_music: {non_diegetic_music}

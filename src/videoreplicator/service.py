@@ -129,6 +129,10 @@ class Service:
         request = dict(old["request"])
         request.pop("retry_delay", None)
         if old["kind"] == "video_generation" and request.get("remote_failed"):
+            if "mv_record_id" in request:
+                for key in ("remote_id", "remote_failed", "result_seed"):
+                    request.pop(key, None)
+                return self.store.enqueue("video_generation", request, retry_of=job_id)
             return self.enqueue_video(request["storyboard_id"], request["clip_index"])
         if old["kind"] == "asset" and "quality" not in request:
             snapshot = self.store.root / "jobs" / job_id / "image-config.json"
@@ -153,13 +157,7 @@ class Service:
 
     def enqueue_story(self, analysis_id, instruction="", target_duration=None):
         analysis = self.store.get(analysis_id, "analysis")
-        instruction = instruction.strip() or (
-            "Follow the original video script as faithfully as the source evidence allows. "
-            "Preserve the original plot, characters, setting, shot order, camera movement, "
-            "actions, dialogue and visible text. Do not introduce creative changes or invent "
-            "missing details. Preserve the "
-            "original language of dialogue and visible text. Adapt timing only if the target duration differs."
-        )
+        instruction = instruction.strip() or self.config.prompts["story_default"]
         duration = target_duration if target_duration is not None else default_duration(analysis["result"]["duration"])
         if type(duration) is not int or not 0 < duration <= self.config.app.max_duration_seconds:
             raise ValueError("目标时长必须是大于 0 且不超过允许上限的整数秒数")
@@ -292,12 +290,13 @@ class Service:
         # A round sends at most one request per role. Explicit continuation retries failures.
         for settings in models.values():
             settings["retries"] = 0
-        snapshot = {"app": config.app.model_dump(), "models": models}
+        snapshot = {"app": config.app.model_dump(), "models": models,
+                    "prompts": {key: config.prompts[key] for key in ("vision_request", "vision_frame", "json_schema")}}
         write_json(snapshot_file, snapshot)
         return snapshot
 
-    def _vision_content(self, source, duration, app, mode, folder, cached):
-        content = [{"type": "text", "text": f"Analyze the complete video, duration {duration:.6f} seconds. Use times 0 to {duration:.6f}; do not invent cuts."}]
+    def _vision_content(self, source, duration, app, mode, folder, cached, prompts):
+        content = [{"type": "text", "text": prompts["vision_request"].format(duration=duration)}]
         if cached:
             return content
         if mode == "video":
@@ -314,7 +313,7 @@ class Service:
                 path = folder / f"vision-frame-{index:03d}.jpg"
                 if not path.exists():
                     media.frame(source, path, app, timestamp)
-                content.extend([{"type": "text", "text": f"Time {timestamp:.3f}s"},
+                content.extend([{"type": "text", "text": prompts["vision_frame"].format(timestamp=timestamp)},
                     {"type": "image_url", "image_url": {"url": media.data_uri(path, "image/jpeg", app.max_model_file_mb)}}])
         else:
             raise ValueError("vision.input_mode 必须为 video 或 frames")
@@ -341,7 +340,7 @@ class Service:
         mode = snapshot["models"]["vision"].get("input_mode", "video")
         self.store.update_job(job_id, progress="准备完整视频与音轨")
         vision_file, asr_file = folder / "vision-result.json", folder / "asr-result.json"
-        content = self._vision_content(source, duration, app, mode, folder, vision_file.exists())
+        content = self._vision_content(source, duration, app, mode, folder, vision_file.exists(), snapshot.get("prompts", config.prompts))
         audio_path = folder / "audio-full.wav"
         if video["has_audio"] and not asr_file.exists():
             if not audio_path.exists():
@@ -354,7 +353,8 @@ class Service:
             self.store.update_job(job_id, progress="视觉模型分析完整视频")
             client = ModelClient(config, "vision", folder, settings=snapshot["models"]["vision"])
             try:
-                result = client.chat_result("vision-full", content, VisualResult)
+                result = client.chat_result("vision-full", content, VisualResult,
+                                            schema_template=snapshot.get("prompts", config.prompts)["json_schema"])
                 validate_timeline(result.shots, duration)
                 write_json(vision_file, result.model_dump())
             except Exception as exc:
@@ -389,17 +389,15 @@ class Service:
     def generate_story(self, request, config, folder, job_id):
         analysis = self.store.get(request["analysis_id"], "analysis")
         settings = dict(config.model("rewrite"))
-        if "story_prompt_file" in settings:
-            path = config.path.parent / settings["story_prompt_file"]
-        else:
-            path = config.prompt_path("story.txt")
-        settings["system_prompt"] = path.read_text(encoding="utf-8")
+        filename = settings.get("story_prompt_file")
+        settings["system_prompt"] = ((config.path.parent / filename).read_text(encoding="utf-8")
+                                     if filename else config.prompts["story"])
         settings["retries"] = 0
         client = ModelClient(config, "rewrite", folder, settings=settings)
         images = []
         if client.settings.get("include_keyframes", True):
             for item in analysis.get("keyframes", []):
-                images.extend([{"type": "text", "text": f"Source frame at {item['time']:.3f}s"},
+                images.extend([{"type": "text", "text": config.prompts["story_frame"].format(timestamp=item["time"])},
                     {"type": "image_url", "image_url": {"url": media.data_uri(self.store.resolve(item["path"]), "image/jpeg", config.app.max_model_file_mb)}}])
         prompt = {"instruction": request["instruction"], "target_total_duration": request["target_duration"],
                   "source_evidence": analysis["result"]}
@@ -446,7 +444,7 @@ class Service:
         for key, image_id in selected_images.items():
             image = self.store.get(image_id, "asset")
             uri = media.data_uri(self.store.resolve(image["path"]), "image/png", config.app.max_model_file_mb)
-            content.extend([{"type": "text", "text": f"Selected story asset {key} {scene_views.get(key, '')}".strip()},
+            content.extend([{"type": "text", "text": config.prompts["story_asset"].format(key=key, view=scene_views.get(key, "")).strip()},
                             {"type": "image_url", "image_url": {"url": uri}}])
         self.store.update_job(job_id, progress="一次生成完整英文分镜")
         try:
@@ -638,7 +636,8 @@ class Service:
     def export(self, record_id, format):
         record = self.store.get(record_id, "storyboard")
         result = record["result"]
-        prompts = [h3_prompt(clip) for clip in result["clips"]]
+        templates = self.config.prompts
+        prompts = [h3_prompt(clip, templates) for clip in result["clips"]]
         if format == "json":
             return json.dumps({**record, "h3_prompts": prompts}, ensure_ascii=False, indent=2)
         if format == "txt":

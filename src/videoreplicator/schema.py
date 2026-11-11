@@ -137,16 +137,18 @@ def parse_json(text):
     return json.loads(text)
 
 
-def h3_prompt(clip):
+def h3_prompt(clip, templates=None):
+    if templates is None:
+        from .config import PromptFiles
+        templates = PromptFiles()
     parts = []
     for i, shot in enumerate(clip["shots"], 1):
         cut = ""
         if i > 1:
             milliseconds = round(shot["start"] * 1000)
             minutes, remainder = divmod(milliseconds, 60000)
-            cut = f"At {minutes:02d}:{remainder / 1000:06.3f}, the camera cuts to: "
+            cut = templates["h3_cut"].format(minutes=minutes, seconds=remainder / 1000) + " "
         context = (clip.get('context', '') + '\n') if i == 1 and clip.get('context') else ''
-        parts.append(f"[Shot {i}] {cut}{context}{shot['description']}")
-    return ("integrated_multimodal_description: " + "\n".join(parts)
-            + "\n\noverall_soundscape: " + clip["overall_soundscape"]
-            + "\n\nnon_diegetic_music: " + clip["non_diegetic_music"])
+        parts.append(templates["h3_shot"].format(index=i, cut=cut, context=context, description=shot["description"]))
+    return templates["h3_clip"].format(shots="\n".join(parts), overall_soundscape=clip["overall_soundscape"],
+                                       non_diegetic_music=clip["non_diegetic_music"])

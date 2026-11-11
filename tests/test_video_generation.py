@@ -93,6 +93,43 @@ class VideoGenerationTest(unittest.TestCase):
         self.assertTrue(all("X-API-Key" not in r.headers for r in self.requests))
         self.assertEqual(self.api.get("/api/jobs/" + job["id"] + "/video").status_code, 404)
 
+    def test_mv_clip_history_and_request(self):
+        body = {"duration": 8.25, "max_shot": 15, "instruction": "", "seed": "42",
+                "images": ["data:image/png;base64," + base64.b64encode(self.png.read_bytes()).decode()],
+                "pcm": "AAAA"}
+        clips = [{"start": 2.5, "end": 8.25, "prompt": "Pan <Picture 1>", "picture": 1}]
+        with patch("videoreplicator.web.generate_mv_prompt", return_value=clips):
+            board = self.api.post("/api/mv/storyboard", json=body).json()
+        owner = "/api/mv/records/" + board["record_id"]
+        version = owner + "/versions/1"
+        route = version + "/clips/0/videos"
+        movie = self.store.root / "mv-test.mp4"
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=blue:s=64x64:d=1",
+                        "-c:v", "libx264", str(movie)], check=True)
+        ids = []
+        for resolution in ("480p", "1080p"):
+            responses = iter([httpx.Response(202, json={"job_id":"mv-test", "seed":"42"}),
+                              httpx.Response(200, json={"status":"succeeded"}),
+                              httpx.Response(200, content=movie.read_bytes())])
+            self.transport = lambda request: next(responses)
+            job = self.api.post(route, json={"resolution":resolution, "ratio":"9:16"}).json()
+            ids.insert(0, job["id"])
+            self.assertEqual(self.api.post(route, json={}).status_code, 400)
+            self.service.tick()
+            sent = json.loads(self.requests[-1].content)
+            self.assertEqual(self.requests[-1].url.path, "/v1/h3/music-video/jobs")
+            self.assertEqual((sent["start"], sent["duration"], sent["resolution"], sent["ratio"], sent["seed"]),
+                             (2.5, 5.75, resolution, "9:16", "42"))
+            self.assertEqual([item["type"] for item in sent["content"]], ["text", "image_url", "audio_url"])
+            self.poll_now(job)
+            self.assertEqual(self.api.get("/api/jobs/" + job["id"] + "/video").content, movie.read_bytes())
+        history = self.api.get(version + "/videos").json()
+        self.assertEqual([job["id"] for job in history], ids)
+        self.assertEqual(self.api.get(owner + "/versions/2/videos").json(), [])
+        self.assertEqual(self.api.delete(owner).status_code, 200)
+        for job_id in ids:
+            self.assertFalse((self.store.root / "jobs" / job_id).exists())
+
     def test_socket_disconnect_then_download_same_job(self):
         movie = self.store.root / "source.mp4"
         subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=blue:s=64x64:d=1",

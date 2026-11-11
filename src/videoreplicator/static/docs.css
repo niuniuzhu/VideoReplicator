@@ -1,0 +1,50 @@
+@import url("tokens.css");
+
+.swagger-ui .info hgroup a,
+.swagger-ui .info .url {
+  color: var(--pending);
+}
+.swagger-ui .info .title small {
+  background: var(--muted);
+}
+.swagger-ui .info .title small.version-stamp,
+.swagger-ui .opblock.opblock-post .opblock-summary-method {
+  background: var(--success);
+}
+.swagger-ui .opblock.opblock-get .opblock-summary-method {
+  background: var(--pending);
+}
+.swagger-ui .opblock.opblock-delete .opblock-summary-method {
+  background: var(--danger);
+}
+.swagger-ui .json-schema-2020-12-expand-deep-button,
+.swagger-ui .parameter__in {
+  color: var(--muted);
+}
+.swagger-ui code.language-json {
+  display: block;
+  background: var(--code-bg-dark);
+}
+.swagger-ui .try-out .btn.cancel {
+  color: var(--danger);
+}
+.swagger-ui .opblock .opblock-section-header {
+  flex-wrap: wrap;
+  row-gap: var(--space-2);
+}
+.swagger-ui .parameter__name.required::after {
+  color: var(--danger);
+  font-size: var(--text-small);
+}
+.swagger-ui .execute-wrapper .btn.execute {
+  color: var(--on-brand);
+  background: var(--pending);
+}
+redoc .menu-content .operation-type {
+  font: 600 var(--text-small)/1.6 var(--font-ui);
+  min-width: 3.5em;
+  height: auto;
+}
+redoc .search-input::placeholder {
+  color: var(--muted);
+}

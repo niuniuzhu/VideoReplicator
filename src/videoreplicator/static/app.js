@@ -24,12 +24,14 @@ const esc = (v) =>
       ],
   );
 const icon = (name) => `<svg aria-hidden="true"><use href="#i-${name}"/></svg>`;
-const date = (v) =>
+const date = (v, detailed = false) =>
   new Date(v).toLocaleString("zh-CN", {
+    year: detailed ? "numeric" : undefined,
     month: "2-digit",
     day: "2-digit",
     hour: "2-digit",
     minute: "2-digit",
+    second: detailed ? "2-digit" : undefined,
   });
 const time = (v) =>
   `${Math.floor(v / 60)}:${String(Math.floor(v % 60)).padStart(2, "0")}`;
@@ -44,6 +46,15 @@ const names = {
 const roles = { vision: "视觉分析", asr: "语音识别", rewrite: "故事与分镜", image: "资产生图" };
 const badge = (s) =>
   `<span class="badge ${esc(s)}">${esc(names[s] || s)}</span>`;
+function jobLogRow(job, message, actions = "", expandable = false) {
+  const error = job.error ? `<div class="job-log-error">${esc(job.error)}</div>` : "";
+  const controls = actions ? `<div class="job-log-actions">${actions}</div>` : "";
+  const content = expandable && error
+    ? `<details data-attempt="${esc(job.id)}"><summary>${esc(message)}</summary>${error}${controls}</details>`
+    : esc(message) + error;
+  return `<li class="job-log-row"><time datetime="${esc(job.created_at)}">${date(job.created_at)}</time>
+    ${badge(job.status)}<div class="job-log-message">${content}</div>${expandable && error ? "" : controls}</li>`;
+}
 const empty = (title, body, symbol = "video") =>
   `<div class="empty">${icon(symbol)}<h3>${esc(title)}</h3><p>${esc(body)}</p></div>`;
 const state = {
@@ -246,7 +257,7 @@ function setLayout(mode) {
 $("view-list").onclick = () => setLayout("list");
 $("view-grid").onclick = () => setLayout("grid");
 function thumbnail(v) {
-  return `<button class="thumbnail" data-preview="${esc(v.id)}" aria-label="预览 ${esc(v.name)}"><img src="/api/videos/${esc(v.id)}/cover" alt="" loading="lazy"><span class="play">${icon("video")}</span></button>`;
+  return `<button class="thumbnail" data-preview="${esc(v.id)}" aria-label="预览 ${esc(v.name)}"><img src="/api/videos/${esc(v.id)}/cover" alt="" loading="lazy"><span class="play">${icon("eye")}</span></button>`;
 }
 function videoActions(v) {
   return `<div class="row-actions"><a class="secondary" href="#video/${esc(v.id)}">${v.analysis_status === "succeeded" ? "查看分析" : v.round_count ? "查看进度" : "开始分析"}${icon("arrow")}</a><button class="icon-button danger" data-delete-video="${esc(v.id)}" aria-label="删除 ${esc(v.name)}" title="删除视频" ${v.busy ? "disabled" : ""}>${icon("trash")}</button></div>`;
@@ -288,9 +299,7 @@ function renderLibrary() {
   delegateClicks($("videos"), {
     "[data-preview]": (b) => {
       const v = items.find((x) => x.id === b.dataset.preview);
-      $("preview-title").textContent = v.name;
-      $("modal-video").src = "/api/videos/" + v.id + "/preview";
-      $("preview-dialog").showModal();
+      showVideoPreview(v.name, "/api/videos/" + v.id + "/preview");
     },
     "[data-delete-video]": (b) => {
       const v = items.find((x) => x.id === b.dataset.deleteVideo);
@@ -364,26 +373,25 @@ async function route() {
     ? hash.slice(6).split("?")[0]
     : null;
   const leavingDetail = state.view === "detail";
-  state.view = videoId ? "detail" : hash === "calls" ? "calls" : "library";
-  document.title =
-    (state.view === "library"
-      ? "视频库"
-      : state.view === "calls"
-        ? "模型调用记录"
-        : "视频分析") + " · VideoReplicator";
-  $("library-view").hidden = state.view !== "library";
-  $("detail-view").hidden = state.view !== "detail";
-  $("calls-view").hidden = state.view !== "calls";
-  $("nav-library").classList.toggle("active", state.view !== "calls");
-  $("nav-calls").classList.toggle("active", state.view === "calls");
-  $("nav-library").setAttribute("aria-current", state.view === "library" ? "page" : state.view === "detail" ? "location" : "false");
-  $("nav-calls").setAttribute("aria-current", state.view === "calls" ? "page" : "false");
+  state.view = videoId ? "detail" : hash === "mv" || hash.startsWith("mv/") ? "mv" : hash === "calls" ? "calls" : "library";
+  const titles = { library: "视频库", mv: "MV制作", detail: "视频分析", calls: "模型调用记录" };
+  document.title = titles[state.view] + " · VideoReplicator";
+  for (const view of Object.keys(titles)) {
+    $(view + "-view").hidden = state.view !== view;
+  }
+  const activeSection = state.view === "detail" ? "library" : state.view;
+  for (const link of document.querySelectorAll(".nav-link")) {
+    const active = link.hash === "#" + activeSection;
+    link.classList.toggle("active", active);
+    link.setAttribute("aria-current", active ? (state.view === "detail" ? "location" : "page") : "false");
+  }
   if (state.view !== "detail") $("detail-preview").pause();
   try {
     if (leavingDetail && typeof setRewriteAnalysis === "function") setRewriteAnalysis(null);
     if (state.view === "library") await refreshLibrary();
+    else if (state.view === "mv") await window.openMVView(hash);
     else if (state.view === "calls") await refreshCalls();
-    else {
+    else if (state.view === "detail") {
       const video = await api("/records/" + encodeURIComponent(videoId));
       if (generation !== state.version) return;
       state.video = video;
@@ -621,7 +629,7 @@ function renderCalls(target, data) {
         );
         $("call-title").textContent = `${roles[c.role] || c.role} · ${c.model}`;
         $("call-content").innerHTML =
-          `<div class="call-meta"><span>开始时间：${esc(new Date(c.started_at).toLocaleString())}</span><span>状态：${badge(c.status)}</span><span>耗时：${c.elapsed_seconds ?? "—"} 秒</span><span>HTTP：${c.http_status ?? "—"}</span></div><p class="muted">${esc(c.url)}</p>${c.error ? '<p class="error">' + esc(c.error) + "</p>" : ""}<details open><summary>请求参数与提示词（媒体编码已省略）</summary><pre>${esc(JSON.stringify(c.request, null, 2))}</pre></details><details><summary>原始响应</summary><pre>${esc(JSON.stringify(c.response, null, 2))}</pre></details><details><summary>用量信息</summary><pre>${esc(JSON.stringify(c.usage, null, 2))}</pre></details>`;
+          `<div class="call-meta"><span>开始时间：${esc(date(c.started_at, true))}</span><span>状态：${badge(c.status)}</span><span>耗时：${c.elapsed_seconds ?? "—"} 秒</span><span>HTTP：${c.http_status ?? "—"}</span></div><p class="muted">${esc(c.url)}</p>${c.error ? '<p class="error">' + esc(c.error) + "</p>" : ""}<details open><summary>请求参数与提示词（媒体编码已省略）</summary><pre>${esc(JSON.stringify(c.request, null, 2))}</pre></details><details><summary>原始响应</summary><pre>${esc(JSON.stringify(c.response, null, 2))}</pre></details><details><summary>用量信息</summary><pre>${esc(JSON.stringify(c.usage, null, 2))}</pre></details>`;
         $("call-dialog").showModal();
       }),
   });
@@ -721,6 +729,11 @@ $("confirm-delete").onclick = async () => {
 };
 $("close-call").onclick = () => $("call-dialog").close();
 $("close-preview").onclick = () => $("preview-dialog").close();
+function showVideoPreview(title, url) {
+  $("preview-title").textContent = title;
+  $("modal-video").src = url;
+  $("preview-dialog").showModal();
+}
 $("preview-dialog").addEventListener("close", () => {
   $("modal-video").pause();
   $("modal-video").removeAttribute("src");

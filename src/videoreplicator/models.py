@@ -91,7 +91,10 @@ class ModelClient:
                     raw = response.json()
                 except ValueError:
                     raw = {"non_json_response": response.text[:4000]}
-                entry.update(status="failed" if response.is_error or not isinstance(raw, dict) or raw.get("error") or "non_json_response" in raw else "succeeded",
+                no_words = (self.role == "asr" and cfg.get("protocol") == "dashscope"
+                            and response.status_code == 400 and isinstance(raw, dict)
+                            and raw.get("message") == "ASR_RESPONSE_HAVE_NO_WORDS")
+                entry.update(status="failed" if (response.is_error and not no_words) or not isinstance(raw, dict) or raw.get("error") or "non_json_response" in raw else "succeeded",
                              http_status=response.status_code, response=log_value(raw),
                              elapsed_seconds=round(time.monotonic() - began, 3),
                              usage=raw.get("usage") if isinstance(raw, dict) else None)
@@ -100,24 +103,31 @@ class ModelClient:
                 self._write_log(self.last_call, entry)
                 self._write_log(self.folder / f"{tag}-attempt-{previous_attempts + attempt + 1}.json",
                                 {"status_code": response.status_code, "body": log_value(raw) if self.role == "image" else raw})
+                if no_words:
+                    self.last_response = raw
+                    return {"output": {"text": ""}}
                 if (response.status_code == 429 or response.status_code >= 500) and attempt < retries:
                     time.sleep(2 ** attempt)
                     continue
                 if response.is_error:
-                    raise ValueError(f"{self.role} 接口 HTTP {response.status_code}；请查看任务目录原始响应，检查协议、地址和模型配置")
+                    detail = raw.get("message") if isinstance(raw, dict) else None
+                    if isinstance(raw, dict) and isinstance(raw.get("error"), dict):
+                        detail = raw["error"].get("message") or detail
+                    reason = self.config.redact(detail)[:350] if isinstance(detail, str) else "请检查协议、地址和模型配置"
+                    raise ValueError(f"{self.role} 接口 HTTP {response.status_code}：{reason}")
                 if not isinstance(raw, dict) or raw.get("error"):
                     raise ValueError(f"{self.role} 接口返回错误或无效结构，原始响应已保存")
                 self.last_response = raw
                 return raw
 
-    def chat(self, tag, content, schema=None):
+    def chat(self, tag, content, schema=None, schema_template=None):
         cfg = self.settings
         parameters = dict(cfg.get("parameters", {}))
         forbidden = {"messages", "model", "stream"} & parameters.keys()
         if forbidden:
             raise ValueError(f"parameters 不允许覆盖 {sorted(forbidden)}")
         if schema:
-            content = [{"type": "text", "text": "Return JSON matching this schema: " + json.dumps(schema)}, *content]
+            content = [{"type": "text", "text": (schema_template or self.config.prompts["json_schema"]).format(schema=json.dumps(schema))}, *content]
         body = {**parameters, "model": cfg["model"], "stream": False,
                 "messages": [{"role": "system", "content": cfg["system_prompt"]},
                              {"role": "user", "content": content}]}
@@ -137,8 +147,8 @@ class ModelClient:
         except (KeyError, IndexError, TypeError) as exc:
             raise ValueError(f"{self.role} 响应缺少 choices[0].message.content，原始响应已保存") from exc
 
-    def chat_result(self, tag, content, result_type):
-        response = self.chat(tag, content, result_type.model_json_schema())
+    def chat_result(self, tag, content, result_type, schema_template=None):
+        response = self.chat(tag, content, result_type.model_json_schema(), schema_template)
         return result_type.model_validate(parse_json(response))
 
     def transcribe(self, path, tag):

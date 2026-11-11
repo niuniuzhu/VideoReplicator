@@ -1,0 +1,1 @@
+Analyze the complete video, duration {duration:.6f} seconds. Use times 0 to {duration:.6f}; do not invent cuts.

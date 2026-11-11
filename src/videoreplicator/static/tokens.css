@@ -22,6 +22,7 @@
   --on-danger: #fff;
   --scrim: #10212780;
   --media-bg: #142128;
+  --code-bg-dark: #101a1f;
   --shadow: 0 16px 56px #12272e24;
 
   --font-ui: system-ui, "Segoe UI", "Microsoft YaHei", sans-serif;
@@ -30,7 +31,9 @@
   --text-label: .875rem;
   --text-body: 1rem;
   --text-section: 1.25rem;
-  --text-title: clamp(1.5rem, 2.5vw, 2rem);
+  --text-card: 1.125rem;
+  --text-title: clamp(1.75rem, 1.5rem + .6vw, 2rem);
+  --text-story-title: clamp(1.375rem, 1.25rem + .4vw, 1.625rem);
   --space-1: 4px;
   --space-2: 8px;
   --space-3: 12px;
@@ -44,6 +47,7 @@
   --target: 44px;
   --page-width: 1280px;
   --motion: 160ms;
+  --motion-spread: 300ms;
 }
 :root[data-theme="dark"] {
   color-scheme: dark;

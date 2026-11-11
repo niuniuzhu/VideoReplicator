@@ -81,6 +81,19 @@ class Store:
                 );
                 CREATE INDEX IF NOT EXISTS records_kind ON records(kind, created_at);
                 CREATE INDEX IF NOT EXISTS records_parent ON records(parent_id);
+                CREATE TABLE IF NOT EXISTS mv_records (
+                    id TEXT PRIMARY KEY, name TEXT NOT NULL, created_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS mv_versions (
+                    record_id TEXT NOT NULL REFERENCES mv_records(id) ON DELETE CASCADE,
+                    number INTEGER NOT NULL, created_at TEXT NOT NULL, snapshot TEXT NOT NULL,
+                    PRIMARY KEY(record_id, number)
+                );
+                CREATE TABLE IF NOT EXISTS mv_media (
+                    record_id TEXT NOT NULL REFERENCES mv_records(id) ON DELETE CASCADE,
+                    digest TEXT NOT NULL, mime TEXT NOT NULL, content BLOB NOT NULL,
+                    PRIMARY KEY(record_id, digest)
+                );
                 CREATE TABLE IF NOT EXISTS jobs (
                     id TEXT PRIMARY KEY, kind TEXT NOT NULL, status TEXT NOT NULL,
                     created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
@@ -221,13 +234,23 @@ class Store:
         with self.connect() as con:
             if kind == "video_generation":
                 con.execute("BEGIN IMMEDIATE")
-                board = con.execute("SELECT parent_id FROM records WHERE kind='storyboard' AND id=?",
-                                    (request["storyboard_id"],)).fetchone()
-                if not board or board[0] != request["story_id"]:
-                    raise KeyError("分镜版本不存在")
-                if con.execute("""SELECT 1 FROM jobs WHERE kind=? AND status IN ('queued','running')
-                        AND json_extract(request,'$.storyboard_id')=? AND json_extract(request,'$.clip_index')=?""",
-                        (kind, request["storyboard_id"], request["clip_index"])).fetchone():
+                if "mv_record_id" in request:
+                    owner = (request["mv_record_id"], request["version"])
+                    row = con.execute("SELECT snapshot FROM mv_versions WHERE record_id=? AND number=?", owner).fetchone()
+                    if not row:
+                        raise KeyError("MV 分镜版本不存在")
+                    if not 0 <= request["clip_index"] < len(json.loads(row[0])["clips"]):
+                        raise ValueError("分镜序号无效")
+                    lookup = "json_extract(request,'$.mv_record_id')=? AND json_extract(request,'$.version')=?"
+                else:
+                    owner = (request["storyboard_id"],)
+                    board = con.execute("SELECT parent_id FROM records WHERE kind='storyboard' AND id=?", owner).fetchone()
+                    if not board or board[0] != request["story_id"]:
+                        raise KeyError("分镜版本不存在")
+                    lookup = "json_extract(request,'$.storyboard_id')=?"
+                if con.execute(f"""SELECT 1 FROM jobs WHERE kind=? AND status IN ('queued','running')
+                        AND {lookup} AND json_extract(request,'$.clip_index')=?""",
+                        (kind, *owner, request["clip_index"])).fetchone():
                     raise ValueError("此片段已有视频生成任务正在处理")
             if kind in ("story", "rewrite", "asset"):
                 con.execute("BEGIN IMMEDIATE")
