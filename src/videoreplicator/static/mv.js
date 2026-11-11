@@ -701,32 +701,32 @@
       card.dataset.clipIndex = index;
       const heading = "分镜 " + (index + 1);
       const duration = Math.max(0, Number(clip.end) - Number(clip.start)).toFixed(2).replace(/\.?0+$/, "");
-      card.innerHTML = `<div class="section-heading clip-heading"><div><h3 tabindex="-1">${heading}</h3>
-        <p class="clip-meta muted"><span>原曲 ${formatClipTime(clip.start)}–${formatClipTime(clip.end)}</span><span>${duration} 秒</span><span>参考图 ${esc(clip.picture)}</span></p></div>
+      card.innerHTML = `<header class="clip-heading"><h3 tabindex="-1">${heading}</h3>
+        <div class="mv-shot-status">
         <span class="clip-status" data-clip-status data-state="loading">读取生成状态…</span>
         <a class="icon-button" data-video-calls hidden aria-label="查看视频调用" title="查看视频调用">${icon("clock")}</a></div>
+        <p class="clip-meta muted"><span>原曲 ${formatClipTime(clip.start)}–${formatClipTime(clip.end)}</span><span>${duration} 秒</span><span>参考图 ${esc(clip.picture)}</span></p></header>
         <div class="mv-prompt-tools">
           <details class="mv-prompt-disclosure" data-prompt-disclosure ${index === 0 ? "open" : ""}>
             <summary>完整英文提示词</summary><pre class="h3-prompt" lang="en"></pre>
           </details>
           <button class="icon-button mv-prompt-copy" data-copy aria-label="复制本段提示词" title="复制本段提示词">${icon("copy")}</button>
         </div>
-        <details data-frames><summary>首尾帧 · 可选</summary><div class="mv-frame-slots"></div></details>
         <div class="clip-output-row">
-          <fieldset class="clip-output-settings"><legend>视频输出</legend>
+          <section class="clip-output-settings" aria-labelledby="mv-settings-${index}"><h4 id="mv-settings-${index}">视频输出</h4>
             <label>分辨率 <select data-resolution><option>480p</option><option selected>720p</option><option>1080p</option></select></label>
             <label>画面比例 <select data-ratio><option value="adaptive">自适应</option>${["16:9","4:3","1:1","3:4","9:16","21:9"].map(r => `<option>${r}</option>`).join("")}</select></label>
             <button class="primary" data-generate>生成视频</button>
-          </fieldset>
-        </div>
-        <div data-results hidden>
-          <div class="clip-actions"><label>历史成片 <select data-history></select></label>
+            <details data-frames><summary>首尾帧 · 可选</summary><div class="mv-frame-slots"></div></details>
+          </section>
+          <section class="mv-saved-settings" data-results hidden aria-labelledby="mv-results-${index}"><h4 id="mv-results-${index}">历史成片</h4><label>成片版本 <select data-history></select></label>
             <a class="icon-button" data-download download aria-label="下载 MP4" title="下载 MP4"><svg aria-hidden="true"><use href="#i-download" /></svg></a>
-            <button type="button" class="icon-button danger" data-delete-video aria-label="删除此成片" title="删除此成片">${icon("trash")}</button></div>
+            <button type="button" class="icon-button danger" data-delete-video aria-label="删除此成片" title="删除此成片">${icon("trash")}</button>
           <details class="mv-video-preview" data-video-preview>
             <summary>${icon("eye")}<span>预览成片</span></summary>
             <div class="mv-frame-history"></div><video controls preload="none" aria-label="${heading}成片"></video>
           </details>
+          </section>
         </div>`;
       const picker = setupFramePicker(card, board, index);
       framePickers.push(picker);
