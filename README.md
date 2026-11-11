@@ -130,7 +130,7 @@ ASR 只用于还原对白，不识别原片的音乐或音效。程序读取接�
 | 场景机位规划、当前机位说明、已有机位参考图说明 | `scene-plan.txt`、`scene-view.txt`、`scene-reference.txt` |
 | 角色、场景、道具生图 | `character.txt`、`scene.txt`、`prop.txt` |
 | 编辑候选图、限定遮罩修改范围 | `asset-edit.txt`、`asset-mask.txt` |
-| **MV 制作 → 生成分镜** | **`mv-storyboard.txt`** 决定创作要求，`picture.txt` 标注输入参考图，`mv-retry.txt` 用于校验失败后的纠正，`mv-shot.txt` 决定每镜的可复制文本格式 |
+| **MV 制作 → 生成分镜** | `mv-cut-plan.txt` 规划全曲切点、构图和切镜理由，`mv-h3-prompt.txt` 根据锁定的计划写逐镜英文提示词。每镜的音乐落点由程序从原曲时间换算为镜内秒数。`picture.txt` 标注参考图，`mv-retry.txt` 用于阶段内校验重试 |
 | 故事分镜的 H3 输出格式 | `h3-clip.txt` 组织整段，`h3-shot.txt` 格式化单镜，`h3-cut.txt` 格式化切镜时间，`h3-reference.txt` 标注视频生成请求中的参考图 |
 | 告知模型所需的 JSON 结构 | `json-schema.txt`；程序将当前任务的结构定义填入 `{schema}` |
 
@@ -140,7 +140,11 @@ MV 制作默认分析整首歌曲。超过 ASR 单次时长或文件大小上限
 
 每个 MV 分镜可独立选择分辨率（480p、720p、1080p，默认 720p）和画面比例（默认自适应），点击「生成视频」提交 H3。服务复用 `models.video` 的地址和密钥，将该版本的参考图、原曲和本段提示词提交到 `/v1/h3/music-video/jobs`，起始时间取分镜起点，时长取终点减起点。请求体上限为 32 MiB。成功后 MP4 保存到本地，分镜默认显示最新成片，可切换历史成片查看参数、播放或下载。删除制作记录会同时删除其成片。
 
-例如，要调整 MV 的运镜风格，编辑 `prompts/mv-storyboard.txt` 后再次点击「生成分镜」。模板里的 `{picture}`、`{start:f}` 等占位符会在运行时填入实际值，修改周围文字时请保留所需占位符。每段分镜的时长上限仍由页面参数和服务端校验控制。
+配置 `[models.gemini]` 的 API Key 后，三种分镜方案共用 Gemini 的整曲听感报告。`prompts/music-listening.txt` 控制听辨要求。系统按歌曲文件内容保存报告到 `data/music-listening/`；同一文件改名、另建记录或切换版本都可复用，重新编码的文件会重新分析。在分镜版本下展开「整曲听感分析 · Gemini」即可查看。时间点为模型估计。未配置 Gemini 时仍可使用原有歌词与重音分析。
+
+在 MV 制作工具栏的「分镜方案」中直接选择，旁边的问号可查看方案说明。「经典直出」使用改写模型和 `mv-storyboard.txt`、`mv-shot.txt` 一次出稿。「先规划切镜」和「视觉模型规划」使用相同的两阶段提示词，分别调用配置的 rewrite 和 vision 模型。每次成功生成都会把所选方案记入该版本。
+
+例如，要调整 MV 的运镜风格，编辑 `prompts/mv-h3-prompt.txt` 后再次点击「生成分镜」。模板里的 `{picture}`、`{start:f}` 等占位符会在运行时填入实际值，修改周围文字时请保留所需占位符。每段分镜的时长上限仍由页面参数和服务端校验控制。
 
 `config.toml` 中已有的 `system_prompt_file` 和 `story_prompt_file` 可指定自定义路径。其余文件使用表中的固定文件名，启动时会从随程序分发的默认模板补齐缺失文件。修改 `data_dir` 需要重启服务。
 

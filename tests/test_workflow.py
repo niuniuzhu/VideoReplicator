@@ -66,13 +66,17 @@ class WorkflowTest(unittest.TestCase):
         if request.url.path.endswith(("/images/generations", "/images/edits")):
             return httpx.Response(200, json={"data": [{"b64_json": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII="}]})
         payload = json.loads(request.content)
+        if request.url.path.endswith(":generateContent"):
+            self.assertEqual(payload["contents"][0]["parts"][0]["inline_data"]["mime_type"], "audio/mpeg")
+            return httpx.Response(200, json={"candidates": [{"finishReason":"STOP",
+                "content":{"parts":[{"text":"独唱转为齐唱"}]}}]})
         if "input" in payload:
             self.assertTrue(payload["input"]["messages"][-1]["content"][0]["input_audio"]["data"].startswith("data:audio/wav;base64,"))
             return httpx.Response(200, json={"output": {"text": "你好，咖啡。"}})
         self.assertFalse(payload["stream"])
         self.assertEqual(payload["messages"][0]["role"], "system")
         content = payload["messages"][1]["content"]
-        if payload["model"] == "qwen3.7-plus":
+        if payload["model"] == "qwen3.7-plus" and any(x.get("text", "").startswith("Analyze") for x in content):
             if self.bad_vision:
                 answer = "this is not JSON"
             else:
@@ -86,17 +90,28 @@ class WorkflowTest(unittest.TestCase):
             self.assertEqual(content[0]["type"], "input_audio")
             self.assertEqual(content[0]["input_audio"]["format"], "wav")
             answer = "你好，咖啡。"
+        elif payload["messages"][0]["content"] == self.config.prompts["mv_storyboard"]:
+            answer = json.dumps({"shots": [{"start": 0, "end": 1, "picture": 1,
+                                            "action": "Singer turns.", "camera": "Static."}]})
         elif any(x.get("text", "").startswith('{"duration_seconds"') for x in content):
             brief = json.loads(next(x["text"] for x in content if x.get("text", "").startswith('{"duration_seconds"')))
             self.assertEqual(brief["lyric_ranges"][-1]["end"], brief["duration_seconds"])
             self.assertTrue(all(row["text"] == "你好，咖啡。" for row in brief["lyric_ranges"]))
+            self.assertEqual(brief["music_listening"], "独唱转为齐唱")
             self.assertEqual(brief["max_shot_seconds"], 1)
             self.assertTrue(any(x["type"] == "image_url" for x in content))
             duration = int(brief["duration_seconds"])
             boundaries = list(range(duration + 1)) if content[-1]["type"] == "text" else [0, duration]
             answer = json.dumps({"shots": [{"start": start, "end": end, "picture": 1,
-                "action": "The singer turns.", "camera": "Track forward."}
+                "entry": "开场" if start == 0 else "新镜硬切", "reason": "关注主唱", "opening": "近景",
+                "ending": "侧面", "action": "主唱转身", "continuity": "同一舞台",
+                "cues": [{"song_time": start + 0.25, "action": "转身"}]}
                 for start, end in zip(boundaries, boundaries[1:])]})
+        elif any(x.get("text", "").startswith('{"planned_shots"') for x in content):
+            shots = json.loads(next(x["text"] for x in content if x.get("text", "").startswith('{"planned_shots"')))["planned_shots"]
+            self.assertTrue(all(shot["cues"][0]["seconds"] == 0.25 for shot in shots))
+            answer = json.dumps({"shots": [{"number": shot["number"], "prompt": "<Picture 1> Singer turns."}
+                                          for shot in shots]})
         elif any(x.get("text", "").startswith('{"scene"') for x in content):
             answer = json.dumps({"views": self.scene_plan})
         elif any(x.get("text", "").startswith('{"instruction"') for x in content):
@@ -255,9 +270,27 @@ class WorkflowTest(unittest.TestCase):
                 "images": ["data:image/png;base64,iVBORw0KGgo="],
                 "pcm": base64.b64encode(bytes(32000 * 31)).decode()})
         self.assertEqual(response.status_code, 200, response.text)
-        self.assertIn("0.0–1.0s: <Picture 1>", response.json()["prompt"])
-        self.assertIn("30.0–31.0s: <Picture 1>", response.json()["prompt"])
-        self.assertEqual(len(self.requests), 4)
+        clips = response.json()["clips"]
+        self.assertEqual((clips[0]["start"], clips[-1]["end"]), (0, 31))
+        self.assertEqual(clips[-1]["plan"]["entry"], "新镜硬切")
+        self.assertEqual(clips[-1]["prompt"], "<Picture 1> Singer turns.")
+        self.assertEqual(len(self.requests), 6)
+
+    def test_mv_strategy_selection_persists_per_version(self):
+        body = {"duration": 1, "max_shot": 1, "instruction": "",
+                "images": ["data:image/png;base64,iVBORw0KGgo="],
+                "pcm": base64.b64encode(bytes(32000)).decode()}
+        with TestClient(create_app(self.config_path, start_worker=False), headers={"X-VideoReplicator":"1"}) as web:
+            classic = web.post("/api/mv/storyboard", json={**body, "strategy":"classic"}).json()
+            self.assertIn("Static.", classic["clips"][0]["prompt"])
+            self.assertNotIn("plan", classic["clips"][0])
+            path = "/api/mv/records/" + classic["record_id"]
+            vision = web.post(path + "/versions", json={**body, "strategy":"vision_planned"}).json()
+            self.assertEqual(vision["clips"][0]["plan"]["entry"], "开场")
+            self.assertEqual(vision["music_listening"], classic["music_listening"])
+            self.assertEqual(sum(r.url.path.endswith(":generateContent") for r in self.requests), 1)
+            self.assertEqual(web.get(path).json()["snapshot"]["strategy"], "vision_planned")
+            self.assertEqual(web.get(path + "?version=1").json()["snapshot"]["strategy"], "classic")
 
     def test_failed_mv_calls_survive_restart_without_a_record(self):
         self.fail_status = 401

@@ -6,16 +6,20 @@ import wave
 from array import array
 from decimal import Decimal
 from pathlib import Path
+from typing import Literal
 
 from pydantic import Field
 
 from .models import ModelClient
+from .music_listening import analyze_song
+from .mv_records import song_bytes
 from .schema import StrictModel
 from .transcripts import transcript_rows
 
 
 class MVInput(StrictModel):
     duration: float = Field(gt=0)
+    strategy: Literal["classic", "planned", "vision_planned"] = "planned"
     max_shot: float = Field(ge=0.2, le=30)
     instruction: str = Field(max_length=20000)
     images: list[str] = Field(min_length=1, max_length=9)
@@ -26,7 +30,7 @@ class MVInput(StrictModel):
     seed: str = Field(default="", pattern=r"^\d{0,20}$")
 
 
-class MVShot(StrictModel):
+class ClassicShot(StrictModel):
     start: float = Field(ge=0)
     end: float = Field(gt=0)
     picture: int = Field(ge=1)
@@ -34,11 +38,11 @@ class MVShot(StrictModel):
     camera: str = Field(min_length=1)
 
 
-class MVBoard(StrictModel):
-    shots: list[MVShot] = Field(min_length=1)
+class ClassicBoard(StrictModel):
+    shots: list[ClassicShot] = Field(min_length=1)
 
 
-def format_prompt(board, request, template):
+def format_classic_prompt(board, request, template):
     cursor = Decimal(0)
     duration = Decimal(str(request.duration))
     limit = Decimal(str(request.max_shot))
@@ -58,7 +62,77 @@ def format_prompt(board, request, template):
     return clips
 
 
-def generate_mv_prompt(config, request, *, call_folder=None):
+class MusicCue(StrictModel):
+    song_time: float
+    action: str = Field(min_length=1)
+
+
+class MVShot(StrictModel):
+    start: float = Field(ge=0)
+    end: float = Field(gt=0)
+    picture: int = Field(ge=1)
+    entry: Literal["开场", "新镜硬切", "同镜续段"]
+    reason: str = Field(min_length=1)
+    opening: str = Field(min_length=1)
+    ending: str = Field(min_length=1)
+    action: str = Field(min_length=1)
+    continuity: str = Field(min_length=1)
+    cues: list[MusicCue]
+
+
+class MVBoard(StrictModel):
+    shots: list[MVShot] = Field(min_length=1)
+
+
+class WrittenShot(StrictModel):
+    number: int
+    prompt: str = Field(min_length=1)
+
+
+class WrittenBoard(StrictModel):
+    shots: list[WrittenShot]
+
+
+def prepare_shots(board, start, end, limit, image_count):
+    cursor = Decimal(str(start))
+    prepared = []
+    for number, shot in enumerate(board.shots, 1):
+        begin, finish = Decimal(str(shot.start)), Decimal(str(shot.end))
+        length = finish - begin
+        if begin != cursor or not Decimal("0.2") <= length <= Decimal(str(limit)) or finish > Decimal(str(end)):
+            raise ValueError("镜头时间必须连续，每镜至少 0.2 秒且符合时长上限")
+        if (start == 0 and number == 1) != (shot.entry == "开场"):
+            raise ValueError("仅全曲第一镜标记开场")
+        if shot.picture > image_count:
+            raise ValueError("参考图编号超出范围")
+        cues = []
+        for cue in shot.cues:
+            offset = Decimal(str(cue.song_time)) - begin
+            if not 0 <= offset < length:
+                raise ValueError("音乐落点超出本镜")
+            cues.append({"seconds": float(offset), "action": cue.action})
+        prepared.append({**shot.model_dump(exclude={"start", "end", "cues"}), "number": number,
+                         "duration": float(length), "cues": cues})
+        cursor = finish
+    if cursor != Decimal(str(end)):
+        raise ValueError("分镜没有覆盖整个指定区间")
+    return prepared
+
+
+def write_clips(written, plan, image_count):
+    if [s.number for s in written.shots] != list(range(1, len(plan.shots) + 1)):
+        raise ValueError("提示词镜号与计划不一致")
+    clips = []
+    for shot, result in zip(plan.shots, written.shots):
+        refs = [int(n) for n in re.findall(r"<Picture (\d+)>", result.prompt)]
+        if shot.picture not in refs or any(not 1 <= n <= image_count for n in refs):
+            raise ValueError("提示词须引用计划指定的参考图，且编号必须有效")
+        clips.append({"start": shot.start, "end": shot.end, "picture": shot.picture,
+                      "plan": shot.model_dump(exclude={"start", "end", "picture"}), "prompt": result.prompt})
+    return clips
+
+
+def generate_mv_prompt(config, request, *, call_folder=None, planning_range=None):
     if request.duration > config.app.max_duration_seconds:
         raise ValueError(f"歌曲时长超过当前配置的 {config.app.max_duration_seconds:g} 秒上限")
     total = sum(map(len, request.images))
@@ -102,22 +176,49 @@ def generate_mv_prompt(config, request, *, call_folder=None):
                   for i in range(0, len(samples), 1600)]
         rises = [(levels[i] - levels[i-1], i) for i in range(1, len(levels)) if levels[i] > levels[i-1]]
         accents = sorted(i / 10 for _, i in sorted(rises, reverse=True)[:max(12, round(request.duration / 2))])
-        settings = config.model("rewrite")
-        settings["system_prompt"] = config.prompts["mv_storyboard"]
-        client = ModelClient(config, "rewrite", folder, settings=settings, call_folder=call_folder)
+        start, end = planning_range or (0, request.duration)
         brief = {"duration_seconds": request.duration, "max_shot_seconds": request.max_shot,
-                 "direction": request.instruction, "lyrics": "\n".join(lyrics), "lyric_ranges": timed_lyrics,
-                 "accent_times_seconds": accents}
-        content = [{"type": "text", "text": json.dumps(brief, ensure_ascii=False)}]
-        for i, uri in enumerate(request.images, 1):
-            content.extend([{"type": "text", "text": config.prompts["picture"].format(number=i)},
-                            {"type": "image_url", "image_url": {"url": uri}}])
+                 "plan_from": start, "plan_until": end, "direction": request.instruction,
+                 "lyrics": "\n".join(lyrics), "lyric_ranges": timed_lyrics, "accent_times_seconds": accents}
+        return generate_from_brief(config, request, brief, folder, call_folder=call_folder)
+
+
+def generate_from_brief(config, request, brief, folder, *, call_folder=None):
+    audio, _ = song_bytes(request, config.app.max_upload_mb)
+    analysis = analyze_song(config, audio, request.duration, call_folder)
+    if analysis:
+        brief = {**brief, "music_listening": analysis["text"]}
+    images = []
+    for i, uri in enumerate(request.images, 1):
+        images.extend([{"type": "text", "text": config.prompts["picture"].format(number=i)},
+                       {"type": "image_url", "image_url": {"url": uri}}])
+
+    role = "vision" if request.strategy == "vision_planned" else "rewrite"
+
+    def stage(tag, brief, schema, validate):
+        settings = config.model(role)
+        settings["system_prompt"] = config.prompts[tag]
+        client = ModelClient(config, role, folder, settings=settings, call_folder=call_folder)
+        content = [{"type": "text", "text": json.dumps(brief, ensure_ascii=False)}, *images]
         for attempt in range(2):
             client.last_response = None
             try:
-                return format_prompt(client.chat_result("mv-storyboard", content, MVBoard), request, config.prompts["mv_shot"])
+                result = client.chat_result(tag, content, schema)
+                return result, validate(result)
             except ValueError as error:
                 client.validation_failed(error)
                 if attempt or not client.last_response:
                     raise
                 content.append({"type": "text", "text": config.prompts["mv_retry"].format(error=str(error)[:500])})
+
+    if request.strategy == "classic":
+        _, clips = stage("mv-storyboard", brief, ClassicBoard, lambda board: format_classic_prompt(
+            board, request, config.prompts["mv_shot"]))
+        return clips
+
+    plan, prepared = stage("mv-cut-plan", brief, MVBoard, lambda board: prepare_shots(
+        board, brief["plan_from"], brief["plan_until"], request.max_shot, len(request.images)))
+    _, clips = stage("mv-h3-prompt", {"planned_shots": prepared, "direction": request.instruction,
+                                      "music_listening": brief.get("music_listening", "")},
+                     WrittenBoard, lambda board: write_clips(board, plan, len(request.images)))
+    return clips

@@ -81,10 +81,20 @@ try {
   state.layout = localStorage.getItem("vr-layout") === "grid" ? "grid" : "list";
   state.importJob = localStorage.getItem("vr-import-job");
 } catch {}
+const noticeBox = $("notice");
+let noticeTimer;
 function notice(text, error = false) {
-  $("notice").hidden = false;
-  $("notice").textContent = text;
-  $("notice").classList.toggle("error", error);
+  clearTimeout(noticeTimer);
+  const dialogs = document.querySelectorAll("dialog:modal");
+  const host = dialogs[dialogs.length - 1] || document.body;
+  if (noticeBox.parentElement !== host) host.append(noticeBox);
+  noticeBox.hidden = false;
+  noticeBox.classList.toggle("error", error);
+  noticeBox.textContent = text;
+  noticeTimer = setTimeout(() => {
+    noticeBox.hidden = true;
+    noticeBox.textContent = "";
+  }, error ? 7000 : 4000);
 }
 async function api(path, options = {}) {
   const r = await fetch("/api" + path, {
@@ -234,8 +244,8 @@ async function updateImport() {
     localStorage.removeItem("vr-import-job");
   } catch {}
   if (job.status === "succeeded") {
-    $("import-progress").textContent =
-      "已保存到视频库。点击视频旁的“开始分析”进入详情。";
+    $("import-progress").hidden = true;
+    notice("已保存到视频库。点击视频旁的“开始分析”进入详情。");
     state.page = 1;
     await refreshLibrary();
   } else {
@@ -763,7 +773,7 @@ $("confirm-delete").onclick = async () => {
     notice(
       r.cleanup_pending
         ? "记录已删除，部分暂存文件被占用，需稍后清理。"
-        : "已删除记录及关联文件。",
+        : r.message || "已删除记录及关联文件。",
     );
   } catch (e) {
     $("confirm-error").textContent = e.message;

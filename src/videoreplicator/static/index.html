@@ -120,8 +120,8 @@
         </button>
       </div>
     </header>
+    <div id="notice" role="status" aria-atomic="true" hidden></div>
     <main id="main" tabindex="-1">
-      <div id="notice" role="status" aria-live="polite" hidden></div>
       <section id="library-view">
         <div class="page-intro">
           <h1>视频工作台</h1>
@@ -245,18 +245,39 @@
             </div>
           </div>
           <div class="mv-settings">
-            <details name="mv-setting" id="mv-shot-menu">
-              <summary><svg aria-hidden="true"><use href="#i-clock" /></svg> 分镜最长时间 <span id="mv-max-shot-value">15 秒</span></summary>
-              <div class="mv-shot-options" role="group" aria-labelledby="mv-shot-heading">
-                <strong id="mv-shot-heading">分镜最长时间</strong>
-                <button type="button" value="5" aria-pressed="false"><svg aria-hidden="true"><use href="#i-clock" /></svg>5 秒</button>
-                <button type="button" value="10" aria-pressed="false"><svg aria-hidden="true"><use href="#i-clock" /></svg>10 秒</button>
-                <button type="button" value="15" aria-pressed="true"><svg aria-hidden="true"><use href="#i-clock" /></svg>15 秒</button>
+            <div class="mv-setting-field mv-strategy-control">
+              <div class="mv-setting-heading">
+                <label for="mv-strategy">分镜方案</label>
+                <details name="mv-setting" id="mv-strategy-info">
+                  <summary aria-label="查看分镜方案说明" title="分镜方案说明">?</summary>
+                  <div class="mv-shot-options" role="note">
+                    <p><b>经典直出</b> · 改写模型一次写出动作、运镜和提示词。</p>
+                    <p><b>先规划切镜</b> · 改写模型先决定切点并说明理由，再逐镜写 H3 提示词。</p>
+                    <p><b>视觉模型规划</b> · 使用配置的视觉模型完成相同的两步，提供另一种素材解读。</p>
+                  </div>
+                </details>
               </div>
-            </details>
-            <details name="mv-setting"><summary>种子 <span id="mv-seed-value">随机</span></summary>
-              <label>随机种子<input id="mv-seed" type="text" inputmode="numeric" placeholder="留空则随机" /></label>
-            </details>
+              <select id="mv-strategy">
+                <option value="planned">先规划切镜</option>
+                <option value="classic">经典直出</option>
+                <option value="vision_planned">视觉模型规划</option>
+              </select>
+            </div>
+            <div class="mv-setting-field">
+              <label id="mv-shot-label" for="mv-shot-menu">单镜时长上限</label>
+              <select id="mv-shot-menu">
+                <option value="5">5 秒</option>
+                <option value="10">10 秒</option>
+                <option value="15" selected>15 秒</option>
+              </select>
+            </div>
+            <div class="mv-setting-field">
+              <span id="mv-seed-label">种子</span>
+              <details name="mv-setting" id="mv-seed-menu">
+                <summary class="mv-value-control" aria-labelledby="mv-seed-label mv-seed-value"><span id="mv-seed-value">随机</span></summary>
+                <label>随机种子<input id="mv-seed" type="text" inputmode="numeric" placeholder="留空则随机" /></label>
+              </details>
+            </div>
             <button id="mv-generate" class="primary" type="button">生成分镜</button>
           </div>
           <p class="muted" id="mv-feedback" aria-live="polite"></p>
@@ -266,16 +287,18 @@
           <div id="mv-list"></div>
         </section>
         <section id="mv-result" aria-labelledby="mv-version-label" hidden>
-          <div class="section-heading mv-result-heading"><label id="mv-version-label" for="mv-version">分镜版本</label><select id="mv-version"></select><button class="icon-button" id="mv-copy" type="button" aria-label="复制全部提示词" title="复制全部提示词"><svg aria-hidden="true"><use href="#i-copy" /></svg></button></div>
+          <div class="section-heading mv-result-heading">
+            <label id="mv-version-label" for="mv-version">分镜版本</label>
+            <select id="mv-version"></select>
+            <button class="icon-button danger" id="mv-delete-version" type="button" aria-label="删除当前分镜版本" title="删除当前分镜版本"><svg aria-hidden="true"><use href="#i-trash" /></svg></button>
+            <button class="icon-button" id="mv-copy" type="button" aria-label="复制全部提示词" title="复制全部提示词"><svg aria-hidden="true"><use href="#i-copy" /></svg></button>
+          </div>
           <nav id="mv-shot-nav" aria-label="分镜导航">
             <strong>跳转分镜</strong>
-            <div id="mv-jump-strip" class="mv-jump-strip">
-              <button id="mv-jump-prev" class="icon-button secondary" type="button" aria-label="向前浏览分镜" title="向前浏览分镜" disabled hidden><svg aria-hidden="true"><use href="#i-prev" /></svg></button>
-              <div id="mv-jumps" role="group" aria-label="按原曲时间跳转到分镜"></div>
-              <button id="mv-jump-next" class="icon-button secondary" type="button" aria-label="向后浏览分镜" title="向后浏览分镜" disabled hidden><svg aria-hidden="true"><use href="#i-next" /></svg></button>
-            </div>
+            <div id="mv-jumps" role="group" aria-label="按原曲时间跳转到分镜"></div>
           </nav>
           <a id="mv-calls-link" href="#calls">查看此 MV 的调用记录</a>
+          <details id="mv-listening" hidden><summary>整曲听感分析 · Gemini</summary><pre class="h3-prompt" id="mv-listening-text"></pre></details>
           <div id="mv-output"></div>
           <button id="mv-back-to-shots" class="icon-button secondary" type="button" aria-label="返回分镜导航" title="返回分镜导航" hidden><svg aria-hidden="true"><use href="#i-up" /></svg></button>
         </section>

@@ -301,6 +301,71 @@
         }
       }
     },
+    "/api/mv/records/{record_id}/versions/{version}": {
+      "delete": {
+        "operationId": "delete_mv_version_api_mv_records__record_id__versions__version__delete",
+        "parameters": [
+          {
+            "name": "record_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Record Id"
+            }
+          },
+          {
+            "name": "version",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Version"
+            }
+          },
+          {
+            "name": "delete_if_last",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Delete If Last"
+            }
+          },
+          {
+            "name": "x-videoreplicator",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "1",
+              "title": "X-Videoreplicator"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/mv/records/{record_id}/versions/{version}/clips/{clip_index}/videos": {
       "post": {
         "operationId": "generate_mv_video_api_mv_records__record_id__versions__version__clips__clip_index__videos_post",
@@ -3009,6 +3074,16 @@
             "exclusiveMinimum": 0.0,
             "title": "Duration"
           },
+          "strategy": {
+            "type": "string",
+            "enum": [
+              "classic",
+              "planned",
+              "vision_planned"
+            ],
+            "title": "Strategy",
+            "default": "planned"
+          },
           "max_shot": {
             "type": "number",
             "maximum": 30.0,
@@ -3286,7 +3361,7 @@
     ],
     [
       "mv_records",
-      "CREATE TABLE mv_records (\n                    id TEXT PRIMARY KEY, name TEXT NOT NULL, created_at TEXT NOT NULL\n                )"
+      "CREATE TABLE mv_records (\n                    id TEXT PRIMARY KEY, name TEXT NOT NULL, created_at TEXT NOT NULL\n                , last_version INTEGER NOT NULL DEFAULT 0)"
     ],
     [
       "mv_versions",

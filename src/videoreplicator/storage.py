@@ -104,6 +104,7 @@ class Store:
                 );
             """)
 
+            con.execute("BEGIN IMMEDIATE")
             # Earlier story-linked boards were indexed under their analysis.
             con.execute("""UPDATE records SET parent_id=json_extract(payload,'$.story_id'),
                 payload=json_remove(json_set(payload,'$.parent_id',json_extract(payload,'$.story_id')),
@@ -113,6 +114,10 @@ class Store:
             if con.execute("PRAGMA user_version").fetchone()[0] == 0:
                 self._migrate_scene_groups(con)
                 con.execute("PRAGMA user_version=1")
+            if "last_version" not in {row["name"] for row in con.execute("PRAGMA table_info(mv_records)")}:
+                con.execute("ALTER TABLE mv_records ADD COLUMN last_version INTEGER NOT NULL DEFAULT 0")
+                con.execute("""UPDATE mv_records SET last_version=(SELECT COALESCE(MAX(number),0)
+                    FROM mv_versions WHERE record_id=mv_records.id)""")
 
     @staticmethod
     def _new_scene_group(con, story, index, images, count, stamp):

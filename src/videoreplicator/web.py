@@ -164,6 +164,10 @@ def create_app(config_path="config.toml", start_worker=True):
         mv_records_store.require_record(service.store, record_id)
         return generate_version(record_id, body, request)
 
+    @app.delete("/api/mv/records/{record_id}/versions/{version}")
+    def delete_mv_version(record_id: str, version: int, delete_if_last: bool = False):
+        return mv_records_store.delete_record(service.store, record_id, version=version, delete_if_last=delete_if_last)
+
     @app.post("/api/mv/records/{record_id}/versions/{version}/clips/{clip_index}/videos", status_code=202)
     def generate_mv_video(record_id: str, version: int, clip_index: int, body: MVVideoOptions):
         current = Config(config.path)

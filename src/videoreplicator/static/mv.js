@@ -132,23 +132,16 @@
   }
   get("seed").oninput = validate;
   const shotMenu = get("shot-menu");
-  const shotSummary = shotMenu.querySelector("summary");
-  const choices = shotMenu.querySelectorAll("button");
-  for (const choice of choices) {
-    choice.onclick = () => {
-      setLimit(Number(choice.value));
-      shotMenu.open = false;
-      shotSummary.focus();
-    };
-  }
-  shotMenu.onkeydown = event => {
-    if (event.key === "Escape" && shotMenu.open) {
-      shotMenu.open = false;
-      shotSummary.focus();
+  const strategy = get("strategy");
+  const strategyInfo = get("strategy-info");
+  strategyInfo.onkeydown = event => {
+    if (event.key === "Escape" && strategyInfo.open) {
+      strategyInfo.open = false;
+      strategyInfo.querySelector("summary").focus();
     }
   };
   document.addEventListener("pointerdown", event => {
-    if (shotMenu.open && !shotMenu.contains(event.target)) shotMenu.open = false;
+    if (strategyInfo.open && !strategyInfo.contains(event.target)) strategyInfo.open = false;
   });
   get("audio-add").onclick = get("audio-change").onclick = () => get("audio-input").click();
   get("audio-input").onchange = event => {
@@ -188,34 +181,8 @@
   const generate = get("generate");
   let fullPrompt = "";
   let shotObserver;
-  const jumpList = get("jumps");
-  const jumpStrip = get("jump-strip");
-  const jumpPrev = get("jump-prev");
-  const jumpNext = get("jump-next");
-  function updateJumpControls() {
-    const maxScroll = jumpList.scrollWidth - jumpList.clientWidth;
-    const gap = parseFloat(getComputedStyle(jumpStrip).columnGap) || 0;
-    const reservedControls = 2 * (parseFloat(getComputedStyle(jumpPrev).width) + gap);
-    const needsControls = maxScroll > 1 || jumpList.scrollWidth > jumpStrip.clientWidth - reservedControls;
-    const hasOverflow = !get("result").hidden && needsControls;
-    jumpPrev.hidden = jumpNext.hidden = !hasOverflow;
-    jumpPrev.disabled = !hasOverflow || jumpList.scrollLeft <= 1;
-    jumpNext.disabled = !hasOverflow || jumpList.scrollLeft >= maxScroll - 1;
-  }
-  function scrollJumps(direction) {
-    jumpList.scrollBy({
-      left: direction * Math.max(136 * 2, jumpList.clientWidth * 0.75),
-      behavior:matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth"
-    });
-  }
-  jumpPrev.onclick = () => scrollJumps(-1);
-  jumpNext.onclick = () => scrollJumps(1);
-  jumpList.addEventListener("scroll", updateJumpControls, {passive:true});
-  window.addEventListener("resize", updateJumpControls);
-  new ResizeObserver(updateJumpControls).observe(jumpList);
   const backToShots = get("back-to-shots");
   function updateBackToShots() {
-    updateJumpControls();
     const active = get("jumps").querySelector('[aria-current="location"]');
     const activeIndex = Number(active?.dataset.clipIndex || 0);
     backToShots.hidden = get("result").hidden || activeIndex === 0;
@@ -257,16 +224,14 @@
     get("audio-add").hidden = false;
     get("prompt").value = "";
     get("seed").value = "";
-    setLimit(15);
+    shotMenu.value = "15";
+    strategy.value = "planned";
     validate();
     get("result").hidden = true;
     backToShots.hidden = true;
   }
 
-  function setLimit(limit) {
-    for (const option of choices) option.setAttribute("aria-pressed", String(Number(option.value) === limit));
-    get("max-shot-value").textContent = limit + " 秒";
-  }
+
 
   async function refreshRecords() {
     const request = ++recordsRequest;
@@ -389,7 +354,7 @@
     get("title").textContent = "MV制作";
     get("edit-name").hidden = true;
     get("name-editor").hidden = true;
-    generate.textContent = id ? "生成新版本" : "生成分镜";
+    generate.textContent = id ? "生成新版本分镜" : "生成分镜";
     composer.hidden = !!id;
     if (!id) return refreshRecords();
     const version = new URLSearchParams(query).get("version");
@@ -409,7 +374,8 @@
     get("audio-add").hidden = true;
     get("prompt").value = snapshot.instruction;
     get("seed").value = snapshot.seed;
-    setLimit(snapshot.max_shot);
+    shotMenu.value = String(snapshot.max_shot);
+    strategy.value = snapshot.strategy || (snapshot.clips?.some(clip => clip.plan) ? "planned" : "classic");
     validate();
     displayBoard({...snapshot, record_id:id, number:record.number});
     get("result").hidden = get("detail-tools").hidden = composer.hidden = false;
@@ -418,12 +384,17 @@
 
   function setupFramePicker(card, board, index) {
     const panel = card.querySelector("[data-frames]");
+    const toggle = card.querySelector("[data-frame-toggle]");
     const values = {};
     let motion;
     const roles = {first_frame:"首帧", last_frame:"尾帧"};
     const base = "/mv/records/" + board.record_id + "/frame-sources";
     const refreshers = [];
     let jobs = [];
+    function updateSummary() {
+      const selected = Object.keys(roles).filter(role => values[role]).map(role => roles[role]);
+      toggle.textContent = "首尾帧 · " + (selected.length ? "已选" + selected.join("、") : "可选");
+    }
     function thumbnail(job, edge) {
       const img = new Image();
       img.alt = "";
@@ -446,7 +417,7 @@
         <button type="button" class="text-button" data-remove hidden>移除</button>
         <input type="file" accept="image/png,image/jpeg,image/webp" hidden></div>
         <span role="status"></span>`;
-      panel.querySelector(".mv-frame-slots").append(slot);
+      panel.append(slot);
       const choice = slot.querySelector("[data-choice]");
       const library = slot.querySelector("[data-library]");
       const remove = slot.querySelector("[data-remove]");
@@ -463,17 +434,21 @@
       function select(value, img, description) {
         values[role] = value;
         if (first) {
-          motion.checked = value.edge === "last_frame";
-          motion.parentElement.hidden = !motion.checked;
+          const eligible = value.edge === "last_frame";
+          const plan = board.clips[index].plan;
+          motion.checked = eligible && (!plan || plan.entry === "同镜续段");
+          motion.parentElement.hidden = !eligible;
         }
         choice.replaceChildren(img, "已选 · " + description);
         remove.hidden = false;
         library.textContent = "更换成片";
         status.textContent = "";
-        panel.querySelector("summary").textContent = "首尾帧 · " + Object.keys(values).map(key => roles[key]).join("、");
+        updateSummary();
       }
       function recommend() {
-        if (values[role] || !panel.open) return;
+        if (values[role] || panel.hidden) return;
+        const incoming = board.clips[first ? index : index + 1]?.plan;
+        if (incoming && incoming.entry !== "同镜续段") return;
         const job = jobs.find(j => j.request.clip_index === neighbor && j.status === "succeeded");
         if (!job) { choice.replaceChildren(); recommendation = null; return; }
         if (recommendation === job.id) return;
@@ -501,7 +476,7 @@
         recommendation = null;
         remove.hidden = true;
         library.textContent = "从成片选取";
-        panel.querySelector("summary").textContent = "首尾帧 · " + (Object.keys(values).map(key => roles[key]).join("、") || "可选");
+        updateSummary();
         recommend();
       };
       slot.querySelector("[data-upload]").onclick = () => file.click();
@@ -567,19 +542,44 @@
         } catch (error) { feedback.textContent = error.message; }
       };
     }
-    panel.ontoggle = () => refreshers.forEach(update => update());
+    toggle.onclick = () => {
+      panel.hidden = !panel.hidden;
+      toggle.setAttribute("aria-expanded", String(!panel.hidden));
+      if (!panel.hidden) refreshers.forEach(update => update());
+    };
     return {get values() { return motion.checked ? {...values, continue_motion:true} : values; },
-      update(history) { jobs = history; if (panel.open) refreshers.forEach(fn => fn()); }};
+      update(history) { jobs = history; if (!panel.hidden) refreshers.forEach(fn => fn()); }};
   }
 
   function displayBoard(board) {
     get("calls-link").href = callsHref("mv_record_id", board.record_id);
+    get("listening").hidden = !board.music_listening;
+    get("listening-text").textContent = board.music_listening?.text || "";
     fullPrompt = board.prompt;
     shotObserver?.disconnect();
     get("output").replaceChildren();
     get("jumps").replaceChildren();
     get("jumps").scrollLeft = 0;
     const path = "/mv/records/" + board.record_id + "/versions/" + board.number;
+    get("delete-version").onclick = function deleteVersion() {
+      const last = get("version").options.length === 1;
+      const description = last
+        ? `V${board.number} 是最后一个分镜版本。删除后，整条 MV 制作记录、素材和所有成片都将一并删除。确定删除？`
+        : `确定删除分镜版本 V${board.number} 及该版本的视频任务和成片？`;
+      confirmDelete(last ? "删除最后一个分镜版本及制作记录" : "删除当前分镜版本", description, async () => {
+        const result = await api(path + (last ? "?delete_if_last=true" : ""), {method:"DELETE"});
+        if (location.hash === hash && get("delete-version").onclick === deleteVersion) {
+          if (result.next_version) location.replace(`#mv/${board.record_id}?version=${result.next_version}`);
+          else if (currentRecord) location.replace("#mv");
+          else {
+            get("result").hidden = true;
+            updateBackToShots();
+            await refreshRecords();
+          }
+        }
+        return {...result, message:`已删除分镜版本 V${board.number}${result.next_version ? "。" : " 及整条制作记录。"}`};
+      });
+    };
     const cards = [];
     const framePickers = [];
     const jumpButtons = [];
@@ -706,6 +706,7 @@
         <span class="clip-status" data-clip-status data-state="loading">读取生成状态…</span>
         <a class="icon-button" data-video-calls hidden aria-label="查看视频调用" title="查看视频调用">${icon("clock")}</a></div>
         <p class="clip-meta muted"><span>原曲 ${formatClipTime(clip.start)}–${formatClipTime(clip.end)}</span><span>${duration} 秒</span><span>参考图 ${esc(clip.picture)}</span></p></header>
+        ${clip.plan ? `<p class="clip-meta"><strong>${esc(clip.plan.entry)}</strong> · ${esc(clip.plan.reason)}</p>` : ""}
         <div class="mv-prompt-tools">
           <details class="mv-prompt-disclosure" data-prompt-disclosure ${index === 0 ? "open" : ""}>
             <summary>完整英文提示词</summary><pre class="h3-prompt" lang="en"></pre>
@@ -716,8 +717,9 @@
           <section class="clip-output-settings" aria-labelledby="mv-settings-${index}"><h4 id="mv-settings-${index}">视频输出</h4>
             <label>分辨率 <select data-resolution><option>480p</option><option selected>720p</option><option>1080p</option></select></label>
             <label>画面比例 <select data-ratio><option value="adaptive">自适应</option>${["16:9","4:3","1:1","3:4","9:16","21:9"].map(r => `<option>${r}</option>`).join("")}</select></label>
+            <button type="button" class="text-button" data-frame-toggle aria-expanded="false" aria-controls="mv-frames-${index}">首尾帧 · 可选</button>
             <button class="primary" data-generate>生成视频</button>
-            <details data-frames><summary>首尾帧 · 可选</summary><div class="mv-frame-slots"></div></details>
+            <div class="mv-frame-slots" data-frames id="mv-frames-${index}" hidden></div>
           </section>
           <section class="mv-saved-settings" data-results hidden aria-labelledby="mv-results-${index}"><h4 id="mv-results-${index}">历史成片</h4><label>成片版本 <select data-history></select></label>
             <a class="icon-button" data-download download aria-label="下载 MP4" title="下载 MP4"><svg aria-hidden="true"><use href="#i-download" /></svg></a>
@@ -841,7 +843,7 @@
       if (pictures.some(img => !img.naturalWidth)) throw new Error("参考图仍在加载，请稍后重试。");
       const source = song || await storedBlob(savedSong.url);
       const songName = song?.name || savedSong.name;
-      const body = {max_shot: Number(shotMenu.querySelector('[aria-pressed="true"]').value),
+      const body = {strategy: strategy.value, max_shot: Number(shotMenu.value),
         instruction:get("prompt").value, seed:get("seed").value.trim(), song_name:songName,
         image_names:pictures.map(img => img.alt)};
       body.images = await Promise.all(pictures.map(async img => img.src.startsWith("data:") ? img.src : asDataURL(await storedBlob(img.src))));
@@ -851,6 +853,7 @@
       if (generation !== viewGeneration || location.hash !== hash) return;
       if (id) location.hash = `mv/${id}?version=${result.number}`;
       else {
+        get("version").replaceChildren(new Option("V" + result.number, result.number));
         displayBoard(result);
         get("result").hidden = false;
         updateBackToShots();

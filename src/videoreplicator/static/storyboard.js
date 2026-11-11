@@ -599,7 +599,7 @@ function renderStoryboard(record, story) {
   }
   let elapsed = 0;
   $("storyboard-result").innerHTML =
-    `<section class="panel storyboard-summary"><div class="section-heading"><div><h2>${esc(r.title)}</h2></div>${prompts.length > 1 ? `<button id="copy-all-prompts" class="icon-button" aria-label="复制全部提示词" title="复制全部提示词">${icon("copy")}</button>` : ""}</div><p class="summary">${esc(r.summary)}</p><div class="analysis-stats"><span>${r.clips.length} 段独立提示词</span><span>共 ${r.target_duration} 秒</span></div><details><summary>查看本次改写要求与场景描述</summary><h3>改写要求</h3><p class="preserve-text">${esc(story.instruction || "")}</p><h3>角色与场景</h3><p class="preserve-text" lang="en">${esc(r.continuity)}</p></details><p id="copy-status" class="muted" role="status" aria-live="polite"></p></section>` +
+    `<section class="panel storyboard-summary"><div class="section-heading"><div><h2>${esc(r.title)}</h2></div>${prompts.length > 1 ? `<button id="copy-all-prompts" class="icon-button" aria-label="复制全部提示词" title="复制全部提示词">${icon("copy")}</button>` : ""}</div><p class="summary">${esc(r.summary)}</p><div class="analysis-stats"><span>${r.clips.length} 段独立提示词</span><span>共 ${r.target_duration} 秒</span></div><details><summary>查看本次改写要求与场景描述</summary><h3>改写要求</h3><p class="preserve-text">${esc(story.instruction || "")}</p><h3>角色与场景</h3><p class="preserve-text" lang="en">${esc(r.continuity)}</p></details></section>` +
     r.clips
       .map((clip, i) => {
         const start = elapsed;
@@ -640,7 +640,6 @@ function renderStoryboard(record, story) {
 async function copyPrompt(text, message) {
   try {
     await navigator.clipboard.writeText(text);
-    if ($("copy-status")) $("copy-status").textContent = message;
     notice(message);
   } catch {
     $("copy-text").value = text;

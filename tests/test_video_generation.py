@@ -152,6 +152,39 @@ class VideoGenerationTest(unittest.TestCase):
         for job_id in ids:
             self.assertFalse((self.store.root / "jobs" / job_id).exists())
 
+    def test_delete_mv_version_and_confirm_last_record(self):
+        body = {"duration": 1, "max_shot": 1, "instruction": "", "pcm": "AAAA",
+                "images": ["data:image/png;base64,AAAA"]}
+        clips = [{"start": 0, "end": 1, "prompt": "test", "picture": 1}]
+        self.enterContext(patch("videoreplicator.web.generate_mv_prompt", return_value=clips))
+        first = self.api.post("/api/mv/storyboard", json=body).json()
+        owner = "/api/mv/records/" + first["record_id"]
+        versions = owner + "/versions"
+        second = self.api.post(versions, json={**body, "images": ["data:image/png;base64,AQID"]}).json()
+        kept = self.api.post(versions + "/1/clips/0/videos", json={}).json()
+        removed = self.api.post(versions + "/2/clips/0/videos", json={}).json()
+        self.assertEqual(self.api.delete(versions + "/2").status_code, 400)
+        self.assertEqual(self.api.get(owner).json()["number"], 2)
+        self.store.update_job(removed["id"], status="failed")
+        folder = self.store.root / "jobs" / removed["id"]
+        folder.mkdir(parents=True, exist_ok=True)
+        self.assertEqual(self.api.delete(versions + "/2").json()["next_version"], 1)
+        self.assertFalse(folder.exists())
+        self.assertEqual(self.api.get(second["images"][0]["url"]).status_code, 404)
+        self.assertEqual(self.api.get(first["song"]["url"]).status_code, 200)
+        self.assertEqual(self.api.get(first["images"][0]["url"]).status_code, 200)
+        self.assertEqual(self.api.get(versions + "/1/videos").json()[0]["id"], kept["id"])
+        self.assertEqual(self.api.get(versions + "/2/videos").json(), [])
+        self.assertEqual(self.api.post(versions, json=body).json()["number"], 3)
+        self.assertEqual(self.api.delete(versions + "/2?delete_if_last=true").status_code, 404)
+        self.assertEqual(self.api.delete(versions + "/3?delete_if_last=true").json()["next_version"], 1)
+        self.store.update_job(kept["id"], status="failed")
+        self.assertEqual(self.api.delete(versions + "/1").status_code, 400)
+        self.assertEqual(self.api.get(owner).json()["number"], 1)
+        self.assertIsNone(self.api.delete(versions + "/1?delete_if_last=true").json()["next_version"])
+        self.assertEqual(self.api.get(owner).status_code, 404)
+        self.assertEqual(self.api.get(first["song"]["url"]).status_code, 404)
+
     def test_socket_disconnect_then_download_same_job(self):
         movie = self.store.root / "source.mp4"
         subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=blue:s=64x64:d=1",

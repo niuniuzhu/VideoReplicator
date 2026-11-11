@@ -85,10 +85,16 @@ async function main() {
             mvName = JSON.parse(Buffer.concat(chunks)).name;
             result = {name:mvName};
           } else {
-            const number = Number(url.searchParams.get('version')) || mvVersions.length;
-            result = {id:'mv_test',name:mvName,number,snapshot:mvVersions[number-1],
-              versions:mvVersions.map((_,i)=>({number:i+1,created_at:created})).reverse()};
+            const number = Number(url.searchParams.get('version')) || mvVersions.at(-1).number;
+            result = {id:'mv_test',name:mvName,number,snapshot:mvVersions.find(v=>v.number===number),
+              versions:mvVersions.map(v=>({number:v.number,created_at:created})).reverse()};
           }
+        }
+        else if (req.method === 'DELETE' && /^\/api\/mv\/records\/mv_test\/versions\/\d+$/.test(url.pathname)) {
+          const number = Number(url.pathname.split('/').pop());
+          assert.equal(url.searchParams.get('delete_if_last'), mvVersions.length === 1 ? 'true' : null);
+          mvVersions.splice(mvVersions.findIndex(v=>v.number===number), 1);
+          result = {deleted:true, next_version:mvVersions.at(-1)?.number ?? null};
         }
         else if (url.pathname === '/api/mv/records/mv_test/versions/1/clips/1/videos') {
           const chunks = [];
@@ -117,7 +123,7 @@ async function main() {
           assert.equal(Buffer.from(body.pcm, 'base64').length, 32000);
           assert.equal(body.images.length, 2);
           const clips = [
-            {start:0,end:0.5,picture:1,prompt:'0–0.5s: <Picture 1> Push in.'},
+            {start:0,end:0.5,picture:1,plan:{entry:'开场',reason:'建立舞台空间'},prompt:'0–0.5s: <Picture 1> Push in.'},
             {start:0.5,end:1,picture:2,prompt:'0.5–1s: <Picture 2> Pull back.'}
           ];
           const images = body.images.map((uri,i) => {
@@ -127,7 +133,7 @@ async function main() {
           });
           const song = {url:'/api/mv/media/song',name:body.song_name};
           mvFiles.set(song.url,{type:'audio/wav',bytes:Buffer.from(body.song_data,'base64')});
-          result = {clips,images,song,instruction:body.instruction,max_shot:body.max_shot,seed:body.seed,
+          result = {clips,images,song,music_listening:{text:"独唱转为齐唱"},instruction:body.instruction,max_shot:body.max_shot,seed:body.seed,
             record_id:'mv_test',number:mvVersions.length+1,prompt:clips.map(clip => clip.prompt).join('\n')};
           mvVersions.push(result);
         }
@@ -339,6 +345,31 @@ async function main() {
         input.dispatchEvent(new Event('change'));
       })()`);
       const mvLayout = "[...document.querySelectorAll('.mv-song,#mv-prompt,.mv-settings')].map(e=>e.getBoundingClientRect().toJSON())";
+      const toolbar = await evaluate(`(() => {
+        const rect = selector => document.querySelector(selector).getBoundingClientRect().toJSON();
+        return ['.mv-settings', '#mv-strategy', '#mv-shot-menu', '#mv-seed-menu summary', '#mv-generate'].map(rect);
+      })()`);
+      const [settings, strategyField, durationField, seedField, generateButton] = toolbar;
+      const labelCenters = await evaluate(`['label[for="mv-strategy"]', '#mv-shot-label', '#mv-seed-label'].map(selector => {
+        const range = document.createRange();
+        range.selectNodeContents(document.querySelector(selector));
+        const rect = range.getBoundingClientRect();
+        return rect.top + rect.height / 2;
+      })`);
+      assert.equal(labelCenters[1], labelCenters[2]);
+      if (width !== 375) assert.equal(labelCenters[0], labelCenters[1]);
+      assert.equal(durationField.top, seedField.top);
+      if (width === 375) {
+        assert.ok(strategyField.bottom <= durationField.top);
+        assert.ok(seedField.bottom <= generateButton.top);
+        assert.equal(generateButton.width, settings.width);
+        await evaluate("document.querySelector('#mv-seed-menu summary').click()");
+        assert.ok(await evaluate("document.querySelector('#mv-seed-menu label').getBoundingClientRect().left >= 0 && document.querySelector('#mv-seed-menu label').getBoundingClientRect().right <= innerWidth"));
+        await evaluate("document.querySelector('#mv-seed-menu summary').click()");
+      } else {
+        assert.equal(strategyField.bottom, durationField.bottom);
+        assert.equal(seedField.bottom, generateButton.bottom);
+      }
       const centerOf = selector => evaluate(`(() => {
         const rect = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect();
         return {x:rect.x + rect.width / 2, y:rect.y + rect.height / 2};
@@ -347,8 +378,8 @@ async function main() {
       await until(`document.querySelectorAll('#mv-gallery img').length === ${width === 375 ? 9 : 2} && [...document.querySelectorAll('#mv-gallery img')].every(img => img.complete && img.naturalWidth > 0)`);
       assert.equal(await evaluate("document.getElementById('mv-image-count').textContent"), width === 375 ? '9 / 9' : '2 / 9');
       if (width === 1440) {
-        assert.equal(await evaluate("document.getElementById('mv-max-shot-value').textContent"), '15 秒');
-        await evaluate("document.querySelector('#mv-shot-menu summary').click(); document.querySelector('#mv-shot-menu button[value=\"10\"]').click()");
+        assert.equal(await evaluate("document.getElementById('mv-shot-menu').selectedOptions[0].textContent"), '15 秒');
+        await evaluate("document.getElementById('mv-shot-menu').value = '10'");
         failMVGeneration = true;
         await click('mv-generate');
         await until("document.querySelector('#mv-feedback a')?.hash === '#calls?job_id=mvtrace_failed'");
@@ -360,17 +391,25 @@ async function main() {
         assert.equal(await evaluate("document.querySelectorAll('#mv-output article [data-generate]').length"), 2);
         assert.equal(await evaluate("document.querySelector('#mv-output article:first-child [data-prompt-disclosure]').open"), true);
         assert.equal(await evaluate("document.querySelector('#mv-output article:nth-child(2) [data-prompt-disclosure]').open"), false);
+        assert.ok(await evaluate("document.querySelector('#mv-output article').textContent.includes('建立舞台空间')"));
+        await evaluate("document.querySelector('#mv-listening summary').click()");
+        assert.equal(await evaluate("document.querySelector('#mv-listening-text').innerText"), "独唱转为齐唱");
+        await evaluate("document.querySelector('#mv-listening summary').click()");
         await assertFillsTextColumn('#mv-output .h3-prompt');
         await cdp('Emulation.setDeviceMetricsOverride', { width: 375, height: 900, deviceScaleFactor: 1, mobile: false });
         await until("innerWidth === 375");
         await evaluate("document.querySelector('#mv-jumps button:first-child').click()");
         await until("document.querySelector('#mv-jumps button:first-child[aria-current=location]')");
-        await evaluate("document.getElementById('mv-jumps').scrollTo({left:0,behavior:'instant'}); document.getElementById('mv-jumps').dispatchEvent(new Event('scroll'))");
-        await sleep(100);
-        const jumpState = await evaluate(`(() => {const list=document.getElementById('mv-jumps');return {width:innerWidth,listWidth:list.clientWidth,scrollWidth:list.scrollWidth,prevHidden:document.getElementById('mv-jump-prev').hidden,prevDisabled:document.getElementById('mv-jump-prev').disabled,nextHidden:document.getElementById('mv-jump-next').hidden}})()`);
-        assert.ok(!jumpState.nextHidden && jumpState.prevDisabled, 'narrow jump index exposes next arrow at start: ' + JSON.stringify(jumpState));
-        await click('mv-jump-next');
-        await until("document.getElementById('mv-jumps').scrollLeft > 0 && !document.getElementById('mv-jump-prev').disabled && document.getElementById('mv-jump-next').disabled");
+        assert.equal(await evaluate("document.querySelectorAll('#mv-jump-prev, #mv-jump-next').length"), 0);
+        const scrollbarColor = "getComputedStyle(document.querySelector('#mv-jumps')).scrollbarColor";
+        await evaluate("document.querySelector('#mv-shot-nav').scrollIntoView({block:'center',behavior:'instant'})");
+        await cdp('Input.dispatchMouseEvent', {type:'mouseMoved', x:0, y:0});
+        const hiddenColor = await evaluate(scrollbarColor);
+        const hoverPoint = await evaluate("(() => {const r=document.querySelector('#mv-jumps').getBoundingClientRect();return {x:r.left+8,y:r.top+8}})()");
+        await cdp('Input.dispatchMouseEvent', {type:'mouseMoved', ...hoverPoint});
+        assert.notEqual(await evaluate(scrollbarColor), hiddenColor);
+        await cdp('Input.dispatchMouseEvent', {type:'mouseMoved', x:0, y:0});
+        assert.equal(await evaluate(scrollbarColor), hiddenColor);
         await cdp('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
         await evaluate("document.querySelector('#mv-jumps button:nth-child(2)').click()");
         assert.equal(await evaluate("document.activeElement.id"), "mv-shot-title-2");
@@ -381,15 +420,14 @@ async function main() {
         await until("document.activeElement.id === 'mv-version' && Math.abs(document.getElementById('mv-version').getBoundingClientRect().top) < 100");
         await evaluate("document.querySelector('#mv-output article:nth-child(2) [data-generate]').click()");
         await until("document.querySelector('#mv-output article:nth-child(2) [data-history]').value === 'mvvideo0'");
-        await evaluate("document.querySelector('#mv-output article [data-frames]').open = true");
+        await evaluate("document.querySelector('#mv-output article [data-frame-toggle]').click()");
         await until("document.querySelector('#mv-output article [data-choice] button:not(:disabled)')");
         assert.ok(await evaluate("document.querySelector('#mv-output article [data-choice] button').textContent.includes('使用分镜 2 的首帧')"));
-        assert.ok(await evaluate("document.querySelector('#mv-output article [data-frames] summary').textContent.includes('可选')"));
-        assert.ok(await evaluate("[...document.querySelectorAll('#mv-output article [data-frames] .mv-frame-slots > div')].every(slot => slot.querySelector('[data-choice]').getBoundingClientRect().height >= 96)"));
-        assert.ok(await evaluate("(() => {const empty=document.querySelector('#mv-output article [data-frames] [data-choice]:empty');return !!empty && getComputedStyle(empty, '::before').content.includes('未选择')})()"));
+        assert.ok(await evaluate("document.querySelector('#mv-output article [data-frame-toggle]').textContent.includes('可选')"));
+        assert.ok(await evaluate("(() => {const empty=document.querySelector('#mv-output article [data-frames] [data-choice]:empty');return !!empty && empty.getBoundingClientRect().height === 0})()"));
         await evaluate("document.querySelector('#mv-output article [data-choice] button').click()");
-        assert.equal(await evaluate("document.querySelector('#mv-output article [data-frames] summary').textContent"), "首尾帧 · 尾帧");
-        await evaluate("document.querySelector('#mv-output article [data-frames]').open = false");
+        assert.equal(await evaluate("document.querySelector('#mv-output article [data-frame-toggle]').textContent"), "首尾帧 · 已选尾帧");
+        await evaluate("document.querySelector('#mv-output article [data-frame-toggle]').click()");
         assert.equal(await evaluate("document.querySelector('#mv-output article:nth-child(2) [data-video-preview]').open"), false);
         assert.equal(await evaluate("document.querySelector('#mv-output article:nth-child(2) [data-download]').getAttribute('aria-label')"), '下载 MP4');
         assert.equal(await evaluate("document.querySelector('#mv-output article:nth-child(2) [data-delete-video]').getAttribute('aria-label')"), '删除此成片');
@@ -433,7 +471,7 @@ async function main() {
       assert.ok(centers.slice(1).every(([x,y], i) => x > centers[i][0] && y === 0), 'every subsequent photo opens to the right in the same row');
       assert.ok(opening.some(x => x > 1 && x < opening.at(-1) - 1), 'cards slide out across frames');
       await trackMotion();
-      await moveTo('#mv-max-shot-value');
+      await moveTo('#mv-shot-menu');
       const closing = await evaluate('window.mvMotion');
       assert.ok(closing.some(x => x < closing[0] - 1 && x > 1) && closing.at(-1) === 0, 'cards slide back into the stack');
       await moveTo('#mv-stack');
@@ -457,7 +495,7 @@ async function main() {
       for (const type of ['mousePressed','mouseReleased'])
         await cdp('Input.dispatchMouseEvent', {type, button:'left', clickCount:1, ...removePoint});
       assert.equal(await evaluate("document.querySelector('#mv-gallery img').alt"), 'second.png');
-      await moveTo('#mv-max-shot-value');
+      await moveTo('#mv-shot-menu');
       await until("!document.querySelector('#mv-images.expanded')");
       await click('mv-stack');
       await evaluate("document.querySelectorAll('#mv-gallery button').forEach(button => button.click())");
@@ -488,7 +526,15 @@ async function main() {
         await until("document.getElementById('mv-prompt').value === '' && !document.getElementById('mv-result').hidden");
         await cdp('Page.reload');
         await until("document.getElementById('mv-title')?.textContent === '改名' && document.getElementById('mv-version').value === '1'");
-        await click('mv-delete'); await click('confirm-delete');
+        await click('mv-delete-version');
+        assert.ok(await evaluate("document.getElementById('confirm-description').textContent.includes('V1')"));
+        await click('cancel-delete');
+        assert.equal(mvVersions.length, 2);
+        await click('mv-delete-version'); await click('confirm-delete');
+        await until("location.hash.endsWith('version=2') && document.getElementById('mv-version').options.length === 1 && document.getElementById('mv-prompt').value === '另一种运镜'");
+        await click('mv-delete-version');
+        assert.ok(await evaluate("document.getElementById('confirm-description').textContent.includes('整条 MV 制作记录')"));
+        await click('confirm-delete');
         await until("location.hash === '#mv' && document.getElementById('mv-list').textContent.includes('暂无')");
       }
       await cdp('Emulation.setEmulatedMedia', {features: [{name:'prefers-color-scheme', value:'light'}]});

@@ -8,11 +8,11 @@ import shutil
 import wave
 
 from . import media
+from .music_listening import saved_analysis
 from .storage import decode_job, identifier, now, process_lock
 
 
-def save_version(store, record_id, request, clips, max_upload_mb, *, create=False):
-    """Commit the record, original media and immutable generation result together."""
+def song_bytes(request, max_upload_mb):
     if request.song_data:
         if len(request.song_data) > (max_upload_mb * 1024**2 + 2) // 3 * 4:
             raise ValueError("歌曲超过上传大小上限")
@@ -27,15 +27,24 @@ def save_version(store, record_id, request, clips, max_upload_mb, *, create=Fals
             wav.setparams((1, 2, 16000, 0, "NONE", ""))
             wav.writeframes(base64.b64decode(request.pcm, validate=True))
         audio, mime = stream.getvalue(), "audio/wav"
+    return audio, mime
+
+
+def save_version(store, record_id, request, clips, max_upload_mb, *, create=False):
+    """Commit the record, original media and immutable generation result together."""
+    audio, mime = song_bytes(request, max_upload_mb)
     stamp = now()
     with store.connect() as con:
         con.execute("BEGIN IMMEDIATE")
         if record_id is None or create:
             record_id = record_id or identifier("mv")
             name = Path(request.song_name).stem.strip() or "MV 制作"
-            con.execute("INSERT INTO mv_records VALUES (?,?,?)", (record_id, name, stamp))
-        elif not con.execute("SELECT 1 FROM mv_records WHERE id=?", (record_id,)).fetchone():
+            con.execute("INSERT INTO mv_records(id,name,created_at) VALUES (?,?,?)", (record_id, name, stamp))
+        row = con.execute("UPDATE mv_records SET last_version=last_version+1 WHERE id=? RETURNING last_version",
+                          (record_id,)).fetchone()
+        if not row:
             raise KeyError("MV 制作记录已删除")
+        number = row[0]
 
         def save_media(data, media_type, name):
             digest = hashlib.sha256(data).hexdigest()
@@ -48,20 +57,19 @@ def save_version(store, record_id, request, clips, max_upload_mb, *, create=Fals
             header, encoded = uri.split(",", 1)
             name = request.image_names[i] if i < len(request.image_names) else f"参考图 {i+1}"
             images.append(save_media(base64.b64decode(encoded, validate=True), header[5:-7], name))
-        number = con.execute("SELECT COALESCE(MAX(number),0)+1 FROM mv_versions WHERE record_id=?",
-                             (record_id,)).fetchone()[0]
-        snapshot = {"song": song, "images": images, "instruction": request.instruction,
+        snapshot = {"strategy": request.strategy, "song": song, "images": images, "instruction": request.instruction,
                     "duration": request.duration, "max_shot": request.max_shot, "seed": request.seed,
                     "clips": clips, "prompt": "\n".join(c["prompt"] for c in clips)}
         con.execute("INSERT INTO mv_versions VALUES (?,?,?,?)",
                     (record_id, number, stamp, json.dumps(snapshot, ensure_ascii=False)))
+    snapshot["music_listening"] = saved_analysis(store.root, song["url"].split("/")[-1])
     return {"record_id": record_id, "number": number, **snapshot}
 
 
 def list_records(store):
     with store.connect() as con:
         return [dict(row) for row in con.execute("""
-            SELECT r.*, COUNT(v.number) AS versions, MAX(v.created_at) AS updated_at
+            SELECT r.id, r.name, r.created_at, COUNT(v.number) AS versions, MAX(v.created_at) AS updated_at
             FROM mv_records r JOIN mv_versions v ON v.record_id=r.id
             GROUP BY r.id ORDER BY updated_at DESC, r.id DESC""")]
 
@@ -69,7 +77,7 @@ def list_records(store):
 def get_record(store, record_id, version):
     with store.connect() as con:
         con.execute("BEGIN")
-        record = con.execute("SELECT * FROM mv_records WHERE id=?", (record_id,)).fetchone()
+        record = con.execute("SELECT id,name,created_at FROM mv_records WHERE id=?", (record_id,)).fetchone()
         if not record:
             raise KeyError("找不到 MV 制作记录")
         versions = [dict(row) for row in con.execute(
@@ -79,7 +87,9 @@ def get_record(store, record_id, version):
                                (record_id, number)).fetchone()
         if not selected:
             raise KeyError("找不到该分镜版本")
-        return {**dict(record), "versions": versions, "number": number, "snapshot": json.loads(selected[0])}
+        snapshot = json.loads(selected[0])
+        snapshot["music_listening"] = saved_analysis(store.root, snapshot["song"]["url"].split("/")[-1])
+        return {**dict(record), "versions": versions, "number": number, "snapshot": snapshot}
 
 
 def require_record(store, record_id):
@@ -138,28 +148,56 @@ def rename_record(store, record_id, name):
     return {"name": name}
 
 
-def delete_record(store, record_id):
+def delete_record(store, record_id, *, version=None, delete_if_last=False):
+    next_version = None
     with store.connect() as con:
         con.execute("BEGIN IMMEDIATE")
-        jobs = con.execute("SELECT id,status FROM jobs WHERE json_extract(request,'$.mv_record_id')=?",
-                           (record_id,)).fetchall()
+        if version is not None:
+            removed = con.execute("DELETE FROM mv_versions WHERE record_id=? AND number=?", (record_id, version))
+            if not removed.rowcount:
+                raise KeyError("找不到该分镜版本")
+            next_version = con.execute("SELECT MAX(number) FROM mv_versions WHERE record_id=?",
+                                       (record_id,)).fetchone()[0]
+            if next_version is None and not delete_if_last:
+                raise ValueError("当前只剩最后一个分镜版本，请刷新后确认删除整条制作记录")
+        job_version = version if next_version is not None else None
+        jobs = con.execute("""SELECT id,status FROM jobs WHERE json_extract(request,'$.mv_record_id')=?
+            AND (? IS NULL OR json_extract(request,'$.version')=?)""", (record_id, job_version, job_version)).fetchall()
         if any(job["status"] in ("queued", "running") for job in jobs):
-            raise ValueError("请等待该记录的视频任务完成后再删除")
+            raise ValueError("请等待相关视频任务完成后再删除")
+        folders = [store.resolve("jobs/" + job["id"]) for job in jobs]
+        if any(folder.parent != (store.root / "jobs").resolve() for folder in folders):
+            raise ValueError("成片目录无效")
         con.executemany("DELETE FROM jobs WHERE id=?", [(job["id"],) for job in jobs])
-        if not con.execute("DELETE FROM mv_records WHERE id=?", (record_id,)).rowcount:
+        if next_version is not None:
+            con.execute("""WITH used(url) AS (
+                SELECT j.value FROM mv_versions v, json_tree(v.snapshot) j
+                    WHERE v.record_id=? AND j.key='url'
+                UNION SELECT j.value FROM jobs t, json_tree(t.request) j
+                    WHERE json_extract(t.request,'$.mv_record_id')=? AND j.key='url')
+                DELETE FROM mv_media WHERE record_id=? AND '/api/mv/records/' || record_id || '/media/' || digest
+                    NOT IN (SELECT url FROM used)""", (record_id, record_id, record_id))
+        elif not con.execute("DELETE FROM mv_records WHERE id=?", (record_id,)).rowcount:
             raise KeyError("找不到 MV 制作记录")
-    for job in jobs:
-        folder = store.resolve("jobs/" + job["id"])
+    pending = False
+    for folder in folders:
         if folder.is_dir():
-            shutil.rmtree(folder)
-    traces = store.resolve("mv-calls/" + record_id)
-    for trace in traces.glob("mvtrace_*"):
-        # A version request already in flight may still need its diagnostics after deletion.
-        with process_lock(trace / "active.lock") as idle:
-            if not idle:
-                continue
-        shutil.rmtree(trace)
-    return {"deleted": True}
+            try:
+                shutil.rmtree(folder)
+            except OSError:
+                pending = True
+    if next_version is None:
+        traces = store.resolve("mv-calls/" + record_id)
+        for trace in traces.glob("mvtrace_*"):
+            # A version request already in flight may still need its diagnostics after deletion.
+            with process_lock(trace / "active.lock") as idle:
+                if not idle:
+                    continue
+            try:
+                shutil.rmtree(trace)
+            except OSError:
+                pending = True
+    return {"deleted": True, "next_version": next_version, "cleanup_pending": pending}
 
 
 def get_media(store, record_id, digest):

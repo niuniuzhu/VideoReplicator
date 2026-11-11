@@ -20,6 +20,7 @@ summary {
   touch-action: manipulation;
 }
 button {
+  font-size: var(--text-label);
   cursor: pointer;
   transition:
     background var(--motion),
@@ -362,7 +363,8 @@ select {
   min-height: var(--target);
   font-size: var(--text-label);
 }
-select {
+select,
+.mv-value-control {
   appearance: none;
   min-height: 36px;
   padding: 5px 32px 5px 10px;
@@ -371,6 +373,40 @@ select {
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 14 14'%3E%3Cpath d='m2.5 5 4.5 4.5L11.5 5' fill='none' stroke='%2372838d' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
   background-repeat: no-repeat;
   background-position: right 10px center;
+}
+@supports (appearance: base-select) {
+  select, select::picker(select) { appearance: base-select; }
+  select { align-items: center; cursor: pointer; }
+  select::picker-icon { display: none; }
+  select::picker(select) {
+    margin-block: var(--space-1);
+    min-inline-size: max(anchor-size(width), 8rem);
+    max-inline-size: calc(100vw - var(--space-4));
+    max-block-size: min(22rem, 50dvh);
+    overflow-y: auto;
+    padding: var(--space-1);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--card);
+    color: var(--ink);
+    box-shadow: var(--shadow);
+    font: var(--text-label)/1.4 var(--font-ui);
+  }
+  select option {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    min-height: var(--target);
+    padding: var(--space-2) var(--space-3);
+    border-radius: var(--radius-control);
+    white-space: normal;
+    overflow-wrap: anywhere;
+    cursor: pointer;
+  }
+  select option:checked, select option:hover { background: var(--surface-subtle); }
+  select option:focus-visible { outline: 2px solid var(--brand); outline-offset: -2px; }
+  select option::checkmark { order: 1; margin-inline-start: auto; color: var(--brand); }
+  select:disabled, select option:disabled { color: var(--muted); cursor: default; }
 }
 @media (pointer: coarse) {
   select { min-height: var(--target); }
@@ -766,11 +802,21 @@ tr:last-child td {
   display: none;
 }
 #notice {
+  position: fixed;
+  z-index: 20;
+  bottom: max(var(--space-5), env(safe-area-inset-bottom));
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: min(32rem, calc(100% - 2 * var(--space-4)));
+  pointer-events: none;
+  overflow-wrap: anywhere;
+  box-shadow: var(--shadow);
+  color: var(--ink);
   border: 1px solid var(--control-line);
   background: var(--tint);
-  padding: 12px 18px;
+  padding: var(--space-3) var(--space-4);
   border-radius: var(--radius-control);
-  margin-bottom: var(--space-6);
   font-size: var(--text-label);
   white-space: pre-wrap;
 }
@@ -1295,10 +1341,6 @@ textarea::placeholder {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.storyboard-summary #copy-status {
-  margin: 10px 0 0;
-  color: var(--brand);
-}
 .clip-meta { margin: var(--space-2) 0 var(--space-3); }
 .clip-actions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); margin-bottom: var(--space-4); }
 .clip-actions [role="status"]:empty { display: none; }
@@ -1316,7 +1358,7 @@ textarea::placeholder {
   overflow: visible;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  font: var(--text-label)/1.85 var(--font-mono);
+  font: var(--text-body)/1.85 var(--font-mono);
   border: 1px solid var(--line);
   margin: 0;
   background: var(--bg);
@@ -1359,7 +1401,6 @@ textarea::placeholder {
   }
   .prompt-card .h3-prompt {
     padding: 14px;
-    font-size: var(--text-body);
   }
   .detail-tabs {
     gap: var(--space-5);
@@ -1443,10 +1484,7 @@ dialog h2 {
 }
 @media (max-width: 520px) {
   input,
-  select,
-  textarea,
-  .asset-quality label,
-  .scene-view-control label {
+  textarea {
     font-size: var(--text-body);
   }
   .rewrite-brief .muted {

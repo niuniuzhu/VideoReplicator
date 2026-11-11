@@ -76,3 +76,13 @@ model = "Pika_Flex_Ref2VA_FirstLast"
 api_key = ""
 api_key_env = "VIDEOREPLICATOR_VIDEO_KEY"
 timeout_seconds = 180
+
+[models.gemini]
+base_url = "https://generativelanguage.googleapis.com/v1beta"
+model = "gemini-3.8-flash"
+endpoint = "models/gemini-3.8-flash:generateContent"
+protocol = "generateContent"
+api_key = ""
+api_key_env = "GEMINI_API_KEY"
+system_prompt_file = "prompts/music-listening.txt"
+timeout_seconds = 180
