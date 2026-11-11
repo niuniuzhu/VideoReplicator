@@ -53,9 +53,13 @@ def copy_stream(source, destination, limit):
     return digest.hexdigest()
 
 
-def download(url, destination, limit):
+def is_video_url(url):
     parsed = urlsplit(url)
-    if parsed.scheme not in ("http", "https") or not parsed.netloc or parsed.username:
+    return parsed.scheme in ("http", "https") and bool(parsed.netloc) and not parsed.username
+
+
+def download(url, destination, limit):
+    if not is_video_url(url):
         raise ValueError("只支持无内嵌凭据的 HTTP(S) 视频直链")
     size, digest, started = 0, hashlib.sha256(), time.monotonic()
     with httpx.Client(follow_redirects=True, max_redirects=5, timeout=60) as client:
@@ -78,6 +82,14 @@ def download(url, destination, limit):
 def ffmpeg_input(path, app, start=0):
     return [app.ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
             "-ss", str(start), "-protocol_whitelist", "file,pipe", "-i", str(path)]
+
+
+def motion_tail(path, app):
+    duration = float(run([app.ffprobe, "-v", "error", "-select_streams", "v:0", "-show_entries",
+                          "stream=duration", "-of", "csv=p=0", str(path)]).strip())
+    return run(ffmpeg_input(path, app, max(0, duration - 1)) + [
+        "-map", "0:v:0", "-an", "-t", "1", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+        "-movflags", "frag_keyframe+empty_moov+default_base_moof", "-bf", "0", "-f", "mp4", "pipe:1"])
 
 
 def video_clip(path, output, app, start, duration):

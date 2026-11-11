@@ -9,7 +9,7 @@ import httpx
 
 from videoreplicator.config import Config, initialize
 from videoreplicator.models import ModelClient
-from videoreplicator.storage import Store, write_json
+from videoreplicator.storage import Store, process_lock, write_json
 from videoreplicator.web import create_app
 
 
@@ -124,6 +124,14 @@ class ContractTests(unittest.TestCase):
         self.assertEqual(page['items'], [{'id': 'call_test', 'status': 'interrupted',
                                         'started_at': '2026-01-01', 'job_id': job['id']}])
         self.assertEqual(json.loads(path.read_text())['status'], 'running')
+
+    def test_mv_call_with_released_process_lock_is_interrupted(self):
+        folder = self.store.root / 'mv-calls/mv_test/mvtrace_test'
+        write_json(folder / 'calls/call_test.json', {'id':'call_test', 'status':'running', 'started_at':'2026-01-01'})
+        with process_lock(folder / 'active.lock') as acquired:
+            self.assertTrue(acquired)
+            self.assertEqual(self.store.calls('mvtrace_test', status='running')['total'], 1)
+        self.assertEqual(self.store.calls(status='interrupted')['items'][0]['mv_record_id'], 'mv_test')
 
     def test_model_logs_redact_secrets_preserve_response_and_validation_failure(self):
         self.config.models['vision'] = {'base_url': 'https://mock.test/v1', 'api_key': 'secret-key'}

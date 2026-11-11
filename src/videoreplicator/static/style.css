@@ -1831,3 +1831,7 @@ dialog h2 {
 summary.more-icon { display: inline-flex; list-style: none; }
 summary.more-icon::-webkit-details-marker { display: none; }
 details[open] > summary.more-icon { color: var(--brand); background: var(--tint); }
+
+.call-filters { display: flex; flex-wrap: wrap; align-items: end; gap: var(--space-3); margin-bottom: var(--space-4); }
+.call-filters input, .call-filters select { max-width: 100%; }
+.call-filters input[type="checkbox"] { width: auto; }

@@ -43,11 +43,15 @@ const names = {
   failed: "失败",
   interrupted: "已中断",
 };
-const roles = { vision: "视觉分析", asr: "语音识别", rewrite: "故事与分镜", image: "资产生图" };
+const roles = { vision: "视觉分析", asr: "语音识别", rewrite: "故事与分镜", image: "资产生图", video: "视频生成" };
 const badge = (s) =>
   `<span class="badge ${esc(s)}">${esc(names[s] || s)}</span>`;
+function callsHref(scope, id) {
+  return "#calls?" + new URLSearchParams({[scope]: id});
+}
 function jobLogRow(job, message, actions = "", expandable = false) {
   const error = job.error ? `<div class="job-log-error">${esc(job.error)}</div>` : "";
+  actions += ` <a href="${esc(callsHref("job_id", job.id))}">查看调用</a>`;
   const controls = actions ? `<div class="job-log-actions">${actions}</div>` : "";
   const content = expandable && error
     ? `<details data-attempt="${esc(job.id)}"><summary>${esc(message)}</summary>${error}${controls}</details>`
@@ -93,12 +97,15 @@ async function api(path, options = {}) {
   } catch {
     throw new Error("服务返回了无法读取的结果，请检查本地服务。");
   }
-  if (!r.ok)
-    throw new Error(
+  if (!r.ok) {
+    const error = new Error(
       typeof body.detail === "string"
         ? body.detail
         : JSON.stringify(body.detail),
     );
+    error.callTrace = r.headers.get("X-Call-Trace");
+    throw error;
+  }
   return body;
 }
 const post = (path, body = {}) =>
@@ -373,7 +380,7 @@ async function route() {
     ? hash.slice(6).split("?")[0]
     : null;
   const leavingDetail = state.view === "detail";
-  state.view = videoId ? "detail" : hash === "mv" || hash.startsWith("mv/") ? "mv" : hash === "calls" ? "calls" : "library";
+  state.view = videoId ? "detail" : hash === "mv" || hash.startsWith("mv/") ? "mv" : (hash === "calls" || hash.startsWith("calls?")) ? "calls" : "library";
   const titles = { library: "视频库", mv: "MV制作", detail: "视频分析", calls: "模型调用记录" };
   document.title = titles[state.view] + " · VideoReplicator";
   for (const view of Object.keys(titles)) {
@@ -390,7 +397,15 @@ async function route() {
     if (leavingDetail && typeof setRewriteAnalysis === "function") setRewriteAnalysis(null);
     if (state.view === "library") await refreshLibrary();
     else if (state.view === "mv") await window.openMVView(hash);
-    else if (state.view === "calls") await refreshCalls();
+    else if (state.view === "calls") {
+      const params = new URLSearchParams(hash.split("?")[1]);
+      const scope = ["job_id", "round_id", "mv_record_id"].find(key => params.has(key)) || "job_id";
+      $("call-scope").value = scope;
+      $("call-owner").value = params.get(scope) || "";
+      $("call-status").value = params.get("status") || "";
+      state.callPage = 1;
+      await refreshCalls();
+    }
     else if (state.view === "detail") {
       const video = await api("/records/" + encodeURIComponent(videoId));
       if (generation !== state.version) return;
@@ -610,7 +625,19 @@ function detailTab(tab) {
 $("tab-result").onclick = () => detailTab("result");
 $("tab-round-calls").onclick = () => detailTab("calls");
 $("tab-storyboard").onclick = () => detailTab("storyboard");
+const videoStages = {submit:"提交", poll:"轮询", download:"下载"};
 function renderCalls(target, data) {
+  if (target.id === "all-calls" && !$("call-expand-polls").checked) {
+    const polls = new Map();
+    data = {...data, items: data.items.flatMap(call => {
+      if (call.tag !== "poll" || call.role !== "video" || call.status !== "succeeded") return [call];
+      const first = polls.get(call.job_id);
+      if (first) { first.pollCount++; return []; }
+      const row = {...call, pollCount:1};
+      polls.set(call.job_id, row);
+      return [row];
+    })};
+  }
   const signature = JSON.stringify(data.items);
   if (target.dataset.signature === signature) return;
   target.dataset.signature = signature;
@@ -620,7 +647,7 @@ function renderCalls(target, data) {
         "开始分析后，可以在这里查看每次请求的状态、耗时和返回结果。",
         "clock",
       )
-    : `<div class="table-wrap"><table class="call-table"><thead><tr><th>阶段 / 模型</th><th>开始时间</th><th>状态</th><th>耗时</th><th>Token 用量</th><th></th></tr></thead><tbody>${data.items.map((c) => `<tr><td><div class="call-model">${roles[c.role] || esc(c.role)}</div>${c.source ? `<a class="call-source" href="#video/${esc(c.source.id)}">${esc(c.source.name)}</a>` : ""}<div class="call-secondary">${esc(c.model)} · 第 ${c.attempt} 次请求</div></td><td><span class="call-mobile-label">开始时间</span>${date(c.started_at)}</td><td>${badge(c.status)}${c.http_status >= 400 ? `<div class="call-secondary">HTTP ${c.http_status}</div>` : ""}</td><td><span class="call-mobile-label">耗时</span>${c.elapsed_seconds == null ? "—" : c.elapsed_seconds.toFixed(1) + "s"}</td><td><span class="call-mobile-label">Token</span>${c.usage?.total_tokens ?? "—"}</td><td><button class="icon-button" data-call="${esc(c.id)}" data-job="${esc(c.job_id)}" aria-label="查看${esc(roles[c.role] || c.role)}调用详情" title="查看调用详情">${icon("eye")}</button></td></tr>`).join("")}</tbody></table></div>`;
+    : `<div class="table-wrap"><table class="call-table"><thead><tr><th>阶段 / 模型</th><th>开始时间</th><th>状态</th><th>耗时</th><th>Token 用量</th><th></th></tr></thead><tbody>${data.items.map((c) => `<tr><td><div class="call-model">${roles[c.role] || esc(c.role)}</div>${c.source ? `<a class="call-source" href="#video/${esc(c.source.id)}">${esc(c.source.name)}</a>` : ""}<div class="call-secondary">${esc(c.model)} · ${esc(videoStages[c.tag] || c.tag || "请求")}${c.pollCount > 1 ? " · 本页 " + c.pollCount + " 次轮询" : " · 第 " + c.attempt + " 次请求"}</div></td><td><span class="call-mobile-label">开始时间</span>${date(c.started_at)}</td><td>${badge(c.status)}${c.http_status >= 400 ? `<div class="call-secondary">HTTP ${c.http_status}</div>` : ""}</td><td><span class="call-mobile-label">耗时</span>${c.elapsed_seconds == null ? "—" : c.elapsed_seconds.toFixed(1) + "s"}</td><td><span class="call-mobile-label">Token</span>${c.usage?.total_tokens ?? "—"}</td><td><button class="icon-button" data-call="${esc(c.id)}" data-job="${esc(c.job_id)}" aria-label="查看${esc(roles[c.role] || c.role)}调用详情" title="查看调用详情">${icon("eye")}</button></td></tr>`).join("")}</tbody></table></div>`;
   delegateClicks(target, {
     "[data-call]": (b) =>
       action(b, async () => {
@@ -635,9 +662,24 @@ function renderCalls(target, data) {
   });
 }
 const callSources = new Map();
+let callsSequence = 0;
+$("call-filter").onsubmit = event => {
+  event.preventDefault();
+  const params = new URLSearchParams();
+  const owner = $("call-owner").value.trim();
+  if (owner) params.set($("call-scope").value, owner);
+  if ($("call-status").value) params.set("status", $("call-status").value);
+  location.hash = "calls" + (params.size ? "?" + params : "");
+};
+$("call-expand-polls").onchange = () => action(null, refreshCalls);
 async function refreshCalls() {
-  const data = await api("/calls?page=" + state.callPage);
+  const sequence = ++callsSequence;
+  const hash = location.hash;
+  const params = new URLSearchParams(hash.split("?")[1]);
+  params.set("page", state.callPage);
+  const data = await api("/calls?" + params);
   for (const call of data.items) {
+    if (call.job_id.startsWith("mvtrace_")) continue;
     if (callSources.has(call.job_id)) {
       call.source = callSources.get(call.job_id);
       continue;
@@ -657,6 +699,7 @@ async function refreshCalls() {
       /* A removed source must not hide its call log. */
     }
   }
+  if (sequence !== callsSequence || location.hash !== hash) return;
   state.callPage = data.page;
   renderCalls($("all-calls"), data);
   $("call-info").textContent = `共 ${data.total} 次调用`;
@@ -678,6 +721,7 @@ async function refreshRoundCalls() {
     renderCalls($("round-call-list"), { items: [] });
     return;
   }
+  $("round-calls-link").href = callsHref("round_id", id);
   const page = roundCallPage;
   const data = await api("/rounds/" + id + "/calls?page=" + page);
   if (state.round?.id !== id || roundCallPage !== page) return;

@@ -81,6 +81,9 @@
           <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z" />
           <circle cx="12" cy="12" r="3" />
         </symbol>
+        <symbol id="i-download" viewBox="0 0 24 24">
+          <path d="M12 3v12m-5-5 5 5 5-5M4 17v4h16v-4" />
+        </symbol>
       </defs>
     </svg>
     <a class="skip-link" href="#main">跳到主要内容</a>
@@ -272,6 +275,7 @@
               <button id="mv-jump-next" class="icon-button secondary" type="button" aria-label="向后浏览分镜" title="向后浏览分镜" disabled hidden><svg aria-hidden="true"><use href="#i-next" /></svg></button>
             </div>
           </nav>
+          <a id="mv-calls-link" href="#calls">查看此 MV 的调用记录</a>
           <div id="mv-output"></div>
           <button id="mv-back-to-shots" class="icon-button secondary" type="button" aria-label="返回分镜导航" title="返回分镜导航" hidden><svg aria-hidden="true"><use href="#i-up" /></svg></button>
         </section>
@@ -317,6 +321,7 @@
         </div>
         <section id="analysis-result" class="panel"></section>
         <section id="round-calls" hidden>
+          <a id="round-calls-link" href="#calls">在调用记录中查看本轮</a>
           <div id="round-call-list"></div>
           <div id="round-call-pages" class="pagination" hidden>
             <span id="round-call-info"></span>
@@ -504,6 +509,7 @@
                       <div id="storyboard-result"></div>
                       <details id="rewrite-call-details" class="panel" hidden>
                         <summary>本次分镜的模型调用</summary>
+                        <a id="rewrite-calls-link" href="#calls">查看此任务的全部调用</a>
                         <div id="rewrite-calls"></div>
                       </details>
                     </section>
@@ -528,6 +534,13 @@
             <svg aria-hidden="true"><use href="#i-refresh" /></svg>
           </button>
         </div>
+        <form id="call-filter" class="call-filters">
+          <label>关联范围 <select id="call-scope"><option value="job_id">任务或跟踪</option><option value="round_id">分析轮次</option><option value="mv_record_id">MV 制作记录</option></select></label>
+          <label>关联 ID <input id="call-owner" placeholder="留空查看全部" /></label>
+          <label>调用状态 <select id="call-status"><option value="">全部</option><option value="failed">失败</option><option value="running">处理中</option><option value="succeeded">已完成</option><option value="interrupted">已中断</option></select></label>
+          <button type="submit" class="secondary">筛选</button>
+          <label><input type="checkbox" id="call-expand-polls" /> 展开本页重复轮询</label>
+        </form>
         <div id="all-calls"></div>
         <div class="pagination">
           <span id="call-info" class="muted"></span>

@@ -1,8 +1,10 @@
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from itertools import chain
 import json
 import os
 from pathlib import Path
+import hashlib
 import sqlite3
 import uuid
 
@@ -230,66 +232,85 @@ class Store:
         with self.connect() as con:
             return [json.loads(r[0]) for r in con.execute(query + " ORDER BY created_at DESC", args)]
 
-    def enqueue(self, kind, request, retry_of=None):
+    def enqueue(self, kind, request, retry_of=None, *, frame_images=()):
         with self.connect() as con:
             if kind == "video_generation":
                 con.execute("BEGIN IMMEDIATE")
-                if "mv_record_id" in request:
-                    owner = (request["mv_record_id"], request["version"])
-                    row = con.execute("SELECT snapshot FROM mv_versions WHERE record_id=? AND number=?", owner).fetchone()
-                    if not row:
-                        raise KeyError("MV 分镜版本不存在")
-                    if not 0 <= request["clip_index"] < len(json.loads(row[0])["clips"]):
-                        raise ValueError("分镜序号无效")
-                    lookup = "json_extract(request,'$.mv_record_id')=? AND json_extract(request,'$.version')=?"
-                else:
-                    owner = (request["storyboard_id"],)
-                    board = con.execute("SELECT parent_id FROM records WHERE kind='storyboard' AND id=?", owner).fetchone()
-                    if not board or board[0] != request["story_id"]:
-                        raise KeyError("分镜版本不存在")
-                    lookup = "json_extract(request,'$.storyboard_id')=?"
-                if con.execute(f"""SELECT 1 FROM jobs WHERE kind=? AND status IN ('queued','running')
-                        AND {lookup} AND json_extract(request,'$.clip_index')=?""",
-                        (kind, *owner, request["clip_index"])).fetchone():
-                    raise ValueError("此片段已有视频生成任务正在处理")
-            if kind in ("story", "rewrite", "asset"):
+                self._require_available_clip(con, request)
+            elif kind in ("story", "rewrite", "asset"):
                 con.execute("BEGIN IMMEDIATE")
-                owner_kind = "analysis" if kind == "story" else "story"
-                owner_key = owner_kind + "_id"
-                owner = request[owner_key]
-                for index, gid in request.get("selected_scene_groups", {}).items():
-                    row = con.execute("SELECT payload FROM records WHERE kind='scene_group' AND id=? AND parent_id=?",
-                                      (gid,owner)).fetchone()
-                    if not row or json.loads(row[0])["asset_index"] != int(index):
-                        raise ValueError("分镜引用的候选组已删除，请重新生成")
-                for key, image_id in request.get("selected_images", {}).items():
-                    row = con.execute("SELECT payload FROM records WHERE kind='asset' AND id=? AND parent_id=?",
-                                      (image_id, owner)).fetchone()
-                    if not row:
-                        raise ValueError("参考图已删除，请重新生成")
-                    image = json.loads(row[0])
-                    if image_key(image["asset_index"], image.get("view_index", 0)) != key:
-                        raise ValueError("参考图与资产视角不匹配")
-                if not con.execute("SELECT id FROM records WHERE id=? AND kind=?", (owner, owner_kind)).fetchone():
-                    raise KeyError("上级记录不存在")
-                if con.execute("""SELECT id FROM jobs WHERE kind=? AND json_extract(request, ?)=? AND json_extract(request, '$.asset_index') IS ?
-                        AND status IN ('queued','running')""",
-                        (kind, "$." + owner_key, owner, request.get("asset_index"))).fetchone():
-                    raise ValueError("已有相同类型的任务在排队或处理中")
-            if kind == "asset" and request.get("generate_set") and not request.get("group_id"):
-                parent = json.loads(con.execute("SELECT payload FROM records WHERE id=?", (owner,)).fetchone()[0])
-                index = request["asset_index"]
-                count = len(parent.get("scene_views", {}).get(str(index), []))
-                prefix = list(request.get("selected_images", {}).values())
-                group_id = self._new_scene_group(con, owner, index, prefix, count, now())
-                request = {**request, "group_id": group_id}
-            elif kind == "asset" and request.get("group_id"):
-                group = con.execute("SELECT payload FROM records WHERE id=? AND parent_id=? AND kind='scene_group'",
-                                    (request["group_id"], owner)).fetchone()
-                if not group or len(json.loads(group[0])["images"]) != request.get("view_index", 0):
-                    raise ValueError("候选组已删除或该视角已生成")
+                self._validate_story_job(con, kind, request)
+                if kind == "asset":
+                    request = self._prepare_asset_group(con, request)
+            for role, name, mime, data, source in frame_images:
+                digest = hashlib.sha256(data).hexdigest()
+                owner = request["mv_record_id"]
+                con.execute("INSERT OR IGNORE INTO mv_media VALUES (?,?,?,?)", (owner, digest, mime, data))
+                request[role] = {"url": f"/api/mv/records/{owner}/media/{digest}", "name": name, **source}
             job_id = self._insert_job(con, kind, request, retry_of)
         return self.job(job_id)
+
+    @staticmethod
+    def _require_available_clip(con, request):
+        if "mv_record_id" in request:
+            owner = (request["mv_record_id"], request["version"])
+            row = con.execute("SELECT snapshot FROM mv_versions WHERE record_id=? AND number=?", owner).fetchone()
+            if not row:
+                raise KeyError("MV 分镜版本不存在")
+            if not 0 <= request["clip_index"] < len(json.loads(row[0])["clips"]):
+                raise ValueError("分镜序号无效")
+            lookup = "json_extract(request,'$.mv_record_id')=? AND json_extract(request,'$.version')=?"
+        else:
+            owner = (request["storyboard_id"],)
+            board = con.execute("SELECT parent_id FROM records WHERE kind='storyboard' AND id=?", owner).fetchone()
+            if not board or board[0] != request["story_id"]:
+                raise KeyError("分镜版本不存在")
+            lookup = "json_extract(request,'$.storyboard_id')=?"
+        if con.execute(f"""SELECT 1 FROM jobs WHERE kind=? AND status IN ('queued','running')
+                AND {lookup} AND json_extract(request,'$.clip_index')=?""",
+                ("video_generation", *owner, request["clip_index"])).fetchone():
+            raise ValueError("此片段已有视频生成任务正在处理")
+
+    @staticmethod
+    def _validate_story_job(con, kind, request):
+        owner_kind = "analysis" if kind == "story" else "story"
+        owner_key = owner_kind + "_id"
+        owner = request[owner_key]
+        for index, gid in request.get("selected_scene_groups", {}).items():
+            row = con.execute("SELECT payload FROM records WHERE kind='scene_group' AND id=? AND parent_id=?",
+                              (gid,owner)).fetchone()
+            if not row or json.loads(row[0])["asset_index"] != int(index):
+                raise ValueError("分镜引用的候选组已删除，请重新生成")
+        for key, image_id in request.get("selected_images", {}).items():
+            row = con.execute("SELECT payload FROM records WHERE kind='asset' AND id=? AND parent_id=?",
+                              (image_id, owner)).fetchone()
+            if not row:
+                raise ValueError("参考图已删除，请重新生成")
+            image = json.loads(row[0])
+            if image_key(image["asset_index"], image.get("view_index", 0)) != key:
+                raise ValueError("参考图与资产视角不匹配")
+        if not con.execute("SELECT id FROM records WHERE id=? AND kind=?", (owner, owner_kind)).fetchone():
+            raise KeyError("上级记录不存在")
+        if con.execute("""SELECT id FROM jobs WHERE kind=? AND json_extract(request, ?)=? AND json_extract(request, '$.asset_index') IS ?
+                AND status IN ('queued','running')""",
+                (kind, "$." + owner_key, owner, request.get("asset_index"))).fetchone():
+            raise ValueError("已有相同类型的任务在排队或处理中")
+
+    def _prepare_asset_group(self, con, request):
+        owner = request["story_id"]
+        if request.get("generate_set") and not request.get("group_id"):
+            parent = json.loads(con.execute("SELECT payload FROM records WHERE id=?", (owner,)).fetchone()[0])
+            index = request["asset_index"]
+            count = len(parent.get("scene_views", {}).get(str(index), []))
+            prefix = list(request.get("selected_images", {}).values())
+            group_id = self._new_scene_group(con, owner, index, prefix, count, now())
+            request = {**request, "group_id": group_id}
+        elif request.get("group_id"):
+            group = con.execute("SELECT payload FROM records WHERE id=? AND parent_id=? AND kind='scene_group'",
+                                (request["group_id"], owner)).fetchone()
+            if not group or len(json.loads(group[0])["images"]) != request.get("view_index", 0):
+                raise ValueError("候选组已删除或该视角已生成")
+        return request
 
     @staticmethod
     def _insert_job(con, kind, request, retry_of=None):
@@ -521,7 +542,26 @@ class Store:
                     item["busy"] |= status in ("queued", "running")
         return {"items": items, "total": total, "page": page, "page_size": page_size, "pages": pages}
 
-    def calls(self, job_id=None, page=1, page_size=20, *, round_id=None):
+    def call_folder(self, owner):
+        if owner.startswith("mvtrace_") and owner[8:].isalnum():
+            folder = next((self.root / "mv-calls").glob("*/" + owner), None)
+            if folder is None:
+                raise KeyError("调用跟踪记录不存在")
+            return folder
+        self.job(owner)
+        return self.resolve("jobs/" + owner)
+
+    def call_state(self, folder, entry):
+        if entry["status"] == "running":
+            if folder.name.startswith("mvtrace_"):
+                with process_lock(folder / "active.lock") as idle:
+                    if idle:
+                        entry["status"] = "interrupted"
+            elif self.job(folder.name)["status"] not in ("running", "queued"):
+                entry["status"] = "interrupted"
+        return entry
+
+    def calls(self, job_id=None, page=1, page_size=20, *, round_id=None, mv_record_id=None, status=None):
         if page < 1 or not 1 <= page_size <= 100:
             raise ValueError("分页参数无效")
         if round_id:
@@ -537,17 +577,33 @@ class Store:
                         OR json_extract(request,'$.story_id') IN (SELECT id FROM stories)""", (round_id, round_id)).fetchall()
             paths = (p for row in rows for p in (self.root / "jobs" / row["id"] / "calls").glob("*.json"))
         elif job_id:
-            self.job(job_id)
-            paths = (self.root / "jobs" / job_id / "calls").glob("*.json")
+            paths = (self.call_folder(job_id) / "calls").glob("*.json")
+        elif mv_record_id:
+            with self.connect() as con:
+                jobs = con.execute("""SELECT id FROM jobs WHERE kind='video_generation'
+                                      AND json_extract(request,'$.mv_record_id')=?""", (mv_record_id,)).fetchall()
+            traces = (p for p in (self.root / "mv-calls").glob("*") if p.name == mv_record_id)
+            paths = chain((p for job in jobs for p in (self.root / "jobs" / job["id"] / "calls").glob("*.json")),
+                          (p for trace in traces for p in trace.glob("*/calls/*.json")))
         else:
-            paths = self.root.glob("jobs/*/calls/*.json")
+            paths = chain(self.root.glob("jobs/*/calls/*.json"), self.root.glob("mv-calls/*/*/calls/*.json"))
         entries = []
         for path in paths:
-            item = read_json(path)
-            item["job_id"] = path.parent.parent.name
-            if item["status"] == "running" and self.job(item["job_id"])["status"] not in ("running", "queued"):
-                item["status"] = "interrupted"
-            entries.append({k: v for k, v in item.items() if k not in ("request", "response")})
+            owner = path.parent.parent
+            try:
+                summary = owner / "call-summaries" / path.name
+                if summary.is_file() and summary.stat().st_mtime_ns >= path.stat().st_mtime_ns:
+                    item = read_json(summary)
+                else:
+                    item = {k: v for k, v in read_json(path).items() if k not in ("request", "response")}
+                self.call_state(owner, item)
+            except (FileNotFoundError, KeyError):
+                continue  # The owning record was deleted during pagination.
+            item["job_id"] = owner.name
+            if owner.name.startswith("mvtrace_"):
+                item["mv_record_id"] = owner.parent.name
+            if not status or item["status"] == status:
+                entries.append(item)
         entries.sort(key=lambda x: x["started_at"], reverse=True)
         total = len(entries)
         pages = max(1, (total + page_size - 1) // page_size)

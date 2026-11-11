@@ -1,13 +1,17 @@
 """Submit a storyboard clip and advance its remote job one step at a time."""
+from contextlib import contextmanager
 import base64
 from decimal import Decimal
 import json
+import logging
 import math
+import time
 import re
 
 import httpx
 
 from . import media
+from .call_log import log_value, start_call, write_call
 from .schema import h3_prompt
 
 
@@ -73,6 +77,9 @@ def build_mv_request(store, request):
         size = 0
         assets = [("image_url", image) for image in snapshot["images"]]
         assets.append(("audio_url", snapshot["song"]))
+        for role in ("first_frame", "last_frame", "video_url"):
+            if request.get(role):
+                assets.append((role, request[role]))
         for kind, asset in assets:
             digest = asset["url"].rsplit("/", 1)[-1]
             media_row = con.execute("SELECT mime, content FROM mv_media WHERE record_id=? AND digest=?",
@@ -84,14 +91,18 @@ def build_mv_request(store, request):
             if size > MAX_BYTES:
                 raise ValueError("歌曲和参考图编码后的请求超过 32 MiB，请缩小素材后生成新版本")
             url = "data:" + mime + ";base64," + base64.b64encode(data).decode("ascii")
-            content.append({"type": kind, kind: {"url": url}})
+            if kind in ("first_frame", "last_frame"):
+                content.append({"type": "image_url", "role": kind, "image_url": {"url": url}})
+            else:
+                content.append({"type": kind, kind: {"url": url}})
     body = {"model": "H3_Multi_Reference_Music_Video", "content": content,
             "resolution": request["resolution"], "ratio": request["ratio"],
             "start": clip["start"], "duration": float(duration)}
-    if snapshot.get("seed"):
-        if int(snapshot["seed"]) >= 2**64:
+    seed = request.get("seed", snapshot.get("seed"))
+    if seed:
+        if int(seed) >= 2**64:
             raise ValueError("随机种子必须是无符号 64 位整数")
-        body["seed"] = snapshot["seed"]
+        body["seed"] = seed
     encoded = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode()
     if len(encoded) > MAX_BYTES:
         raise ValueError("编码后的请求超过 32 MiB，请缩小素材后生成新版本")
@@ -109,6 +120,41 @@ def check_response(response):
         except (ValueError, AttributeError):
             detail = None
         raise ValueError(f"视频服务 HTTP {response.status_code} · {str(detail or response.reason_phrase)[:300]}")
+
+
+@contextmanager
+def video_call(config, folder, model, stage, url, request):
+    path, entry = start_call(folder, "video", model, stage, url, request, 1)
+    def persist():
+        try:
+            write_call(config, path, entry)
+        except OSError:
+            logging.getLogger(__name__).exception("Cannot write video call log %s", path.name)
+
+    persist()
+    began = time.monotonic()
+    try:
+        yield entry
+    except Exception as exc:
+        entry.update(status="failed", error=str(exc) if isinstance(exc, ValueError) else type(exc).__name__)
+        if stage == "submit" and isinstance(exc, httpx.TransportError):
+            entry["error"] = "提交结果未确认，未自动重新提交"
+        raise
+    finally:
+        if entry["status"] == "running":
+            entry["status"] = "succeeded"
+        entry["elapsed_seconds"] = round(time.monotonic() - began, 3)
+        persist()
+
+
+def record_response(entry, response):
+    entry["http_status"] = response.status_code
+    try:
+        entry["response"] = log_value(response.json())
+    except ValueError:
+        entry["response"] = {"non_json_response": response.text[:4000]}
+    if not response.is_success:
+        entry.update(status="failed", error=f"HTTP {response.status_code}")
 
 
 def advance_video(store, job, config, folder):
@@ -144,27 +190,37 @@ def _advance_video(store, job, config, folder):
                 endpoint = "v1/pika/ref2va-firstlast/jobs"
                 board = store.get(request["storyboard_id"], "storyboard")
                 body = build_request(store, board, request["clip_index"], config)
-            response = client.post(endpoint, content=body,
-                                   headers={"Content-Type": "application/json"})
-            check_response(response)
-            remote_id = response.json().get("job_id")
-            if not isinstance(remote_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", remote_id):
-                raise ValueError("视频服务未返回有效任务 ID，请检查远端提交结果")
-            if "mv_record_id" in request and response.json().get("seed") is not None:
-                request["result_seed"] = str(response.json()["seed"])
+            payload = json.loads(body)
+            with video_call(config, folder, payload["model"], "submit", base + "/" + endpoint, payload) as call:
+                response = client.post(endpoint, content=body,
+                                       headers={"Content-Type": "application/json"})
+                record_response(call, response)
+                check_response(response)
+                remote_id = response.json().get("job_id")
+                if not isinstance(remote_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", remote_id):
+                    raise ValueError("视频服务未返回有效任务 ID，请检查远端提交结果")
+                if "mv_record_id" in request and response.json().get("seed") is not None:
+                    request["result_seed"] = str(response.json()["seed"])
             store.update_job(job["id"], request={**request, "remote_id": remote_id}, progress="远端排队中")
             return
 
         endpoint = "v1/jobs/" + remote_id
-        response = client.get(endpoint)
-        if response.status_code in (404, 410):
-            store.update_job(job["id"], status="failed", progress="远端任务不可用",
-                             error="未找到可访问的远端任务，可能已过期或客户密钥已改变。",
-                             request={**request, "remote_failed": True})
-            return
-        check_response(response)
-        result = response.json()
-        status = result.get("status")
+        model = "H3_Multi_Reference_Music_Video" if "mv_record_id" in request else settings["model"]
+        with video_call(config, folder, model, "poll", base + "/" + endpoint, {"remote_id": remote_id}) as call:
+            response = client.get(endpoint)
+            record_response(call, response)
+            if response.status_code in (404, 410):
+                store.update_job(job["id"], status="failed", progress="远端任务不可用",
+                                 error="未找到可访问的远端任务，可能已过期或客户密钥已改变。",
+                                 request={**request, "remote_failed": True})
+                return
+            check_response(response)
+            result = response.json()
+            status = result.get("status")
+            if status == "failed":
+                call.update(status="failed", error=result.get("error") or "视频生成失败")
+            elif status not in ("queued", "running", "succeeded"):
+                raise ValueError("视频服务返回了未知任务状态")
         if status in ("queued", "running"):
             request.pop("retry_delay", None)
             store.update_job(job["id"], request=request, progress="远端排队中" if status == "queued" else "正在生成视频")
@@ -176,23 +232,27 @@ def _advance_video(store, job, config, folder):
             store.update_job(job["id"], progress="正在下载 MP4")
             target = folder / "result.mp4"
             temporary = folder / "result.part"
-            try:
-                with client.stream("GET", endpoint + "/result") as response:
-                    if response.status_code == 410:
-                        store.update_job(job["id"], status="failed", progress="视频已过期",
-                                         error="远端结果已过期，可重新生成。",
-                                         request={**request, "remote_failed": True})
-                        return
-                    if not response.is_success:
-                        response.read()
-                        check_response(response)
-                    with temporary.open("wb") as f:
-                        for chunk in response.iter_bytes():
-                            f.write(chunk)
-                media.probe(temporary, config.app)
-                temporary.replace(target)
-            finally:
-                temporary.unlink(missing_ok=True)
+            with video_call(config, folder, model, "download", base + "/" + endpoint + "/result",
+                            {"remote_id": remote_id}) as call:
+                try:
+                    with client.stream("GET", endpoint + "/result") as response:
+                        call["http_status"] = response.status_code
+                        if response.status_code == 410:
+                            call.update(status="failed", error="远端结果已过期")
+                            store.update_job(job["id"], status="failed", progress="视频已过期",
+                                             error="远端结果已过期，可重新生成。",
+                                             request={**request, "remote_failed": True})
+                            return
+                        if not response.is_success:
+                            response.read()
+                            record_response(call, response)
+                            check_response(response)
+                        with temporary.open("wb") as f:
+                            for chunk in response.iter_bytes():
+                                f.write(chunk)
+                        call["response"] = {"media_bytes": temporary.stat().st_size}
+                    media.probe(temporary, config.app)
+                    temporary.replace(target)
+                finally:
+                    temporary.unlink(missing_ok=True)
             store.update_job(job["id"], status="succeeded", progress="视频已保存")
-        else:
-            raise ValueError("视频服务返回了未知任务状态")

@@ -10,6 +10,7 @@
   let savedSong;
   let currentRecord = null;
   let viewGeneration = 0;
+  let recordsRequest = 0;
   let expanded = false;
   let nameEditing = false;
   let nameSaving = false;
@@ -268,8 +269,16 @@
   }
 
   async function refreshRecords() {
-    const records = await api("/mv/records");
-    if (location.hash !== "#mv") return;
+    const request = ++recordsRequest;
+    const current = () => request === recordsRequest && location.hash === "#mv";
+    let records;
+    try {
+      records = await api("/mv/records");
+    } catch (error) {
+      if (current()) throw error;
+      return;
+    }
+    if (!current()) return;
     get("list").innerHTML = records.length ? records.map(record => `<article class="panel mv-record">
       <a href="#mv/${encodeURIComponent(record.id)}">${esc(record.name)}</a>
       <span class="muted">${record.versions} 个版本 · ${date(record.updated_at)}</span>
@@ -407,7 +416,164 @@
     updateBackToShots();
   };
 
+  function setupFramePicker(card, board, index) {
+    const panel = card.querySelector("[data-frames]");
+    const values = {};
+    let motion;
+    const roles = {first_frame:"首帧", last_frame:"尾帧"};
+    const base = "/mv/records/" + board.record_id + "/frame-sources";
+    const refreshers = [];
+    let jobs = [];
+    function thumbnail(job, edge) {
+      const img = new Image();
+      img.alt = "";
+      img.loading = "lazy";
+      img.src = "/api" + base + "/" + encodeURIComponent(job.id) + "/" + edge;
+      return img;
+    }
+    function sourceName(job, edge) {
+      return `V${job.version} · 分镜 ${job.clip_index + 1} · ${date(job.created_at)} · ${roles[edge]}`;
+    }
+    for (const [role, label] of Object.entries(roles)) {
+      const first = role === "first_frame";
+      const preferred = first ? "last_frame" : "first_frame";
+      const neighbor = index + (first ? -1 : 1);
+      const slot = document.createElement("div");
+      slot.innerHTML = `<strong>${label} · ${first ? "接上一个画面" : "接到下一个画面"}</strong>
+        <div data-choice></div><div class="mv-frame-actions">
+        <button type="button" class="secondary" data-library>从成片选取</button>
+        <button type="button" class="secondary" data-upload>上传图片</button>
+        <button type="button" class="text-button" data-remove hidden>移除</button>
+        <input type="file" accept="image/png,image/jpeg,image/webp" hidden></div>
+        <span role="status"></span>`;
+      panel.querySelector(".mv-frame-slots").append(slot);
+      const choice = slot.querySelector("[data-choice]");
+      const library = slot.querySelector("[data-library]");
+      const remove = slot.querySelector("[data-remove]");
+      const file = slot.querySelector("input");
+      const status = slot.querySelector("[role=status]");
+      let recommendation;
+      if (first) {
+        const label = document.createElement("label");
+        label.hidden = true;
+        label.innerHTML = '<input type="checkbox"> 延续上一镜运镜（最后 1 秒）';
+        motion = label.firstElementChild;
+        choice.after(label);
+      }
+      function select(value, img, description) {
+        values[role] = value;
+        if (first) {
+          motion.checked = value.edge === "last_frame";
+          motion.parentElement.hidden = !motion.checked;
+        }
+        choice.replaceChildren(img, "已选 · " + description);
+        remove.hidden = false;
+        library.textContent = "更换成片";
+        status.textContent = "";
+        panel.querySelector("summary").textContent = "首尾帧 · " + Object.keys(values).map(key => roles[key]).join("、");
+      }
+      function recommend() {
+        if (values[role] || !panel.open) return;
+        const job = jobs.find(j => j.request.clip_index === neighbor && j.status === "succeeded");
+        if (!job) { choice.replaceChildren(); recommendation = null; return; }
+        if (recommendation === job.id) return;
+        recommendation = job.id;
+        const button = document.createElement("button");
+        button.type = "button"; button.className = "secondary";
+        const img = thumbnail(job, preferred);
+        button.disabled = true;
+        img.onload = () => { button.disabled = false; };
+        img.onerror = () => { status.textContent = "推荐画面读取失败，可从成片重新选取或上传图片。"; };
+        const description = `分镜 ${neighbor + 1} 的${roles[preferred]}`;
+        button.append(img, "使用" + description);
+        button.onclick = () => select({job_id:job.id, edge:preferred}, img,
+          sourceName({version:board.number, clip_index:neighbor, created_at:job.created_at}, preferred));
+        choice.replaceChildren(button);
+      }
+      refreshers.push(recommend);
+      remove.onclick = () => {
+        delete values[role];
+        if (first) {
+          motion.checked = false;
+          motion.parentElement.hidden = true;
+        }
+        choice.replaceChildren();
+        recommendation = null;
+        remove.hidden = true;
+        library.textContent = "从成片选取";
+        panel.querySelector("summary").textContent = "首尾帧 · " + (Object.keys(values).map(key => roles[key]).join("、") || "可选");
+        recommend();
+      };
+      slot.querySelector("[data-upload]").onclick = () => file.click();
+      file.onchange = async () => {
+        const f = file.files[0];
+        if (!f) return;
+        file.value = "";
+        try {
+          if (f.size > 24 * 1024 ** 2) throw new Error("图片编码后超过 32 MiB");
+          const url = await asDataURL(f);
+          const img = new Image();
+          img.alt = ""; img.src = url;
+          await img.decode();
+          if (img.naturalWidth * img.naturalHeight > 32000000) throw new Error("图片超过 3200 万像素");
+          select({name:f.name,data:url}, img, f.name);
+        } catch (error) { status.textContent = error.message; }
+      };
+      library.onclick = async () => {
+        const dialog = document.createElement("dialog");
+        dialog.className = "mv-frame-dialog";
+        dialog.setAttribute("aria-label", "选择" + label);
+        dialog.innerHTML = `<form method="dialog" class="section-heading"><h3>选择${label}</h3><button class="secondary">关闭</button></form>
+          <label>分镜版本<select data-version></select></label>
+          <label>画面来源<select data-edge><option value="first_frame">取成片首帧</option><option value="last_frame">取成片尾帧</option></select></label>
+          <div class="mv-frame-slots" data-previews></div><p role="status">读取成片中…</p>`;
+        document.body.append(dialog);
+        dialog.onclose = () => { dialog.remove(); library.focus(); };
+        dialog.showModal();
+        const feedback = dialog.querySelector("[role=status]");
+        const versions = dialog.querySelector("[data-version]");
+        const edges = dialog.querySelector("[data-edge]");
+        edges.value = preferred;
+        try {
+          const sources = await api(base);
+          if (!dialog.open) return;
+          const numbers = [...new Set([board.number,...sources.map(job => job.version)])].sort((a,b) => b-a);
+          versions.replaceChildren(...numbers.map(n => new Option("V" + n, n)));
+          versions.value = board.number;
+          function render() {
+            const previews = dialog.querySelector("[data-previews]");
+            const matches = sources.filter(job => job.version === Number(versions.value));
+            feedback.textContent = matches.length ? "" : "此版本暂无成片";
+            previews.replaceChildren();
+            const edge = edges.value;
+            for (const job of matches) {
+              const img = thumbnail(job, edge);
+              const button = document.createElement("button");
+              button.type = "button"; button.className = "secondary";
+              button.disabled = true;
+              img.onload = () => { button.disabled = false; };
+              img.onerror = () => { feedback.textContent = "部分画面读取失败，请重新打开选择器。"; };
+              const description = sourceName(job, edge);
+              button.append(img, description);
+              button.onclick = () => {
+                select({job_id:job.id,edge}, img, description);
+                dialog.close();
+              };
+              previews.append(button);
+            }
+          }
+          versions.onchange = edges.onchange = render;
+          render();
+        } catch (error) { feedback.textContent = error.message; }
+      };
+    }
+    panel.ontoggle = () => refreshers.forEach(update => update());
+    return {get values() { return motion.checked ? {...values, continue_motion:true} : values; },
+      update(history) { jobs = history; if (panel.open) refreshers.forEach(fn => fn()); }};
+  }
+
   function displayBoard(board) {
+    get("calls-link").href = callsHref("mv_record_id", board.record_id);
     fullPrompt = board.prompt;
     shotObserver?.disconnect();
     get("output").replaceChildren();
@@ -415,6 +581,7 @@
     get("jumps").scrollLeft = 0;
     const path = "/mv/records/" + board.record_id + "/versions/" + board.number;
     const cards = [];
+    const framePickers = [];
     const jumpButtons = [];
     let requestedShot = null;
     let requestedShotTimer;
@@ -473,6 +640,7 @@
         const jobs = await api(path + "/videos");
         if (run !== sequence || !active()) return;
         cards.forEach((card, index) => {
+          framePickers[index].update(jobs);
           const history = jobs.filter(job => job.request.clip_index === index);
           const latest = history[0];
           const pending = ["queued", "running"].includes(latest?.status);
@@ -488,15 +656,28 @@
               ? `已生成 · ${videos.length} 个版本 · ${latestVideo?.request.resolution || "分辨率未知"} · ${ratio || "比例未知"}`
               : latest?.status === "failed" ? "生成失败 · 可重新生成"
                 : latest?.status === "interrupted" ? "任务中断 · 可重新生成" : "尚未生成");
+          const callLink = card.querySelector("[data-video-calls]");
+          callLink.hidden = !latest;
+          if (latest) callLink.href = callsHref("job_id", latest.id);
           if (pending || latest?.error) status.setAttribute("role", "status");
           else status.removeAttribute("role");
           const select = card.querySelector("[data-history]");
-          if (videos.length && select.dataset.latest !== videos[0].id) {
+          if (!videos.length && select.options.length) {
+            select.replaceChildren();
+            delete select.dataset.latest;
+            select.closest("[data-results]").hidden = true;
+            card.querySelector("[data-video-preview]").open = false;
+            const player = card.querySelector("video");
+            player.removeAttribute("src");
+            player.load();
+          }
+          if (videos.length && (select.dataset.latest !== videos[0].id || select.options.length !== videos.length)) {
             select.replaceChildren(...videos.map((job, i) => {
               const r = job.request;
               const seed = r.result_seed || board.seed || "随机";
               return new Option(`第 ${videos.length-i} 次成片 · ${r.resolution} · ${r.ratio === "adaptive" ? "自适应" : r.ratio} · 种子 ${seed}`, job.id);
             }));
+            select.videoRequests = new Map(videos.map(job => [job.id, job.request]));
             select.dataset.latest = videos[0].id;
             select.closest("[data-results]").hidden = false;
             select.onchange();
@@ -522,25 +703,33 @@
       const duration = Math.max(0, Number(clip.end) - Number(clip.start)).toFixed(2).replace(/\.?0+$/, "");
       card.innerHTML = `<div class="section-heading clip-heading"><div><h3 tabindex="-1">${heading}</h3>
         <p class="clip-meta muted"><span>原曲 ${formatClipTime(clip.start)}–${formatClipTime(clip.end)}</span><span>${duration} 秒</span><span>参考图 ${esc(clip.picture)}</span></p></div>
-        <span class="clip-status" data-clip-status data-state="loading">读取生成状态…</span></div>
+        <span class="clip-status" data-clip-status data-state="loading">读取生成状态…</span>
+        <a class="icon-button" data-video-calls hidden aria-label="查看视频调用" title="查看视频调用">${icon("clock")}</a></div>
         <div class="mv-prompt-tools">
           <details class="mv-prompt-disclosure" data-prompt-disclosure ${index === 0 ? "open" : ""}>
             <summary>完整英文提示词</summary><pre class="h3-prompt" lang="en"></pre>
           </details>
           <button class="icon-button mv-prompt-copy" data-copy aria-label="复制本段提示词" title="复制本段提示词">${icon("copy")}</button>
         </div>
+        <details data-frames><summary>首尾帧 · 可选</summary><div class="mv-frame-slots"></div></details>
         <div class="clip-output-row">
           <fieldset class="clip-output-settings"><legend>视频输出</legend>
             <label>分辨率 <select data-resolution><option>480p</option><option selected>720p</option><option>1080p</option></select></label>
             <label>画面比例 <select data-ratio><option value="adaptive">自适应</option>${["16:9","4:3","1:1","3:4","9:16","21:9"].map(r => `<option>${r}</option>`).join("")}</select></label>
+            <button class="primary" data-generate>生成视频</button>
           </fieldset>
-          <button class="primary" data-generate>生成视频</button>
         </div>
         <div data-results hidden>
           <div class="clip-actions"><label>历史成片 <select data-history></select></label>
-            <a data-download download>下载 MP4</a></div>
-          <video controls preload="metadata" aria-label="${heading}成片"></video>
+            <a class="icon-button" data-download download aria-label="下载 MP4" title="下载 MP4"><svg aria-hidden="true"><use href="#i-download" /></svg></a>
+            <button type="button" class="icon-button danger" data-delete-video aria-label="删除此成片" title="删除此成片">${icon("trash")}</button></div>
+          <details class="mv-video-preview" data-video-preview>
+            <summary>${icon("eye")}<span>预览成片</span></summary>
+            <div class="mv-frame-history"></div><video controls preload="none" aria-label="${heading}成片"></video>
+          </details>
         </div>`;
+      const picker = setupFramePicker(card, board, index);
+      framePickers.push(picker);
       card.querySelector("pre").textContent = clip.prompt;
       const title = card.querySelector("h3");
       title.id = "mv-shot-title-" + (index + 1);
@@ -576,10 +765,38 @@
       const button = card.querySelector("[data-generate]");
       const status = card.querySelector("[data-clip-status]");
       const select = card.querySelector("[data-history]");
+      card.querySelector("[data-delete-video]").onclick = () => {
+        const jobId = select.value;
+        const description = select.selectedOptions[0].text;
+        confirmDelete("删除此成片", `删除 V${board.number} 的${heading}中选中的「${description}」及其 MP4？`, async () => {
+          const player = card.querySelector("video");
+          player.removeAttribute("src");
+          player.load();
+          try {
+            const result = await api(path + "/clips/" + index + "/videos/" + encodeURIComponent(jobId), {method:"DELETE"});
+            await refresh();
+            return result;
+          } catch (error) {
+            if (select.value) select.onchange();
+            throw error;
+          }
+        });
+      };
       select.onchange = () => {
         const url = "/api/jobs/" + encodeURIComponent(select.value) + "/video";
         card.querySelector("video").src = url + "?preview=true";
         card.querySelector("[data-download]").href = url;
+        const history = card.querySelector(".mv-frame-history");
+        history.replaceChildren();
+        const request = select.videoRequests.get(select.value);
+        if (request.video_url) history.append("已延续上一镜运镜 · ");
+        for (const [role,label] of [["first_frame","首帧"],["last_frame","尾帧"]]) {
+          if (!request[role]) continue;
+          const img = new Image();
+          img.src = request[role].url;
+          img.alt = img.title = label + " · " + request[role].name;
+          history.append(label, img);
+        }
       };
       button.onclick = async () => {
         button.disabled = true;
@@ -589,7 +806,7 @@
         status.textContent = "正在提交…";
         try {
           await post(path + "/clips/" + index + "/videos", {
-            resolution:card.querySelector("[data-resolution]").value, ratio:card.querySelector("[data-ratio]").value
+            ...picker.values, resolution:card.querySelector("[data-resolution]").value, ratio:card.querySelector("[data-ratio]").value
           });
           delete card.dataset.submitting;
           await refresh();
@@ -641,7 +858,16 @@
         notice("分镜已保存为新记录 V1。");
       }
     } catch (error) {
-      if (generation === viewGeneration && location.hash === hash) get("feedback").textContent = error.message;
+      if (generation === viewGeneration && location.hash === hash) {
+        const feedback = get("feedback");
+        feedback.textContent = error.message;
+        if (error.callTrace) {
+          const link = document.createElement("a");
+          link.href = callsHref("job_id", error.callTrace);
+          link.textContent = "查看本次调用";
+          feedback.append(" ", link);
+        }
+      }
     } finally {
       composer.inert = false;
       get("detail-tools").inert = false;

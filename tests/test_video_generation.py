@@ -90,6 +90,11 @@ class VideoGenerationTest(unittest.TestCase):
         self.assertIn("attachment", download.headers["content-disposition"])
         self.assertEqual([r.method for r in self.requests], ["POST", "GET", "GET", "GET", "GET", "GET"])
         self.assertEqual(self.requests[-1].url.path, "/v1/jobs/remote-1/result")
+        logs = [json.loads(p.read_text(encoding="utf-8")) for p in self.store.root.glob("jobs/*/calls/*.json")]
+        self.assertCountEqual([c["tag"] for c in logs], ["submit", "poll", "poll", "download", "poll", "download"])
+        self.assertFalse(any("data:image/" in json.dumps(c) for c in logs))
+        downloaded = next(c for c in logs if c["tag"] == "download" and c["status"] == "succeeded")
+        self.assertEqual(downloaded["response"], {"media_bytes": movie.stat().st_size})
         self.assertTrue(all("X-API-Key" not in r.headers for r in self.requests))
         self.assertEqual(self.api.get("/api/jobs/" + job["id"] + "/video").status_code, 404)
 
@@ -112,7 +117,13 @@ class VideoGenerationTest(unittest.TestCase):
                               httpx.Response(200, json={"status":"succeeded"}),
                               httpx.Response(200, content=movie.read_bytes())])
             self.transport = lambda request: next(responses)
-            job = self.api.post(route, json={"resolution":resolution, "ratio":"9:16"}).json()
+            options = {"resolution":resolution, "ratio":"9:16"}
+            if ids:
+                options["first_frame"] = {"job_id":ids[0], "edge":"last_frame"}
+                options["last_frame"] = {"name":"end.png", "data":body["images"][0]}
+                preview = self.api.get(owner + "/frame-sources/" + ids[0] + "/last_frame")
+                self.assertEqual(preview.status_code, 200)
+            job = self.api.post(route, json=options).json()
             ids.insert(0, job["id"])
             self.assertEqual(self.api.post(route, json={}).status_code, 400)
             self.service.tick()
@@ -120,12 +131,23 @@ class VideoGenerationTest(unittest.TestCase):
             self.assertEqual(self.requests[-1].url.path, "/v1/h3/music-video/jobs")
             self.assertEqual((sent["start"], sent["duration"], sent["resolution"], sent["ratio"], sent["seed"]),
                              (2.5, 5.75, resolution, "9:16", "42"))
-            self.assertEqual([item["type"] for item in sent["content"]], ["text", "image_url", "audio_url"])
+            self.assertEqual([item["type"] for item in sent["content"][:3]], ["text", "image_url", "audio_url"])
+            if "first_frame" in options:
+                first, last = sent["content"][3:]
+                self.assertEqual([first["role"], last["role"]], ["first_frame", "last_frame"])
+                self.assertEqual(base64.b64decode(first["image_url"]["url"].split(",")[1]), preview.content)
+                self.assertEqual(last["image_url"]["url"], body["images"][0])
+                self.assertEqual(self.api.get(job["request"]["last_frame"]["url"]).content, self.png.read_bytes())
             self.poll_now(job)
             self.assertEqual(self.api.get("/api/jobs/" + job["id"] + "/video").content, movie.read_bytes())
         history = self.api.get(version + "/videos").json()
         self.assertEqual([job["id"] for job in history], ids)
         self.assertEqual(self.api.get(owner + "/versions/2/videos").json(), [])
+        self.assertEqual(self.api.delete(version + "/clips/1/videos/" + ids[1]).status_code, 404)
+        self.assertEqual(self.api.delete(route + "/" + ids[1]).status_code, 200)
+        self.assertEqual([job["id"] for job in self.api.get(version + "/videos").json()], ids[:1])
+        self.assertEqual(self.api.get("/api/jobs/" + ids[1] + "/video").status_code, 404)
+        self.assertEqual(self.api.get(history[0]["request"]["first_frame"]["url"]).content, preview.content)
         self.assertEqual(self.api.delete(owner).status_code, 200)
         for job_id in ids:
             self.assertFalse((self.store.root / "jobs" / job_id).exists())
@@ -217,6 +239,9 @@ class VideoGenerationTest(unittest.TestCase):
         self.poll_now(job)
         self.assertEqual(self.store.job(job["id"])["status"], "failed")
         self.assertEqual([r.method for r in self.requests], ["POST"])
+        call, = self.store.calls(job["id"], status="failed")["items"]
+        self.assertEqual(call["tag"], "submit")
+        self.assertIn("未确认", call["error"])
 
     def test_exhausted_retries_can_continue_with_same_remote_id(self):
         self.transport = lambda r: (httpx.Response(202, json={"job_id": "remote-3"}) if r.method == "POST"

@@ -1,6 +1,4 @@
 from contextlib import asynccontextmanager
-import json
-import shutil
 from pathlib import Path
 from typing import Annotated, Literal
 from urllib.parse import unquote, urlsplit
@@ -13,10 +11,11 @@ from pydantic import BaseModel, Field, ValidationError
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .config import Config
-from .mv import MVInput, generate_mv_prompt, save_version
+from . import mv_records as mv_records_store
+from .mv import MVInput, generate_mv_prompt
 from .schema import h3_prompt
 from .service import Service
-from .storage import decode_job, identifier, read_json
+from .storage import identifier, process_lock, read_json
 from . import media
 
 
@@ -28,7 +27,21 @@ class AnalysisInput(BaseModel):
     video_id: str
 
 
+class UploadedFrame(BaseModel):
+    name: str = Field(max_length=255)
+    data: str = Field(max_length=32 * 1024**2)
+
+
+class ClipFrame(BaseModel):
+    job_id: str
+    edge: Literal["first_frame", "last_frame"]
+
+
 class MVVideoOptions(BaseModel):
+    continue_motion: bool = False
+    seed: str | None = Field(default=None, pattern=r"^\d{1,20}$")
+    first_frame: ClipFrame | UploadedFrame | None = None
+    last_frame: ClipFrame | UploadedFrame | None = None
     resolution: Literal["480p", "720p", "1080p"] = "720p"
     ratio: Literal["adaptive", "16:9", "4:3", "1:1", "3:4", "9:16", "21:9"] = "adaptive"
 
@@ -97,6 +110,8 @@ def create_app(config_path="config.toml", start_worker=True):
         if request.method not in ("GET", "HEAD", "OPTIONS") and request.headers.get("x-videoreplicator") != "1":
             return JSONResponse({"detail": "缺少 X-VideoReplicator 请求头"}, status_code=403)
         response = await call_next(request)
+        if trace := getattr(request.state, "call_trace", None):
+            response.headers["X-Call-Trace"] = trace
         if request.url.path == "/" or request.url.path.startswith("/static/"):
             response.headers["Cache-Control"] = "no-cache"
         response.headers["X-Content-Type-Options"] = "nosniff"
@@ -120,94 +135,93 @@ def create_app(config_path="config.toml", start_worker=True):
         return JSONResponse({"detail": str(exc)}, status_code=422)
 
     @app.post("/api/mv/storyboard")
-    def mv_storyboard(body: MVInput):
-        return generate_version(None, body)
+    def mv_storyboard(body: MVInput, request: Request):
+        return generate_version(None, body, request)
 
-    def generate_version(record_id, body):
+    def generate_version(record_id, body, request):
         current = Config(config.path)
-        clips = generate_mv_prompt(current, body)
-        return save_version(service.store, record_id, body, clips, current.app.max_upload_mb)
+        owner = record_id or identifier("mv")
+        trace = request.state.call_trace = identifier("mvtrace")
+        folder = service.store.root / "mv-calls" / owner / trace
+        folder.mkdir(parents=True)
+        with process_lock(folder / "active.lock") as acquired:
+            if not acquired:
+                raise ValueError("无法锁定本次 MV 调用记录")
+            clips = generate_mv_prompt(current, body, call_folder=folder)
+        return mv_records_store.save_version(service.store, owner, body, clips, current.app.max_upload_mb,
+                                             create=record_id is None)
 
     @app.get("/api/mv/records")
     def mv_records():
-        with service.store.connect() as con:
-            return [dict(row) for row in con.execute("""
-                SELECT r.*, COUNT(v.number) AS versions, MAX(v.created_at) AS updated_at
-                FROM mv_records r JOIN mv_versions v ON v.record_id=r.id
-                GROUP BY r.id ORDER BY updated_at DESC, r.id DESC""")]
+        return mv_records_store.list_records(service.store)
 
     @app.get("/api/mv/records/{record_id}")
     def mv_record(record_id: str, version: int | None = Query(default=None, ge=1)):
-        with service.store.connect() as con:
-            con.execute("BEGIN")
-            record = con.execute("SELECT * FROM mv_records WHERE id=?", (record_id,)).fetchone()
-            if not record:
-                raise KeyError("找不到 MV 制作记录")
-            versions = [dict(row) for row in con.execute(
-                "SELECT number, created_at FROM mv_versions WHERE record_id=? ORDER BY number DESC", (record_id,))]
-            number = version or versions[0]["number"]
-            selected = con.execute("SELECT snapshot FROM mv_versions WHERE record_id=? AND number=?",
-                                   (record_id, number)).fetchone()
-            if not selected:
-                raise KeyError("找不到该分镜版本")
-            return {**dict(record), "versions": versions, "number": number, "snapshot": json.loads(selected[0])}
+        return mv_records_store.get_record(service.store, record_id, version)
 
     @app.post("/api/mv/records/{record_id}/versions")
-    def new_mv_version(record_id: str, body: MVInput):
-        with service.store.connect() as con:
-            if not con.execute("SELECT 1 FROM mv_records WHERE id=?", (record_id,)).fetchone():
-                raise KeyError("找不到 MV 制作记录")
-        return generate_version(record_id, body)
+    def new_mv_version(record_id: str, body: MVInput, request: Request):
+        mv_records_store.require_record(service.store, record_id)
+        return generate_version(record_id, body, request)
 
     @app.post("/api/mv/records/{record_id}/versions/{version}/clips/{clip_index}/videos", status_code=202)
     def generate_mv_video(record_id: str, version: int, clip_index: int, body: MVVideoOptions):
-        settings = Config(config.path).model("video")
-        return service.store.enqueue("video_generation", {"mv_record_id": record_id, "version": version,
-            "clip_index": clip_index, "base_url": settings["base_url"].rstrip("/"), **body.model_dump()})
+        current = Config(config.path)
+        settings = current.model("video")
+        request = {"mv_record_id": record_id, "version": version, "clip_index": clip_index,
+                   "base_url": settings["base_url"].rstrip("/"), "resolution": body.resolution, "ratio": body.ratio}
+        images = []
+        if body.seed is not None:
+            if int(body.seed) >= 2**64:
+                raise ValueError("种子超过无符号 64 位整数范围")
+            request["seed"] = body.seed
+        if body.continue_motion and not (isinstance(body.first_frame, ClipFrame) and body.first_frame.edge == "last_frame"):
+            raise ValueError("延续运镜需要使用来源成片的尾帧作为首帧")
+        for role in ("first_frame", "last_frame"):
+            frame = getattr(body, role)
+            if isinstance(frame, ClipFrame):
+                job, data = mv_records_store.extract_frame(service.store, current.app, record_id, frame.job_id, frame.edge)
+                edge = "首帧" if frame.edge == "first_frame" else "尾帧"
+                name = f"V{job['request']['version']} · 分镜 {job['request']['clip_index'] + 1} · {edge}"
+                images.append((role, name, "image/png", data, frame.model_dump()))
+                if role == "first_frame" and body.continue_motion:
+                    path = service.store.resolve(f"jobs/{job['id']}/result.mp4")
+                    motion = media.motion_tail(path, current.app)
+                    images.append(("video_url", name + " · 运镜参考", "video/mp4", motion, {"job_id":job["id"]}))
+            elif frame:
+                mime, data = mv_records_store.uploaded_frame(frame.data)
+                images.append((role, frame.name, mime, data, {}))
+        return service.store.enqueue("video_generation", request, frame_images=images)
+
+    @app.get("/api/mv/records/{record_id}/frame-sources")
+    def frame_sources(record_id: str):
+        return mv_records_store.frame_sources(service.store, record_id)
+
+    @app.get("/api/mv/records/{record_id}/frame-sources/{job_id}/{edge}")
+    def preview_frame(record_id: str, job_id: str, edge: Literal["first_frame", "last_frame"]):
+        _, data = mv_records_store.extract_frame(service.store, config.app, record_id, job_id, edge)
+        return Response(data, media_type="image/png", headers={"Cache-Control": "no-store"})
 
     @app.get("/api/mv/records/{record_id}/versions/{version}/videos")
     def mv_videos(record_id: str, version: int):
-        with service.store.connect() as con:
-            rows = con.execute("""SELECT * FROM jobs WHERE kind='video_generation'
-                AND json_extract(request,'$.mv_record_id')=? AND json_extract(request,'$.version')=?
-                ORDER BY created_at DESC, rowid DESC""", (record_id, version))
-            return [decode_job(row) for row in rows]
+        return mv_records_store.video_jobs(service.store, record_id, version)
+
+    @app.delete("/api/mv/records/{record_id}/versions/{version}/clips/{clip_index}/videos/{job_id}")
+    def delete_mv_video(record_id: str, version: int, clip_index: int, job_id: str):
+        return mv_records_store.delete_clip_video(service.store, record_id, version, clip_index, job_id)
 
     @app.patch("/api/mv/records/{record_id}")
     def rename_mv_record(record_id: str, body: MVName):
-        name = body.name.strip()
-        if not name:
-            raise ValueError("请填写记录名称")
-        with service.store.connect() as con:
-            if not con.execute("UPDATE mv_records SET name=? WHERE id=?", (name, record_id)).rowcount:
-                raise KeyError("找不到 MV 制作记录")
-        return {"name": name}
+        return mv_records_store.rename_record(service.store, record_id, body.name)
 
     @app.delete("/api/mv/records/{record_id}")
     def delete_mv_record(record_id: str):
-        with service.store.connect() as con:
-            con.execute("BEGIN IMMEDIATE")
-            jobs = con.execute("SELECT id,status FROM jobs WHERE json_extract(request,'$.mv_record_id')=?",
-                               (record_id,)).fetchall()
-            if any(job["status"] in ("queued", "running") for job in jobs):
-                raise ValueError("请等待该记录的视频任务完成后再删除")
-            con.executemany("DELETE FROM jobs WHERE id=?", [(job["id"],) for job in jobs])
-            if not con.execute("DELETE FROM mv_records WHERE id=?", (record_id,)).rowcount:
-                raise KeyError("找不到 MV 制作记录")
-        for job in jobs:
-            folder = service.store.resolve("jobs/" + job["id"])
-            if folder.is_dir():
-                shutil.rmtree(folder)
-        return {"deleted": True}
+        return mv_records_store.delete_record(service.store, record_id)
 
     @app.get("/api/mv/records/{record_id}/media/{digest}")
     def mv_media(record_id: str, digest: str):
-        with service.store.connect() as con:
-            row = con.execute("SELECT mime, content FROM mv_media WHERE record_id=? AND digest=?",
-                              (record_id, digest)).fetchone()
-            if not row:
-                raise KeyError("找不到此版本的素材")
-            return Response(row["content"], media_type=row["mime"])
+        mime, content = mv_records_store.get_media(service.store, record_id, digest)
+        return Response(content, media_type=mime)
 
     @app.get("/api/status")
     def status():
@@ -251,8 +265,12 @@ def create_app(config_path="config.toml", start_worker=True):
         return service.delete("video", video_id)
 
     @app.get("/api/calls")
-    def calls(job_id: str | None = None, page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100)):
-        return service.store.calls(job_id, page, page_size)
+    def calls(job_id: str | None = None, page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100),
+              round_id: str | None = None, mv_record_id: str | None = None,
+              status: Literal["running", "failed", "succeeded", "interrupted"] | None = None):
+        if sum(bool(scope) for scope in (job_id, round_id, mv_record_id)) > 1:
+            raise ValueError("一次只能筛选一个任务、轮次或 MV 记录")
+        return service.store.calls(job_id, page, page_size, round_id=round_id, mv_record_id=mv_record_id, status=status)
 
     @app.get("/api/rounds/{job_id}/calls")
     def round_calls(job_id: str, page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100)):
@@ -260,13 +278,13 @@ def create_app(config_path="config.toml", start_worker=True):
 
     @app.get("/api/jobs/{job_id}/calls/{call_id}")
     def call_detail(job_id: str, call_id: str):
-        service.store.job(job_id)
+        folder = service.store.call_folder(job_id)
         if not call_id.startswith("call_") or not call_id[5:].isalnum():
             raise ValueError("调用 ID 无效")
-        path = service.store.resolve(f"jobs/{job_id}/calls/{call_id}.json")
+        path = folder / "calls" / (call_id + ".json")
         if not path.is_file():
             raise KeyError("调用记录不存在")
-        return read_json(path)
+        return service.store.call_state(folder, read_json(path))
 
     @app.get("/api/videos/{video_id}/cover")
     def cover(video_id: str):
@@ -274,8 +292,11 @@ def create_app(config_path="config.toml", start_worker=True):
         path = service.store.resolve(f"videos/{video_id}/cover.jpg")
         if not path.exists():
             temporary = path.with_name(identifier("cover") + ".jpg")
-            media.frame(service.store.resolve(video["preview"]), temporary, config.app, min(video["duration"] / 2, 1))
-            temporary.replace(path)
+            try:
+                media.frame(service.store.resolve(video["preview"]), temporary, config.app, min(video["duration"] / 2, 1))
+                temporary.replace(path)
+            finally:
+                temporary.unlink(missing_ok=True)
         return FileResponse(path, media_type="image/jpeg")
 
     @app.get("/api/records/{record_id}")
@@ -288,8 +309,7 @@ def create_app(config_path="config.toml", start_worker=True):
 
     @app.post("/api/videos/url", status_code=202)
     def import_url(body: URLInput):
-        parsed = urlsplit(body.url)
-        if parsed.scheme not in ("http", "https") or not parsed.netloc or parsed.username:
+        if not media.is_video_url(body.url):
             raise ValueError("只支持 HTTP(S) 视频直链")
         return service.store.enqueue("import", {"url": body.url})
 

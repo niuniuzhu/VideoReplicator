@@ -501,6 +501,8 @@ async function showBoard(board) {
   rewrite.selected = board?.id;
   saveStoryLocation();
   rewrite.callJob = board?.job_id;
+  $("rewrite-calls-link").hidden = !rewrite.callJob;
+  if (rewrite.callJob) $("rewrite-calls-link").href = callsHref("job_id", rewrite.callJob);
   $("rewrite-call-details").hidden = !board;
   if (!board) {
     rewrite.signature = null;

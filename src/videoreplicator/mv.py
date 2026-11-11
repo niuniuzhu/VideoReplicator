@@ -1,6 +1,4 @@
 import base64
-import hashlib
-import io
 import json
 import re
 import tempfile
@@ -14,7 +12,6 @@ from pydantic import Field
 from .models import ModelClient
 from .schema import StrictModel
 from .transcripts import transcript_rows
-from .storage import identifier, now
 
 
 class MVInput(StrictModel):
@@ -27,53 +24,6 @@ class MVInput(StrictModel):
     song_data: str | None = None
     image_names: list[str] = Field(default_factory=list, max_length=9)
     seed: str = Field(default="", pattern=r"^\d{0,20}$")
-
-
-def save_version(store, record_id, request, clips, max_upload_mb):
-    """Commit the record, original media and immutable generation result together."""
-    if request.song_data:
-        if len(request.song_data) > (max_upload_mb * 1024**2 + 2) // 3 * 4:
-            raise ValueError("歌曲超过上传大小上限")
-        audio = base64.b64decode(request.song_data, validate=True)
-        mime = {".mp3": "audio/mpeg", ".wav": "audio/wav", ".flac": "audio/flac"}.get(
-            Path(request.song_name).suffix.lower())
-        if not mime or not audio:
-            raise ValueError("无效的歌曲文件")
-    else:
-        stream = io.BytesIO()
-        with wave.open(stream, "wb") as wav:
-            wav.setparams((1, 2, 16000, 0, "NONE", ""))
-            wav.writeframes(base64.b64decode(request.pcm, validate=True))
-        audio, mime = stream.getvalue(), "audio/wav"
-    stamp = now()
-    with store.connect() as con:
-        con.execute("BEGIN IMMEDIATE")
-        if record_id is None:
-            record_id = identifier("mv")
-            name = Path(request.song_name).stem.strip() or "MV 制作"
-            con.execute("INSERT INTO mv_records VALUES (?,?,?)", (record_id, name, stamp))
-        elif not con.execute("SELECT 1 FROM mv_records WHERE id=?", (record_id,)).fetchone():
-            raise KeyError("MV 制作记录已删除")
-
-        def save_media(data, media_type, name):
-            digest = hashlib.sha256(data).hexdigest()
-            con.execute("INSERT OR IGNORE INTO mv_media VALUES (?,?,?,?)", (record_id, digest, media_type, data))
-            return {"name": name, "url": f"/api/mv/records/{record_id}/media/{digest}"}
-
-        song = save_media(audio, mime, request.song_name)
-        images = []
-        for i, uri in enumerate(request.images):
-            header, encoded = uri.split(",", 1)
-            name = request.image_names[i] if i < len(request.image_names) else f"参考图 {i+1}"
-            images.append(save_media(base64.b64decode(encoded, validate=True), header[5:-7], name))
-        number = con.execute("SELECT COALESCE(MAX(number),0)+1 FROM mv_versions WHERE record_id=?",
-                             (record_id,)).fetchone()[0]
-        snapshot = {"song": song, "images": images, "instruction": request.instruction,
-                    "duration": request.duration, "max_shot": request.max_shot, "seed": request.seed,
-                    "clips": clips, "prompt": "\n".join(c["prompt"] for c in clips)}
-        con.execute("INSERT INTO mv_versions VALUES (?,?,?,?)",
-                    (record_id, number, stamp, json.dumps(snapshot, ensure_ascii=False)))
-    return {"record_id": record_id, "number": number, **snapshot}
 
 
 class MVShot(StrictModel):
@@ -108,7 +58,7 @@ def format_prompt(board, request, template):
     return clips
 
 
-def generate_mv_prompt(config, request):
+def generate_mv_prompt(config, request, *, call_folder=None):
     if request.duration > config.app.max_duration_seconds:
         raise ValueError(f"歌曲时长超过当前配置的 {config.app.max_duration_seconds:g} 秒上限")
     total = sum(map(len, request.images))
@@ -124,7 +74,7 @@ def generate_mv_prompt(config, request):
         raise ValueError("音频数据与歌曲时长不一致")
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
-        asr = ModelClient(config, "asr", folder)
+        asr = ModelClient(config, "asr", folder, call_folder=call_folder)
         frames_per_call = min(int(float(asr.settings.get("max_duration_seconds", 300)) * 16000),
                               (config.app.max_model_file_mb * 1024**2 - 44) // 2)
         if frames_per_call < 1:
@@ -136,7 +86,11 @@ def generate_mv_prompt(config, request):
             with wave.open(str(path), "wb") as wav:
                 wav.setparams((1, 2, 16000, 0, "NONE", ""))
                 wav.writeframes(chunk)
-            text = asr.transcribe(path, f"mv-lyrics-{offset // (frames_per_call * 2) + 1}")
+            try:
+                text = asr.transcribe(path, f"mv-lyrics-{offset // (frames_per_call * 2) + 1}")
+            except ValueError as error:
+                asr.validation_failed(error)
+                raise
             if text.strip():
                 lyrics.append(text)
                 for row in transcript_rows(asr.last_response, text, len(chunk) / 32000):
@@ -150,7 +104,7 @@ def generate_mv_prompt(config, request):
         accents = sorted(i / 10 for _, i in sorted(rises, reverse=True)[:max(12, round(request.duration / 2))])
         settings = config.model("rewrite")
         settings["system_prompt"] = config.prompts["mv_storyboard"]
-        client = ModelClient(config, "rewrite", folder, settings=settings)
+        client = ModelClient(config, "rewrite", folder, settings=settings, call_folder=call_folder)
         brief = {"duration_seconds": request.duration, "max_shot_seconds": request.max_shot,
                  "direction": request.instruction, "lyrics": "\n".join(lyrics), "lyric_ranges": timed_lyrics,
                  "accent_times_seconds": accents}

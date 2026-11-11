@@ -375,6 +375,120 @@
         }
       }
     },
+    "/api/mv/records/{record_id}/frame-sources": {
+      "get": {
+        "operationId": "frame_sources_api_mv_records__record_id__frame_sources_get",
+        "parameters": [
+          {
+            "name": "record_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Record Id"
+            }
+          },
+          {
+            "name": "x-videoreplicator",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "1",
+              "title": "X-Videoreplicator"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/mv/records/{record_id}/frame-sources/{job_id}/{edge}": {
+      "get": {
+        "operationId": "preview_frame_api_mv_records__record_id__frame_sources__job_id___edge__get",
+        "parameters": [
+          {
+            "name": "record_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Record Id"
+            }
+          },
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          },
+          {
+            "name": "edge",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "enum": [
+                "first_frame",
+                "last_frame"
+              ],
+              "type": "string",
+              "title": "Edge"
+            }
+          },
+          {
+            "name": "x-videoreplicator",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "1",
+              "title": "X-Videoreplicator"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/mv/records/{record_id}/versions/{version}/videos": {
       "get": {
         "operationId": "mv_videos_api_mv_records__record_id__versions__version__videos_get",
@@ -395,6 +509,79 @@
             "schema": {
               "type": "integer",
               "title": "Version"
+            }
+          },
+          {
+            "name": "x-videoreplicator",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "1",
+              "title": "X-Videoreplicator"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/mv/records/{record_id}/versions/{version}/clips/{clip_index}/videos/{job_id}": {
+      "delete": {
+        "operationId": "delete_mv_video_api_mv_records__record_id__versions__version__clips__clip_index__videos__job_id__delete",
+        "parameters": [
+          {
+            "name": "record_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Record Id"
+            }
+          },
+          {
+            "name": "version",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Version"
+            }
+          },
+          {
+            "name": "clip_index",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Clip Index"
+            }
+          },
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
             }
           },
           {
@@ -920,6 +1107,60 @@
               "minimum": 1,
               "default": 20,
               "title": "Page Size"
+            }
+          },
+          {
+            "name": "round_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Round Id"
+            }
+          },
+          {
+            "name": "mv_record_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Mv Record Id"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "running",
+                    "failed",
+                    "succeeded",
+                    "interrupted"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
             }
           },
           {
@@ -2726,6 +2967,28 @@
         ],
         "title": "AssetEditInput"
       },
+      "ClipFrame": {
+        "properties": {
+          "job_id": {
+            "type": "string",
+            "title": "Job Id"
+          },
+          "edge": {
+            "type": "string",
+            "enum": [
+              "first_frame",
+              "last_frame"
+            ],
+            "title": "Edge"
+          }
+        },
+        "type": "object",
+        "required": [
+          "job_id",
+          "edge"
+        ],
+        "title": "ClipFrame"
+      },
       "HTTPValidationError": {
         "properties": {
           "detail": {
@@ -2831,6 +3094,51 @@
       },
       "MVVideoOptions": {
         "properties": {
+          "continue_motion": {
+            "type": "boolean",
+            "title": "Continue Motion",
+            "default": false
+          },
+          "seed": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^\\d{1,20}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Seed"
+          },
+          "first_frame": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ClipFrame"
+              },
+              {
+                "$ref": "#/components/schemas/UploadedFrame"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Frame"
+          },
+          "last_frame": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ClipFrame"
+              },
+              {
+                "$ref": "#/components/schemas/UploadedFrame"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Frame"
+          },
           "resolution": {
             "type": "string",
             "enum": [
@@ -2904,6 +3212,26 @@
           "url"
         ],
         "title": "URLInput"
+      },
+      "UploadedFrame": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 255,
+            "title": "Name"
+          },
+          "data": {
+            "type": "string",
+            "maxLength": 33554432,
+            "title": "Data"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "data"
+        ],
+        "title": "UploadedFrame"
       },
       "ValidationError": {
         "properties": {

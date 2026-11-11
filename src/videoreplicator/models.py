@@ -7,28 +7,12 @@ import httpx
 
 from .media import data_uri
 from .schema import parse_json
-from .storage import identifier, now, read_json, write_json
-
-
-def log_value(value, key=""):
-    """Keep diagnostic content, omit credentials and inline media bytes."""
-    if key.lower() in ("api_key", "authorization", "password", "access_token", "token"):
-        return "[REDACTED]"
-    if isinstance(value, dict):
-        return {k: log_value(v, k) for k, v in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [log_value(v, key) for v in value]
-    if isinstance(value, bytes):
-        return {"media_bytes": len(value)}
-    if isinstance(value, str) and (value.startswith("data:") or (key == "data" and len(value) > 500)):
-        return f"[inline media omitted; {len(value)} characters]"
-    if key == "b64_json" and isinstance(value, str):
-        return f"[image omitted; {len(value)} characters]"
-    return value
+from .storage import read_json
+from .call_log import log_value, start_call, write_call
 
 
 class ModelClient:
-    def __init__(self, config, role, folder, settings=None):
+    def __init__(self, config, role, folder, settings=None, *, call_folder=None):
         self.config, self.role = config, role
         if settings is None:
             self.settings = config.model(role)
@@ -39,6 +23,7 @@ class ModelClient:
             key = os.environ.get(current.get("api_key_env", ""), "") or current.get("api_key", "")
             self.settings = {**settings, "api_key": key}
         self.folder = Path(folder)
+        self.call_folder = Path(call_folder) if call_folder else self.folder
         self.folder.mkdir(parents=True, exist_ok=True)
         snapshot = {k: v for k, v in self.settings.items() if k != "api_key"}
         self._write_log(self.folder / f"{role}-config.json", snapshot)
@@ -47,13 +32,13 @@ class ModelClient:
 
     def _write_log(self, path, value):
         """Apply configured-secret redaction to every diagnostic JSON file."""
-        write_json(path, json.loads(self.config.redact(json.dumps(value))))
+        write_call(self.config, path, value)
 
     def validation_failed(self, error):
         if self.last_call:
             entry = read_json(self.last_call)
             entry.update(validation_failed=entry["status"] == "succeeded", status="failed", error=self.config.redact(str(error)))
-            write_json(self.last_call, entry)
+            self._write_log(self.last_call, entry)
 
     def request(self, tag, **kwargs):
         cfg = self.settings
@@ -64,18 +49,14 @@ class ModelClient:
         headers = {"Authorization": f"Bearer {cfg['api_key']}"} if cfg["api_key"] else {}
         retries = int(cfg.get("retries", 2))
         previous_attempts = 0
-        for path in (self.folder / "calls").glob("*.json"):
+        for path in (self.call_folder / "calls").glob("*.json"):
             previous = read_json(path)
             if previous.get("role") == self.role and previous.get("tag") == tag:
                 previous_attempts = max(previous_attempts, previous.get("attempt", 0))
         with httpx.Client(timeout=float(cfg.get("timeout_seconds", 180))) as client:
             for attempt in range(retries + 1):
-                call_id = identifier("call")
-                self.last_call = self.folder / "calls" / f"{call_id}.json"
-                entry = {"id": call_id, "role": self.role, "model": cfg["model"], "tag": tag,
-                         "started_at": now(), "status": "running", "attempt": previous_attempts + attempt + 1,
-                         "url": url, "request": log_value(kwargs), "response": None,
-                         "http_status": None, "usage": None, "elapsed_seconds": None, "error": None}
+                self.last_call, entry = start_call(self.call_folder, self.role, cfg["model"], tag,
+                                                   url, kwargs, previous_attempts + attempt + 1)
                 self._write_log(self.last_call, entry)
                 began = time.monotonic()
                 try:

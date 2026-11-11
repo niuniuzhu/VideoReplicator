@@ -259,6 +259,29 @@ class WorkflowTest(unittest.TestCase):
         self.assertIn("30.0–31.0s: <Picture 1>", response.json()["prompt"])
         self.assertEqual(len(self.requests), 4)
 
+    def test_failed_mv_calls_survive_restart_without_a_record(self):
+        self.fail_status = 401
+        body = {"duration": 1, "max_shot": 1, "instruction": "",
+                "images": ["data:image/png;base64,iVBORw0KGgo="],
+                "pcm": base64.b64encode(bytes(32000)).decode()}
+        with TestClient(create_app(self.config_path, start_worker=False)) as web:
+            failed = web.post("/api/mv/storyboard", headers={"X-VideoReplicator": "1"}, json=body)
+            self.assertEqual(failed.status_code, 400)
+            trace = failed.headers["X-Call-Trace"]
+        with TestClient(create_app(self.config_path, start_worker=False)) as web:
+            self.assertEqual(web.get("/api/mv/records").json(), [])
+            page = web.get("/api/calls", params={"job_id": trace, "status": "failed"}).json()
+            self.assertEqual(page["total"], 1)
+            call = page["items"][0]
+            self.assertNotIn("request", call)
+            self.assertEqual(call["job_id"], trace)
+            self.assertEqual(web.get("/api/calls", params={"status": "succeeded"}).json()["total"], 0)
+            detail = web.get(f"/api/jobs/{trace}/calls/{call['id']}")
+            self.assertEqual(detail.json()["http_status"], 401)
+            self.assertNotIn("test-secret-key", detail.text)
+            self.assertNotIn(body["pcm"][:100], detail.text)
+            self.assertEqual(len(self.requests), 1)
+
     def test_mv_record_versions_survive_reopen_and_delete_together(self):
         app = create_app(self.config_path, start_worker=False)
         body = {"duration": 2, "max_shot": 1, "instruction": "first",
@@ -283,11 +306,15 @@ class WorkflowTest(unittest.TestCase):
             old = web.get(url + "?version=1").json()["snapshot"]
             self.assertEqual((old["instruction"], old["seed"], old["clips"]), ("first", "", v1["clips"]))
             self.assertEqual(web.get(old["song"]["url"]).content[:4], b"RIFF")
+            calls = web.get("/api/calls", params={"mv_record_id": v1["record_id"]}).json()
+            self.assertGreater(calls["total"], 1)
+            self.assertTrue(all(c["mv_record_id"] == v1["record_id"] for c in calls["items"]))
             with self.service.store.connect() as con:
                 self.assertEqual(con.execute("SELECT count(*) FROM mv_media").fetchone()[0], 2)
             self.assertEqual(web.delete(url).status_code, 200)
             self.assertEqual(web.get(url).status_code, 404)
             self.assertEqual(web.get(old["song"]["url"]).status_code, 404)
+            self.assertEqual(web.get("/api/calls", params={"mv_record_id": v1["record_id"]}).json()["total"], 0)
             self.assertEqual(web.get("/api/mv/records").json(), [])
 
     def test_api_upload_preview_and_safety(self):
@@ -725,6 +752,25 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(self.service.store.calls()["total"], 0)
         self.assertFalse((self.config.data / "videos" / video["id"]).exists())
         self.assertTrue(self.video.is_file())
+
+    def test_failed_cover_regeneration_cleans_only_its_partial_file(self):
+        video = self.import_video()
+        preview = self.service.store.resolve(video['preview'])
+        cover = preview.parent / 'cover.jpg'
+        cover.unlink()
+        existing = set(cover.parent.iterdir())
+
+        def fail_frame(source, destination, app, timestamp):
+            destination.write_bytes(b'partial')
+            raise ValueError('frame failed')
+
+        with TestClient(create_app(self.config_path, start_worker=False)) as web:
+            url = f"/api/videos/{video['id']}/cover"
+            with patch('videoreplicator.web.media.frame', side_effect=fail_frame):
+                self.assertEqual(web.get(url).status_code, 400)
+            self.assertEqual(set(cover.parent.iterdir()), existing)
+            self.assertEqual(web.get(url).status_code, 200)
+            self.assertTrue(cover.is_file())
 
     def test_paginated_library_and_round_api(self):
         video = self.import_video()
