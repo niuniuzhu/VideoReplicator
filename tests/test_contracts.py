@@ -37,6 +37,21 @@ class ContractTests(unittest.TestCase):
                 "SELECT name, sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY name")]
         self.assertEqual(schema, expected['database'])
 
+    def test_video_page_keeps_round_summary_per_video(self):
+        active = self.store.save('video', {})
+        empty = self.store.save('video', {})
+        request = {'video_id': active['id']}
+        jobs = [self.store.enqueue('analyze', request) for _ in range(2)]
+        latest = max(job['id'] for job in jobs)
+        with self.store.connect() as con:
+            con.execute("UPDATE jobs SET created_at='2026-01-01'")
+        self.store.update_job(latest, status='failed')
+        self.store.enqueue('import', {'video_id': empty['id']})
+        summaries = {item['id']: (item['round_count'], item['analysis_status'], item['busy'])
+                     for item in self.store.video_page()['items']}
+        self.assertEqual(summaries, {active['id']: (2, 'failed', True),
+                                     empty['id']: (0, 'not_started', False)})
+
     def test_job_decoding_order_and_limit(self):
         jobs = [self.store.enqueue('import', {'path': f'{index}.mp4'}) for index in range(103)]
         self.store.update_job(jobs[-1]['id'], status='failed', error='kept')

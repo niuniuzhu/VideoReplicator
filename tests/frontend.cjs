@@ -317,6 +317,15 @@ async function main() {
         assert.equal(await evaluate("document.querySelector('#mv-output article:nth-child(2) [data-prompt-disclosure]').open"), true);
         await until("document.querySelector('#mv-jumps button:nth-child(2)[aria-current=location]')");
         assert.ok(await evaluate("!document.getElementById('mv-back-to-shots').hidden"), 'back-to-index control appears after leaving the first shot');
+        await cdp('Emulation.setDeviceMetricsOverride', { width: 375, height: 900, deviceScaleFactor: 1, mobile: false });
+        await until("innerWidth === 375");
+        await evaluate("document.getElementById('mv-jumps').scrollLeft=0; document.getElementById('mv-jumps').dispatchEvent(new Event('scroll'))");
+        await sleep(100);
+        const jumpState = await evaluate(`(() => {const list=document.getElementById('mv-jumps');return {width:innerWidth,listWidth:list.clientWidth,scrollWidth:list.scrollWidth,prevHidden:document.getElementById('mv-jump-prev').hidden,prevDisabled:document.getElementById('mv-jump-prev').disabled,nextHidden:document.getElementById('mv-jump-next').hidden}})()`);
+        assert.ok(!jumpState.nextHidden && jumpState.prevDisabled, 'narrow jump index exposes next arrow at start: ' + JSON.stringify(jumpState));
+        await click('mv-jump-next');
+        await until("document.getElementById('mv-jumps').scrollLeft > 0 && !document.getElementById('mv-jump-prev').disabled && document.getElementById('mv-jump-next').disabled");
+        await cdp('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
         await click('mv-back-to-shots');
         await until("document.activeElement.id === 'mv-version' && Math.abs(document.getElementById('mv-version').getBoundingClientRect().top) < 100");
         await evaluate("document.querySelector('#mv-output article:nth-child(2) [data-generate]').click()");
@@ -382,6 +391,11 @@ async function main() {
       await evaluate("document.querySelectorAll('#mv-gallery button').forEach(button => button.click())");
       assert.ok(await evaluate("document.getElementById('mv-stack').hidden && !document.getElementById('mv-add').hidden"));
       if (width === 1440) {
+        const deleteCount = requests.filter(r => r.method === 'DELETE').length;
+        await evaluate("document.querySelector('#mv-list [data-remove] use').dispatchEvent(new MouseEvent('click',{bubbles:true}))");
+        assert.ok(await evaluate("document.getElementById('confirm-dialog').open && document.getElementById('confirm-description').textContent.includes(document.querySelector('#mv-list a').textContent)"));
+        await click('cancel-delete');
+        assert.equal(requests.filter(r => r.method === 'DELETE').length, deleteCount);
         await evaluate("document.querySelector('#mv-list a').click()");
         await until("document.getElementById('mv-version').value === '1' && !document.getElementById('mv-detail-tools').hidden");
         await click('mv-edit-name');
@@ -483,6 +497,8 @@ async function main() {
     await until("!document.getElementById('generate-storyboard').disabled");
     assert.equal(requests.filter(r => r.method === 'POST' && r.path === `/api/stories/${story.id}/storyboards`).length, 1);
     await click('story-assets-tab');
+    // Capture the editor with the brief collapsed, including when revisiting an existing story.
+    await evaluate("if (document.getElementById('rewrite-brief').open) document.querySelector('#rewrite-brief > summary').click()");
     await evaluate("document.querySelector('[data-gallery]').click()");
     assert.equal(await evaluate("document.querySelectorAll('#candidate-grid figure').length"),10);
     await evaluate("document.querySelector('[data-original=first]').click()");

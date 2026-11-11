@@ -206,8 +206,8 @@
         </section>
       </section>
       <section id="mv-view" hidden aria-labelledby="nav-mv">
-        <a id="mv-back" class="back-link icon-button" href="#mv" aria-label="返回 MV 制作记录" title="返回 MV 制作记录" hidden><svg aria-hidden="true"><use href="#i-back" /></svg></a>
         <div class="mv-title-row">
+          <a id="mv-back" class="back-link icon-button" href="#mv" aria-label="返回 MV 制作记录" title="返回 MV 制作记录" hidden><svg aria-hidden="true"><use href="#i-back" /></svg></a>
           <h1 id="mv-title" tabindex="-1">MV制作</h1>
           <button id="mv-edit-name" class="icon-button" type="button" aria-label="编辑记录名称" title="编辑记录名称" hidden><svg aria-hidden="true"><use href="#i-edit" /></svg></button>
           <div id="mv-name-editor" hidden><input id="mv-name" maxlength="255" aria-label="记录名称" autocomplete="off" /></div>
@@ -264,7 +264,14 @@
         </section>
         <section id="mv-result" aria-labelledby="mv-version-label" hidden>
           <div class="section-heading mv-result-heading"><label id="mv-version-label" for="mv-version">分镜版本</label><select id="mv-version"></select><button class="icon-button" id="mv-copy" type="button" aria-label="复制全部提示词" title="复制全部提示词"><svg aria-hidden="true"><use href="#i-copy" /></svg></button></div>
-          <nav id="mv-shot-nav" aria-label="分镜导航"><strong>跳转分镜</strong><div id="mv-jumps" role="group" aria-label="按原曲时间跳转到分镜"></div></nav>
+          <nav id="mv-shot-nav" aria-label="分镜导航">
+            <strong>跳转分镜</strong>
+            <div id="mv-jump-strip" class="mv-jump-strip">
+              <button id="mv-jump-prev" class="icon-button secondary" type="button" aria-label="向前浏览分镜" title="向前浏览分镜" disabled hidden><svg aria-hidden="true"><use href="#i-prev" /></svg></button>
+              <div id="mv-jumps" role="group" aria-label="按原曲时间跳转到分镜"></div>
+              <button id="mv-jump-next" class="icon-button secondary" type="button" aria-label="向后浏览分镜" title="向后浏览分镜" disabled hidden><svg aria-hidden="true"><use href="#i-next" /></svg></button>
+            </div>
+          </nav>
           <div id="mv-output"></div>
           <button id="mv-back-to-shots" class="icon-button secondary" type="button" aria-label="返回分镜导航" title="返回分镜导航" hidden><svg aria-hidden="true"><use href="#i-up" /></svg></button>
         </section>

@@ -187,8 +187,34 @@
   const generate = get("generate");
   let fullPrompt = "";
   let shotObserver;
+  const jumpList = get("jumps");
+  const jumpStrip = get("jump-strip");
+  const jumpPrev = get("jump-prev");
+  const jumpNext = get("jump-next");
+  function updateJumpControls() {
+    const maxScroll = jumpList.scrollWidth - jumpList.clientWidth;
+    const gap = parseFloat(getComputedStyle(jumpStrip).columnGap) || 0;
+    const reservedControls = 2 * (parseFloat(getComputedStyle(jumpPrev).width) + gap);
+    const needsControls = maxScroll > 1 || jumpList.scrollWidth > jumpStrip.clientWidth - reservedControls;
+    const hasOverflow = !get("result").hidden && needsControls;
+    jumpPrev.hidden = jumpNext.hidden = !hasOverflow;
+    jumpPrev.disabled = !hasOverflow || jumpList.scrollLeft <= 1;
+    jumpNext.disabled = !hasOverflow || jumpList.scrollLeft >= maxScroll - 1;
+  }
+  function scrollJumps(direction) {
+    jumpList.scrollBy({
+      left: direction * Math.max(136 * 2, jumpList.clientWidth * 0.75),
+      behavior:matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth"
+    });
+  }
+  jumpPrev.onclick = () => scrollJumps(-1);
+  jumpNext.onclick = () => scrollJumps(1);
+  jumpList.addEventListener("scroll", updateJumpControls, {passive:true});
+  window.addEventListener("resize", updateJumpControls);
+  new ResizeObserver(updateJumpControls).observe(jumpList);
   const backToShots = get("back-to-shots");
   function updateBackToShots() {
+    updateJumpControls();
     const active = get("jumps").querySelector('[aria-current="location"]');
     const activeIndex = Number(active?.dataset.clipIndex || 0);
     backToShots.hidden = get("result").hidden || activeIndex === 0;
@@ -386,6 +412,7 @@
     shotObserver?.disconnect();
     get("output").replaceChildren();
     get("jumps").replaceChildren();
+    get("jumps").scrollLeft = 0;
     const path = "/mv/records/" + board.record_id + "/versions/" + board.number;
     const cards = [];
     const jumpButtons = [];
