@@ -285,55 +285,22 @@
 #mv-feedback { margin: var(--space-3) 0 0; color: var(--danger); }
 #mv-feedback:empty { display: none; }
 
-#mv-shot-nav, #mv-jumps {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
-}
 #mv-shot-nav {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
   position: sticky;
   top: var(--space-2);
   z-index: 5;
   margin-block: var(--space-4);
-  padding: var(--space-3);
+  padding: var(--space-2);
   border: 1px solid var(--line);
   border-radius: var(--radius);
   background: var(--surface-subtle);
-  align-items: center;
-  flex-wrap: nowrap;
 }
-#mv-shot-nav strong { font-size: var(--text-label); flex: none; padding: var(--space-2); white-space: nowrap; }
-#mv-jumps {
-  flex: 1 1 auto;
-  min-width: 0;
-  flex-wrap: nowrap;
-  align-items: stretch;
-  overflow-x: auto;
-  overflow-y: hidden;
-  scroll-snap-type: x proximity;
-  scrollbar-width: thin;
-  scrollbar-color: transparent transparent;
-}
-@media (any-hover: hover) {
-  #mv-shot-nav:hover #mv-jumps { scrollbar-color: var(--muted) transparent; }
-}
-#mv-jumps button {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  align-content: center;
-  justify-items: start;
-  gap: 0;
-  min-width: 136px;
-  min-height: 48px;
-  padding: 6px 10px;
-  text-align: left;
-  scroll-snap-align: start;
-}
-.mv-jump-number { font-weight: 650; font-variant-numeric: tabular-nums; }
-.mv-jump-time { color: var(--muted); font-size: var(--text-small); font-variant-numeric: tabular-nums; white-space: nowrap; }
-#mv-jumps button[aria-current="location"] { background: var(--tint); border-color: var(--brand); color: var(--brand); }
-#mv-jumps button[aria-current="location"] .mv-jump-time { color: inherit; }
+#mv-jumps { width: min(24rem, 100%); min-width: 0; min-height: var(--target); font-variant-numeric: tabular-nums; }
+#mv-shot-nav button { flex: none; min-width: var(--target); }
 #mv-back-to-shots {
   position: fixed;
   inset-inline-end: max(16px, calc((100vw - var(--page-width)) / 2));
@@ -438,7 +405,28 @@
 [data-frame-toggle]::before { content: "▸"; margin-inline-end: var(--space-1); }
 [data-frame-toggle][aria-expanded="true"]::before { content: "▾"; }
 #mv-output [data-generate] { justify-self: end; }
-#mv-output .mv-saved-settings { grid-template-columns: minmax(0, 1fr) auto auto; }
+.mv-history-toolbar, .mv-history-actions { display: flex; align-items: end; gap: var(--space-2); }
+.mv-history-toolbar { min-width: 0; flex-wrap: wrap; gap: var(--space-2) var(--space-4); }
+.mv-history-toolbar > label { flex: 0 1 32rem; max-width: 100%; }
+.mv-history-actions { flex-wrap: wrap; }
+@container mv-shot (max-width: 42rem) {
+  .mv-history-toolbar > label { flex-basis: 100%; }
+}
+#mv-output .mv-metadata { grid-column: 1 / -1; min-width: 0; margin: 0; }
+.mv-metadata > summary { color: var(--brand); overflow-wrap: anywhere; }
+.mv-metadata-groups {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  gap: var(--space-4);
+  padding-block: var(--space-2) var(--space-4);
+  font-size: var(--text-label);
+}
+.mv-metadata .shot-details {
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--space-1) var(--space-3);
+  margin-top: var(--space-2);
+  font-variant-numeric: tabular-nums;
+}
 #mv-output .clip-output-row label {
   display: grid;
   gap: var(--space-1);
@@ -491,10 +479,9 @@
 #mv-output .prompt-card { container: mv-shot / inline-size; margin: 0; scroll-margin-block-start: calc(72px + var(--space-4)); }
 @media (max-width: 600px) {
   #mv-output .prompt-card { scroll-margin-block-start: 8rem; }
-  #mv-shot-nav { top: 4px; flex-direction: column; align-items: stretch; gap: var(--space-1); padding: var(--space-2); }
-  #mv-shot-nav strong { padding: 0 4px; }
-  #mv-jumps { flex: none; width: 100%; }
-  #mv-jumps button { min-height: var(--target); }
+  #mv-shot-nav { top: var(--space-1); }
+  #mv-shot-nav button { padding-inline: var(--space-2); }
+  #mv-shot-nav button span { display: none; }
   #mv-generate { width: 100%; }
   #mv-back-to-shots { inset-inline-end: 12px; inset-block-end: max(12px, env(safe-area-inset-bottom)); }
 }

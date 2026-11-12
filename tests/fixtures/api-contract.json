@@ -2883,6 +2883,57 @@
         }
       }
     },
+    "/api/videos/export-sequence": {
+      "post": {
+        "operationId": "export_sequence_api_videos_export_sequence_post",
+        "parameters": [
+          {
+            "name": "x-videoreplicator",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "1",
+              "title": "X-Videoreplicator"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "title": "Job Ids"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/jobs/{job_id}/video": {
       "get": {
         "operationId": "download_generated_video_api_jobs__job_id__video_get",

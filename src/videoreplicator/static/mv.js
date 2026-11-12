@@ -181,13 +181,12 @@
   const generate = get("generate");
   let fullPrompt = "";
   let shotObserver;
+  let onShotScroll;
   const backToShots = get("back-to-shots");
   function updateBackToShots() {
-    const active = get("jumps").querySelector('[aria-current="location"]');
-    const activeIndex = Number(active?.dataset.clipIndex || 0);
-    backToShots.hidden = get("result").hidden || activeIndex === 0;
+    backToShots.hidden = get("result").hidden || get("jumps").selectedIndex <= 0;
   }
-  window.addEventListener("scroll", updateBackToShots, {passive:true});
+  window.addEventListener("scroll", () => { if (!get("view").hidden && !get("result").hidden) onShotScroll?.(); }, {passive:true});
   backToShots.onclick = () => {
     const version = get("version");
     version.focus({preventScroll:true});
@@ -551,6 +550,53 @@
       update(history) { jobs = history; if (!panel.hidden) refreshers.forEach(fn => fn()); }};
   }
 
+  function showVideoMetadata(details, request, saved) {
+    const metadata = request?.remote_metadata;
+    details.hidden = !metadata;
+    if (!metadata) return;
+
+    const {effective_params: params = {}, video = {}, usage = {}} = metadata;
+    const withUnit = (value, unit) => value == null ? "" : `${value} ${unit}`;
+    const dimensions = ({width, height}) => width && height ? `${width} × ${height}` : "";
+    const localTime = value => value && date(value, true);
+    const group = (title, rows) => {
+      const items = rows.filter(([, value]) => value != null && value !== "");
+      if (!items.length) return "";
+      return `<div><strong>${title}</strong><dl class="shot-details">${items.map(([name, value]) =>
+        `<dt>${esc(name)}</dt><dd>${esc(value)}</dd>`).join("")}</dl></div>`;
+    };
+    const sources = {explicit:"手动指定", first_reference_image:"首张参考图", first_frame:"首帧",
+      source_video_last_frame:"源视频末帧", default_16_9:"默认 16:9", workflow_template:"工作流模板"};
+    const audio = Array.isArray(video.audio_tracks) ? video.audio_tracks : [];
+    const groups = group("任务信息", [
+      ["工作流", metadata.workflow], ["错误码", metadata.error_code],
+      ["提交时间", localTime(metadata.submitted_at)], ["完成时间", localTime(metadata.completed_at)],
+      ["排队耗时", withUnit(metadata.queue_seconds, "秒")], ["生成耗时", withUnit(metadata.generation_seconds, "秒")],
+      ["总耗时", withUnit(metadata.total_seconds, "秒")], ["远端到期时间", localTime(metadata.expires_at)]
+    ]) + group("实际生成参数", [
+      ["分辨率", params.resolution], ["画面比例", params.ratio === "adaptive" ? "自适应" : params.ratio],
+      ["比例来源", sources[params.ratio_source] ?? params.ratio_source], ["画布尺寸", dimensions(params)],
+      ["原曲起点", withUnit(params.start, "秒")], ["片段时长", withUnit(params.duration, "秒")],
+      ["帧率", withUnit(params.fps, "fps")], ["种子", request.result_seed]
+    ]) + group("成片规格", [
+      ["画面尺寸", dimensions(video)], ["成片时长", withUnit(video.duration_seconds, "秒")],
+      ["平均帧率", withUnit(video.fps, "fps")], ["视频编码", video.codec],
+      ["文件大小", video.size_bytes == null ? "" : `${(video.size_bytes / 1048576).toFixed(2)} MiB`],
+      ["音轨", Array.isArray(video.audio_tracks) && !audio.length ? "无音轨" : ""],
+      ...audio.map((track, i) => [`音轨 ${i + 1}`, [track.codec, withUnit(track.channels, "声道"),
+        withUnit(track.sample_rate_hz, "Hz")].filter(Boolean).join(" · ")])
+    ]) + group("Token 用量", [
+      ["输入", usage.prompt_tokens], ["输出", usage.completion_tokens], ["合计", usage.total_tokens]
+    ]);
+    details.hidden = !groups;
+    const summary = saved
+      ? [dimensions(video), withUnit(video.duration_seconds, "秒")]
+      : [metadata.error_code, metadata.queue_seconds == null ? "" : `排队 ${metadata.queue_seconds} 秒`];
+    if (metadata.total_seconds != null) summary.push(`总耗时 ${metadata.total_seconds} 秒`);
+    details.querySelector("summary").textContent = [saved ? "成片详情" : "本次任务详情", ...summary].filter(Boolean).join(" · ");
+    details.querySelector(".mv-metadata-groups").innerHTML = groups;
+  }
+
   function displayBoard(board) {
     get("calls-link").href = callsHref("mv_record_id", board.record_id);
     get("listening").hidden = !board.music_listening;
@@ -559,7 +605,6 @@
     shotObserver?.disconnect();
     get("output").replaceChildren();
     get("jumps").replaceChildren();
-    get("jumps").scrollLeft = 0;
     const path = "/mv/records/" + board.record_id + "/versions/" + board.number;
     get("delete-version").onclick = function deleteVersion() {
       const last = get("version").options.length === 1;
@@ -582,7 +627,7 @@
     };
     const cards = [];
     const framePickers = [];
-    const jumpButtons = [];
+    const picker = get("jumps");
     let requestedShot = null;
     let requestedShotTimer;
     const formatClipTime = value => {
@@ -594,13 +639,28 @@
       return String(minutes).padStart(2, "0") + ":" + String(seconds).padStart(2, "0") + suffix;
     };
     const setActiveShot = index => {
-      jumpButtons.forEach((button, i) => {
-        if (i === index) button.setAttribute("aria-current", "location");
-        else button.removeAttribute("aria-current");
-      });
-      jumpButtons[index]?.scrollIntoView({block:"nearest", inline:"nearest"});
+      if (picker.selectedIndex !== index) picker.selectedIndex = index;
+      get("jump-prev").disabled = index <= 0;
+      get("jump-next").disabled = index >= cards.length - 1;
       updateBackToShots();
     };
+    function jumpTo(index) {
+      const card = cards[index];
+      if (!card) return;
+      requestedShot = index;
+      clearTimeout(requestedShotTimer);
+      requestedShotTimer = setTimeout(() => {
+        requestedShot = null;
+        if (card.isConnected) syncActiveShot();
+      }, 1500);
+      setActiveShot(index);
+      card.querySelector("[data-prompt-disclosure]").open = true;
+      card.querySelector("h3").focus({preventScroll:true});
+      card.scrollIntoView({block:"start", behavior:matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth"});
+    }
+    picker.onchange = () => jumpTo(picker.selectedIndex);
+    get("jump-prev").onclick = () => jumpTo(picker.selectedIndex - 1);
+    get("jump-next").onclick = () => jumpTo(picker.selectedIndex + 1);
     const syncActiveShot = () => {
       if (requestedShot !== null) {
         const rect = cards[requestedShot].getBoundingClientRect();
@@ -614,6 +674,10 @@
         }
       }
       const anchor = Math.max(get("shot-nav").getBoundingClientRect().bottom + 16, innerHeight * 0.24);
+      if (cards.length && scrollY > 0 && scrollY + innerHeight >= document.documentElement.scrollHeight - 1) {
+        setActiveShot(cards.length - 1);
+        return;
+      }
       let index = cards.findIndex(card => {
         const rect = card.getBoundingClientRect();
         return rect.top <= anchor && rect.bottom > anchor;
@@ -625,6 +689,7 @@
       }
       if (cards.length) setActiveShot(index);
     };
+    onShotScroll = syncActiveShot;
     shotObserver = new IntersectionObserver(syncActiveShot, {
       rootMargin:"-18% 0px -68% 0px",
       threshold:0
@@ -643,6 +708,7 @@
           framePickers[index].update(jobs);
           const history = jobs.filter(job => job.request.clip_index === index);
           const latest = history[0];
+          showVideoMetadata(card.querySelector("[data-task-details]"), latest?.status === "succeeded" ? null : latest?.request, false);
           const pending = ["queued", "running"].includes(latest?.status);
           card.querySelector("[data-generate]").disabled = pending || card.dataset.submitting === "true";
           const videos = history.filter(job => job.status === "succeeded");
@@ -706,6 +772,7 @@
         <span class="clip-status" data-clip-status data-state="loading">读取生成状态…</span>
         <a class="icon-button" data-video-calls hidden aria-label="查看视频调用" title="查看视频调用">${icon("clock")}</a></div>
         <p class="clip-meta muted"><span>原曲 ${formatClipTime(clip.start)}–${formatClipTime(clip.end)}</span><span>${duration} 秒</span><span>参考图 ${esc(clip.picture)}</span></p></header>
+        <details class="mv-metadata" data-task-details hidden><summary>本次任务详情</summary><div class="mv-metadata-groups"></div></details>
         ${clip.plan ? `<p class="clip-meta"><strong>${esc(clip.plan.entry)}</strong> · ${esc(clip.plan.reason)}</p>` : ""}
         <div class="mv-prompt-tools">
           <details class="mv-prompt-disclosure" data-prompt-disclosure ${index === 0 ? "open" : ""}>
@@ -721,9 +788,16 @@
             <button class="primary" data-generate>生成视频</button>
             <div class="mv-frame-slots" data-frames id="mv-frames-${index}" hidden></div>
           </section>
-          <section class="mv-saved-settings" data-results hidden aria-labelledby="mv-results-${index}"><h4 id="mv-results-${index}">历史成片</h4><label>成片版本 <select data-history></select></label>
-            <a class="icon-button" data-download download aria-label="下载 MP4" title="下载 MP4"><svg aria-hidden="true"><use href="#i-download" /></svg></a>
-            <button type="button" class="icon-button danger" data-delete-video aria-label="删除此成片" title="删除此成片">${icon("trash")}</button>
+          <section class="mv-saved-settings" data-results hidden aria-labelledby="mv-results-${index}"><h4 id="mv-results-${index}">历史成片</h4>
+            <div class="mv-history-toolbar">
+              <label>成片版本 <select data-history></select></label>
+              <div class="mv-history-actions">
+                <button class="secondary" type="button" data-sequence>连看</button>
+                <a class="icon-button" data-download download aria-label="下载 MP4" title="下载 MP4"><svg aria-hidden="true"><use href="#i-download" /></svg></a>
+                <button type="button" class="icon-button danger" data-delete-video aria-label="删除此成片" title="删除此成片">${icon("trash")}</button>
+              </div>
+            </div>
+          <details class="mv-metadata" data-result-details hidden><summary>成片详情</summary><div class="mv-metadata-groups"></div></details>
           <details class="mv-video-preview" data-video-preview>
             <summary>${icon("eye")}<span>预览成片</span></summary>
             <div class="mv-frame-history"></div><video controls preload="none" aria-label="${heading}成片"></video>
@@ -731,37 +805,15 @@
           </section>
         </div>`;
       const picker = setupFramePicker(card, board, index);
+      card.querySelector("[data-sequence]").onclick = () => {
+        cards.forEach(item => item.querySelector("video").pause());
+        showClipSequence(cards.map(item => item.querySelector("[data-history]").value), index, get("title").textContent);
+      };
       framePickers.push(picker);
       card.querySelector("pre").textContent = clip.prompt;
       const title = card.querySelector("h3");
       title.id = "mv-shot-title-" + (index + 1);
-      const jump = document.createElement("button");
-      jump.type = "button";
-      jump.className = "secondary";
-      jump.dataset.clipIndex = index;
-      const number = document.createElement("span");
-      number.className = "mv-jump-number";
-      number.textContent = String(index + 1).padStart(2, "0");
-      const time = document.createElement("span");
-      time.className = "mv-jump-time";
-      time.textContent = formatClipTime(clip.start) + "–" + formatClipTime(clip.end);
-      jump.append(number, time);
-      jump.setAttribute("aria-label", "跳转到" + heading + "，原曲 " + formatClipTime(clip.start) + " 至 " + formatClipTime(clip.end));
-      jump.setAttribute("aria-controls", title.id);
-      jump.onclick = () => {
-        requestedShot = index;
-        clearTimeout(requestedShotTimer);
-        requestedShotTimer = setTimeout(() => {
-          requestedShot = null;
-          syncActiveShot();
-        }, 1500);
-        setActiveShot(index);
-        card.querySelector("[data-prompt-disclosure]").open = true;
-        title.focus({preventScroll:true});
-        card.scrollIntoView({block:"start", behavior:matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth"});
-      };
-      get("jumps").append(jump);
-      jumpButtons.push(jump);
+      get("jumps").add(new Option(`${heading} / ${board.clips.length} · ${formatClipTime(clip.start)}–${formatClipTime(clip.end)}`, index));
       shotObserver.observe(card);
       card.querySelector("[data-copy]").onclick = () => copyPrompt(clip.prompt, "本段提示词已复制");
       const button = card.querySelector("[data-generate]");
@@ -791,6 +843,7 @@
         const history = card.querySelector(".mv-frame-history");
         history.replaceChildren();
         const request = select.videoRequests.get(select.value);
+        showVideoMetadata(card.querySelector("[data-result-details]"), request, true);
         if (request.video_url) history.append("已延续上一镜运镜 · ");
         for (const [role,label] of [["first_frame","首帧"],["last_frame","尾帧"]]) {
           if (!request[role]) continue;

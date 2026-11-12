@@ -53,6 +53,32 @@ class VideoGenerationTest(unittest.TestCase):
             con.execute("UPDATE jobs SET updated_at='2000-01-01' WHERE id=?", (job["id"],))
         self.service.tick()
 
+    def test_export_selected_versions_with_matching_and_mixed_tracks(self):
+        ids = []
+        for index, size in enumerate(["64x64", "64x64", "96x54"]):
+            job = self.store.enqueue("video_generation", {"storyboard_id": self.board["id"],
+                "story_id": self.story["id"], "clip_index": index})
+            folder = self.store.root / "jobs" / job["id"]
+            folder.mkdir(parents=True, exist_ok=True)
+            command = ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=red:s=" + size]
+            if index == 2:
+                command += ["-f", "lavfi", "-i", "sine=frequency=600"]
+            subprocess.run(command + ["-t", "0.6", "-c:v", "libx264", str(folder / "result.mp4")], check=True)
+            self.store.update_job(job["id"], status="succeeded")
+            ids.append(job["id"])
+        for selection in (ids[:2], ids):
+            response = self.api.post("/api/videos/export-sequence", json=selection)
+            self.assertEqual(response.status_code, 200, response.text if response.status_code != 200 else "")
+            output = self.store.root / "export.mp4"
+            output.write_bytes(response.content)
+            info = json.loads(subprocess.check_output(["ffprobe", "-v", "error", "-show_format", "-show_streams",
+                                                       "-of", "json", str(output)]))
+            self.assertAlmostEqual(float(info["format"]["duration"]), len(selection) * 0.6, delta=0.15)
+            video = next(t for t in info["streams"] if t["codec_type"] == "video")
+            self.assertEqual((video["width"], video["height"]), (64, 64))
+            self.assertEqual(any(t["codec_type"] == "audio" for t in info["streams"]), len(selection) == 3)
+        self.assertEqual(self.api.post("/api/videos/export-sequence", json=ids[::2]).status_code, 400)
+
     def test_submit_resume_and_download_without_key(self):
         movie = self.store.root / "mock.mp4"
         subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=red:s=64x64:d=1",
@@ -113,8 +139,12 @@ class VideoGenerationTest(unittest.TestCase):
                         "-c:v", "libx264", str(movie)], check=True)
         ids = []
         for resolution in ("480p", "1080p"):
-            responses = iter([httpx.Response(202, json={"job_id":"mv-test", "seed":"42"}),
-                              httpx.Response(200, json={"status":"succeeded"}),
+            params = {"resolution": resolution, "ratio_source": "explicit", "start": 2.5}
+            output = {"width": 64, "height": 64, "duration_seconds": 1, "audio_tracks": []}
+            responses = iter([httpx.Response(202, json={"job_id":"mv-test", "seed":"42",
+                                                        "workflow":"h3/music-video", "effective_params":params}),
+                              httpx.Response(200, json={"status":"running", "queue_seconds":0, "usage":None}),
+                              httpx.Response(200, json={"status":"succeeded", "video":output, "effective_params":None}),
                               httpx.Response(200, content=movie.read_bytes())])
             self.transport = lambda request: next(responses)
             options = {"resolution":resolution, "ratio":"9:16"}
@@ -139,9 +169,20 @@ class VideoGenerationTest(unittest.TestCase):
                 self.assertEqual(last["image_url"]["url"], body["images"][0])
                 self.assertEqual(self.api.get(job["request"]["last_frame"]["url"]).content, self.png.read_bytes())
             self.poll_now(job)
+            self.assertEqual(self.api.get(version + "/videos").json()[0]["request"]["remote_metadata"]["queue_seconds"], 0)
+            self.poll_now(job)
+            self.assertEqual(self.store.job(job["id"])["request"]["remote_metadata"], {
+                "workflow":"h3/music-video", "effective_params":params, "queue_seconds":0, "video":output})
             self.assertEqual(self.api.get("/api/jobs/" + job["id"] + "/video").content, movie.read_bytes())
         history = self.api.get(version + "/videos").json()
         self.assertEqual([job["id"] for job in history], ids)
+        # Older installations retained the provider response only in their call logs.
+        with self.store.connect() as con:
+            con.execute("UPDATE jobs SET request=json_remove(request, '$.remote_metadata')")
+            con.execute("PRAGMA user_version=1")
+        restored = create_app(self.path, start_worker=False).state.service.store
+        self.assertEqual([restored.job(job["id"])["request"] for job in history],
+                         [job["request"] for job in history])
         self.assertEqual(self.api.get(owner + "/versions/2/videos").json(), [])
         self.assertEqual(self.api.delete(version + "/clips/1/videos/" + ids[1]).status_code, 404)
         self.assertEqual(self.api.delete(route + "/" + ids[1]).status_code, 200)

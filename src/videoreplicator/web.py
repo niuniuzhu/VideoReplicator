@@ -1,5 +1,6 @@
 from contextlib import asynccontextmanager
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Annotated, Literal
 from urllib.parse import unquote, urlsplit
 
@@ -9,6 +10,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
 from starlette.middleware.trustedhost import TrustedHostMiddleware
+from starlette.background import BackgroundTask
 
 from .config import Config
 from . import mv_records as mv_records_store
@@ -468,13 +470,36 @@ def create_app(config_path="config.toml", start_worker=True):
     def generate_clip_video(board_id: str, clip_index: int):
         return service.enqueue_video(board_id, clip_index)
 
-    @app.get("/api/jobs/{job_id}/video")
-    def download_generated_video(job_id: str, preview: bool = False):
+    def generated_video(job_id):
         job = service.store.job(job_id)
         path = service.store.resolve(f"jobs/{job_id}/result.mp4")
         if job["kind"] != "video_generation" or job["status"] != "succeeded" or not path.is_file():
             raise KeyError("此任务尚无可下载的视频")
-        clip = job["request"]["clip_index"] + 1
+        return job["request"], path
+
+    @app.post("/api/videos/export-sequence")
+    def export_sequence(job_ids: list[str]):
+        if len(job_ids) < 2:
+            raise ValueError("请选择至少两个连续片段")
+        clips = [generated_video(job_id) for job_id in job_ids]
+        first = clips[0][0]
+        for offset, (request, _) in enumerate(clips):
+            if (any(request.get(k) != first.get(k) for k in ("storyboard_id", "mv_record_id", "version"))
+                    or request["clip_index"] != first["clip_index"] + offset):
+                raise ValueError("只能导出同一分镜版本的连续片段")
+        temp = TemporaryDirectory(dir=service.store.root)
+        try:
+            path = media.join_clips([path for _, path in clips], Path(temp.name), config.app)
+            return FileResponse(path, media_type="video/mp4", filename="sequence.mp4",
+                                background=BackgroundTask(temp.cleanup))
+        except Exception:
+            temp.cleanup()
+            raise
+
+    @app.get("/api/jobs/{job_id}/video")
+    def download_generated_video(job_id: str, preview: bool = False):
+        request, path = generated_video(job_id)
+        clip = request["clip_index"] + 1
         return FileResponse(path, media_type="video/mp4", filename=f"clip-{clip}-{job_id}.mp4",
                             content_disposition_type="inline" if preview else "attachment")
 

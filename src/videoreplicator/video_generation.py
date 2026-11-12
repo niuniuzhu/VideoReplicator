@@ -13,6 +13,7 @@ import httpx
 from . import media
 from .call_log import log_value, start_call, write_call
 from .schema import h3_prompt
+from .storage import merge_mv_metadata
 
 
 MAX_BYTES = 32 * 1024**2
@@ -147,14 +148,18 @@ def video_call(config, folder, model, stage, url, request):
         persist()
 
 
-def record_response(entry, response):
+def record_response(entry, response, store, job):
     entry["http_status"] = response.status_code
     try:
         entry["response"] = log_value(response.json())
     except ValueError:
         entry["response"] = {"non_json_response": response.text[:4000]}
+    request = job["request"]
+    merge_mv_metadata(request, entry["response"])
     if not response.is_success:
         entry.update(status="failed", error=f"HTTP {response.status_code}")
+        if request.get("remote_metadata"):
+            store.update_job(job["id"], request=request)
 
 
 def advance_video(store, job, config, folder):
@@ -194,13 +199,11 @@ def _advance_video(store, job, config, folder):
             with video_call(config, folder, payload["model"], "submit", base + "/" + endpoint, payload) as call:
                 response = client.post(endpoint, content=body,
                                        headers={"Content-Type": "application/json"})
-                record_response(call, response)
+                record_response(call, response, store, job)
                 check_response(response)
                 remote_id = response.json().get("job_id")
                 if not isinstance(remote_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", remote_id):
                     raise ValueError("视频服务未返回有效任务 ID，请检查远端提交结果")
-                if "mv_record_id" in request and response.json().get("seed") is not None:
-                    request["result_seed"] = str(response.json()["seed"])
             store.update_job(job["id"], request={**request, "remote_id": remote_id}, progress="远端排队中")
             return
 
@@ -208,7 +211,7 @@ def _advance_video(store, job, config, folder):
         model = "H3_Multi_Reference_Music_Video" if "mv_record_id" in request else settings["model"]
         with video_call(config, folder, model, "poll", base + "/" + endpoint, {"remote_id": remote_id}) as call:
             response = client.get(endpoint)
-            record_response(call, response)
+            record_response(call, response, store, job)
             if response.status_code in (404, 410):
                 store.update_job(job["id"], status="failed", progress="远端任务不可用",
                                  error="未找到可访问的远端任务，可能已过期或客户密钥已改变。",
@@ -229,7 +232,7 @@ def _advance_video(store, job, config, folder):
                              error=config.redact(result.get("error") or "视频生成失败")[:1000],
                              request={**request, "remote_failed": True})
         elif status == "succeeded":
-            store.update_job(job["id"], progress="正在下载 MP4")
+            store.update_job(job["id"], request=request, progress="正在下载 MP4")
             target = folder / "result.mp4"
             temporary = folder / "result.part"
             with video_call(config, folder, model, "download", base + "/" + endpoint + "/result",
@@ -237,16 +240,16 @@ def _advance_video(store, job, config, folder):
                 try:
                     with client.stream("GET", endpoint + "/result") as response:
                         call["http_status"] = response.status_code
+                        if not response.is_success:
+                            response.read()
+                            record_response(call, response, store, job)
                         if response.status_code == 410:
                             call.update(status="failed", error="远端结果已过期")
                             store.update_job(job["id"], status="failed", progress="视频已过期",
                                              error="远端结果已过期，可重新生成。",
                                              request={**request, "remote_failed": True})
                             return
-                        if not response.is_success:
-                            response.read()
-                            record_response(call, response)
-                            check_response(response)
+                        check_response(response)
                         with temporary.open("wb") as f:
                             for chunk in response.iter_bytes():
                                 f.write(chunk)

@@ -543,6 +543,7 @@ function renderVideoJobs(boardId) {
     const link = card.querySelector("[data-video-download]");
     const preview = card.querySelector("[data-video-preview]");
     preview.hidden = !saved;
+    card.querySelector("[data-sequence]").hidden = !saved;
     preview.dataset.videoPreview = saved?.id || "";
     link.hidden = !saved;
     if (saved) link.href = "/api/jobs/" + encodeURIComponent(saved.id) + "/video";
@@ -612,6 +613,7 @@ function renderStoryboard(record, story) {
           <div class="clip-actions">
             <span class="muted" role="status" data-video-status></span>
             <button class="icon-button" data-video-preview aria-label="预览视频" title="预览视频" hidden>${icon("eye")}</button>
+            <button class="secondary" data-sequence="${i}" hidden>连看</button>
             <a class="secondary" data-video-download download hidden>下载 MP4</a>
             <button class="primary" data-generate-video="${i}">生成视频</button>
           </div>
@@ -625,6 +627,9 @@ function renderStoryboard(record, story) {
       })
       .join("");
   delegateClicks($("storyboard-result"), {
+    "[data-sequence]": b => showClipSequence(
+      Array.from($("storyboard-result").querySelectorAll(".clip-actions [data-video-preview]"), item => item.dataset.videoPreview),
+      Number(b.dataset.sequence), r.title),
     "[data-video-preview]": b => showVideoPreview(
       b.closest(".prompt-card").querySelector("h3").textContent + " · 视频预览",
       "/api/jobs/" + encodeURIComponent(b.dataset.videoPreview) + "/video?preview=true"),

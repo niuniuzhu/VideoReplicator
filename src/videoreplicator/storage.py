@@ -26,6 +26,27 @@ def decode_job(row):
     return {**dict(row), "request": json.loads(row["request"])}
 
 
+def merge_mv_metadata(request, payload):
+    if "mv_record_id" not in request or not isinstance(payload, dict):
+        return
+    if payload.get("seed") is not None:
+        request["result_seed"] = str(payload["seed"])
+    fields = ("workflow", "effective_params", "submitted_at", "completed_at", "total_seconds",
+              "queue_seconds", "generation_seconds", "usage", "video", "error_code", "expires_at")
+    metadata = dict(request.get("remote_metadata", {}))
+    metadata.pop("error_code", None)
+    for field in fields:
+        value = payload.get(field)
+        if isinstance(value, dict):
+            value = {**(metadata.get(field) or {}), **{k: v for k, v in value.items() if v is not None}}
+        if value is not None:
+            metadata[field] = value
+    if metadata:
+        request["remote_metadata"] = metadata
+    else:
+        request.pop("remote_metadata", None)
+
+
 def read_json(path):
     return json.loads(path.read_text(encoding="utf-8"))
 
@@ -114,10 +135,32 @@ class Store:
             if con.execute("PRAGMA user_version").fetchone()[0] == 0:
                 self._migrate_scene_groups(con)
                 con.execute("PRAGMA user_version=1")
+            if con.execute("PRAGMA user_version").fetchone()[0] == 1:
+                self._migrate_mv_metadata(con)
+                con.execute("PRAGMA user_version=2")
             if "last_version" not in {row["name"] for row in con.execute("PRAGMA table_info(mv_records)")}:
                 con.execute("ALTER TABLE mv_records ADD COLUMN last_version INTEGER NOT NULL DEFAULT 0")
                 con.execute("""UPDATE mv_records SET last_version=(SELECT COALESCE(MAX(number),0)
                     FROM mv_versions WHERE record_id=mv_records.id)""")
+
+    def _migrate_mv_metadata(self, con):
+        rows = con.execute("""SELECT id, request FROM jobs WHERE kind='video_generation'
+            AND json_extract(request,'$.mv_record_id') IS NOT NULL
+            AND json_extract(request,'$.remote_metadata') IS NULL""")
+        for row in rows:
+            request = json.loads(row["request"])
+            responses = []
+            for path in (self.root / "jobs" / row["id"] / "calls").glob("*.json"):
+                try:
+                    call = read_json(path)
+                except (OSError, ValueError):
+                    continue
+                if call.get("tag") in ("submit", "poll") or (call.get("http_status") or 0) >= 400:
+                    responses.append((call["started_at"], call.get("response")))
+            for _, response in sorted(responses, key=lambda item: item[0]):
+                merge_mv_metadata(request, response)
+            if request.get("remote_metadata"):
+                con.execute("UPDATE jobs SET request=? WHERE id=?", (json.dumps(request), row["id"]))
 
     @staticmethod
     def _new_scene_group(con, story, index, images, count, stamp):

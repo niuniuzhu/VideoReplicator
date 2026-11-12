@@ -155,6 +155,8 @@ class Service:
             raise ValueError("只能重试失败或中断任务")
         request = dict(old["request"])
         request.pop("retry_delay", None)
+        if not request.get("remote_id") or request.get("remote_failed"):
+            request.pop("remote_metadata", None)
         if old["kind"] == "video_generation" and request.get("remote_failed"):
             if "mv_record_id" in request:
                 for key in ("remote_id", "remote_failed", "result_seed"):

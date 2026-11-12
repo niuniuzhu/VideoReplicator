@@ -788,10 +788,166 @@ function showVideoPreview(title, url) {
   $("modal-video").src = url;
   $("preview-dialog").showModal();
 }
+function showClipSequence(ids, start, title = "分镜") {
+  if (!ids[start]) return;
+  const gap = ids.findIndex((id, i) => i >= start && !id);
+  const limit = gap < 0 ? ids.length - 1 : gap - 1;
+  let end = limit;
+  let current = start;
+  let player = $("modal-video");
+  let buffer = $("sequence-buffer");
+  let pending = null;
+  const download = $("sequence-download");
+  const exportStatus = $("sequence-export-status");
+  const session = new AbortController();
+  const events = {signal: session.signal};
+  $("preview-dialog").addEventListener("close", () => session.abort(), {once:true});
+  download.disabled = false;
+  exportStatus.textContent = "";
+  const strip = $("sequence-strip");
+  const replay = $("sequence-replay");
+  const url = i => "/api/jobs/" + encodeURIComponent(ids[i]) + "/video?preview=true";
+  function update() {
+    $("preview-title").textContent = "连看 · 片段 " + (start + 1) + (end > start ? "–" + (end + 1) : "");
+    $("sequence-status").textContent = "当前片段 " + (current + 1) + (player.ended && current === end ? " · 播放完毕" : "");
+    Array.from(strip.children).forEach((button, offset) => {
+      const index = start + offset;
+      button.setAttribute("aria-pressed", String(index <= end));
+      button.toggleAttribute("data-current", index === current);
+    });
+    replay.hidden = !(player.ended && current === end);
+    replay.textContent = "重播 " + (start + 1) + (end > start ? "–" + (end + 1) : "");
+    if (!download.disabled) download.textContent = "下载片段 " + (start + 1) + (end > start ? "–" + (end + 1) : "");
+  }
+  function prepareNext() {
+    if (current < end && (buffer.getAttribute("src") !== url(current + 1) || buffer.ended || buffer.error)) {
+      buffer.muted = true;
+      buffer.preload = "auto";
+      buffer.src = url(current + 1);
+    }
+  }
+  function resumePlayback() {
+    const index = current;
+    player.play().catch(error => {
+      if (!session.signal.aborted && error.name === "NotAllowedError" && current === index)
+        $("sequence-status").textContent = "点击播放器开始播放片段 " + (index + 1);
+    });
+  }
+  function advance() {
+    if (current >= end) { pending = null; update(); return; }
+    prepareNext();
+    if (buffer.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) {
+      pending = current + 1;
+      $("sequence-status").textContent = "正在加载片段 " + (pending + 1);
+      if (buffer.error) showLoadError(pending);
+      return;
+    }
+    pending = null;
+    const previous = player;
+    player = buffer;
+    buffer = previous;
+    player.volume = previous.volume;
+    player.muted = previous.muted;
+    player.playbackRate = previous.playbackRate;
+    previous.pause();
+    previous.hidden = true;
+    player.hidden = false;
+    current++;
+    update();
+    resumePlayback();
+    prepareNext();
+  }
+  function play(index) {
+    pending = null;
+    current = index;
+    player.src = url(index);
+    update();
+    resumePlayback();
+    prepareNext();
+  }
+  function showLoadError(index) {
+    $("sequence-status").textContent = "片段 " + (index + 1) + " 加载失败";
+    replay.hidden = false;
+  }
+  for (const video of [player, buffer]) {
+    video.addEventListener("ended", () => { if (video === player) advance(); }, events);
+    video.addEventListener("loadeddata", () => { if (video === buffer && pending !== null) advance(); }, events);
+    video.addEventListener("play", () => {
+      if (video === player) { pending = null; update(); }
+    }, events);
+    video.addEventListener("error", () => {
+      if (video === player || pending !== null) showLoadError(video === player ? current : pending);
+    }, events);
+  }
+  for (let i = start; i <= (gap < 0 ? limit : gap); i++) {
+    const button = document.createElement("button");
+    button.className = "secondary";
+    button.disabled = i > limit;
+    button.textContent = "片段 " + (i + 1) + (button.disabled ? " · 待生成" : "");
+    if (!button.disabled) {
+      const frame = document.createElement("video");
+      frame.muted = true;
+      frame.playsInline = true;
+      frame.preload = "metadata";
+      frame.setAttribute("aria-hidden", "true");
+      frame.src = url(i) + "#t=0.01";
+      button.prepend(frame);
+      button.setAttribute("aria-label", "连看到片段 " + (i + 1));
+      button.onclick = () => {
+        end = i;
+        if (current > end) play(end);
+        else if (player.ended || pending !== null) advance();
+        else { update(); prepareNext(); }
+      };
+    }
+    strip.append(button);
+  }
+  replay.onclick = () => play(start);
+  download.onclick = async () => {
+    const selected = ids.slice(start, end + 1);
+    const link = document.createElement("a");
+    const number = i => String(i + 1).padStart(2, "0");
+    link.download = title + "_片段" + number(start) + (end > start ? "-" + number(end) : "") + ".mp4";
+    if (selected.length === 1) {
+      link.href = url(start).split("?")[0];
+      link.click();
+      return;
+    }
+    download.disabled = true;
+    download.textContent = "正在合并 " + selected.length + " 个片段…";
+    exportStatus.textContent = "";
+    try {
+      const response = await fetch("/api/videos/export-sequence", {
+        method:"POST", headers:{"Content-Type":"application/json", "X-VideoReplicator":"1"},
+        body:JSON.stringify(selected)
+      });
+      if (!response.ok) throw Error((await response.json()).detail || "导出失败");
+      link.href = URL.createObjectURL(await response.blob());
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+    } catch (error) {
+      if (!session.signal.aborted) exportStatus.textContent = "导出失败，可重试。 " + error.message;
+      else notice("导出失败：" + error.message, true);
+    } finally {
+      if (!session.signal.aborted) { download.disabled = false; update(); }
+    }
+  };
+  $("sequence-controls").hidden = false;
+  $("preview-dialog").showModal();
+  play(start);
+}
 $("preview-dialog").addEventListener("close", () => {
-  $("modal-video").pause();
-  $("modal-video").removeAttribute("src");
-  $("modal-video").load();
+  $("sequence-controls").hidden = true;
+  $("sequence-download").onclick = null;
+  $("sequence-replay").onclick = null;
+  $("sequence-strip").replaceChildren();
+  for (const video of [$("modal-video"), $("sequence-buffer")]) {
+    video.pause();
+    video.removeAttribute("src");
+    video.load();
+    video.hidden = video.id === "sequence-buffer";
+    video.muted = false;
+  }
 });
 let polling = false;
 async function poll() {

@@ -2,7 +2,9 @@ import base64
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
+import shutil
 import subprocess
 import time
 from urllib.parse import urlsplit
@@ -82,6 +84,64 @@ def download(url, destination, limit):
 def ffmpeg_input(path, app, start=0):
     return [app.ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
             "-ss", str(start), "-protocol_whitelist", "file,pipe", "-i", str(path)]
+
+
+def join_clips(paths, folder, app):
+    """Build one downloadable MP4 inside an export-specific temporary directory."""
+    streams = []
+    inputs = []
+    for i, path in enumerate(paths):
+        local = folder / f"clip-{i}.mp4"
+        try:
+            os.link(path, local)
+        except OSError:
+            shutil.copyfile(path, local)
+        inputs.append(local)
+        info = json.loads(run([app.ffprobe, "-v", "error", "-show_streams", "-show_data_hash",
+                               "sha256", "-of", "json", str(local)]))
+        streams.append(info["streams"])
+
+    output = folder / "sequence.mp4"
+    def concatenate(files):
+        manifest = folder / "clips.txt"
+        manifest.write_text("".join(f"file '{file.name}'\n" for file in files), encoding="ascii")
+        run([app.ffmpeg, "-v", "error", "-nostdin", "-y", "-f", "concat", "-safe", "1",
+             "-i", str(manifest), "-map", "0:v:0", "-map", "0:a:0?", "-c", "copy",
+             "-movflags", "+faststart", str(output)], timeout=900)
+
+    fields = ("codec_type", "codec_name", "profile", "level", "extradata_hash", "width", "height",
+              "pix_fmt", "sample_aspect_ratio", "avg_frame_rate", "time_base", "sample_rate",
+              "channel_layout", "channels", "color_range", "color_space", "color_transfer", "color_primaries",
+              "side_data_list")
+    signatures = [[tuple(track.get(k) for k in fields) for track in tracks] for tracks in streams]
+    if all(signature == signatures[0] for signature in signatures):
+        try:
+            concatenate(inputs)
+            return output
+        except ValueError:
+            pass  # Retry with uniform tracks when the MP4 muxer rejects stream copy.
+
+    first = next(track for track in streams[0] if track["codec_type"] == "video")
+    width, height = (first[k] + first[k] % 2 for k in ("width", "height"))
+    has_audio = any(t["codec_type"] == "audio" for tracks in streams for t in tracks)
+    normalized = []
+    for i, (source, tracks) in enumerate(zip(inputs, streams)):
+        command = ffmpeg_input(source, app)
+        video = next(t for t in tracks if t["codec_type"] == "video")
+        duration = video.get("duration") or probe(source, app)["duration"]
+        if has_audio:
+            audio = "0:a:0"
+            if not any(t["codec_type"] == "audio" for t in tracks):
+                command += ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"]
+                audio = "1:a:0"
+            command += ["-map", audio, "-af", "apad", "-c:a", "aac", "-ac", "2", "-ar", "48000"]
+        dest = folder / f"uniform-{i}.mp4"
+        run(command + ["-t", str(duration), "-map", "0:v:0", "-vf",
+            f"scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30",
+            "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", str(dest)], timeout=900)
+        normalized.append(dest)
+    concatenate(normalized)
+    return output
 
 
 def motion_tail(path, app):
