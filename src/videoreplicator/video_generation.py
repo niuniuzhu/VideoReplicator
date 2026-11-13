@@ -70,13 +70,13 @@ def build_mv_request(store, request):
         if not row:
             raise KeyError("MV 分镜版本不存在")
         snapshot = json.loads(row[0])
-        clip = snapshot["clips"][request["clip_index"]]
+        clip = request.get("clip_inputs") or snapshot["clips"][request["clip_index"]]
         duration = Decimal(str(clip["end"])) - Decimal(str(clip["start"]))
         if not Decimal("0.2") <= duration <= 30:
             raise ValueError("H3 要求每段分镜时长在 0.2 至 30 秒之间")
         content = [{"type": "text", "text": clip["prompt"]}]
         size = 0
-        assets = [("image_url", image) for image in snapshot["images"]]
+        assets = [("image_url", image) for image in clip.get("images", snapshot["images"])]
         assets.append(("audio_url", snapshot["song"]))
         for role in ("first_frame", "last_frame", "video_url"):
             if request.get(role):
@@ -170,7 +170,7 @@ def advance_video(store, job, config, folder):
         request = job["request"]
         delay = request.get("retry_delay", 0)
         # A lost POST response may still mean the provider created a job.
-        if not request.get("remote_id") or delay >= 60:
+        if "mv_record_id" in request or not request.get("remote_id") or delay >= 60:
             raise
         delay = min(60, max(5, delay * 2))
         reason = f"HTTP {exc.response.status_code}" if isinstance(exc, httpx.HTTPStatusError) else "连接中断或超时"

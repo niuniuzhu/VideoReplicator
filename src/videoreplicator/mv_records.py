@@ -3,12 +3,14 @@ import base64
 import hashlib
 import io
 import json
+import re
+from decimal import Decimal
 from pathlib import Path
 import shutil
 import wave
 
 from . import media
-from .music_listening import saved_analysis
+from .music_listening import saved_analysis, report_versions
 from .storage import decode_job, identifier, now, process_lock
 
 
@@ -30,7 +32,7 @@ def song_bytes(request, max_upload_mb):
     return audio, mime
 
 
-def save_version(store, record_id, request, clips, max_upload_mb, *, create=False):
+def save_version(store, record_id, request, clips, max_upload_mb, *, create=False, trace=None):
     """Commit the record, original media and immutable generation result together."""
     audio, mime = song_bytes(request, max_upload_mb)
     stamp = now()
@@ -57,13 +59,26 @@ def save_version(store, record_id, request, clips, max_upload_mb, *, create=Fals
             header, encoded = uri.split(",", 1)
             name = request.image_names[i] if i < len(request.image_names) else f"参考图 {i+1}"
             images.append(save_media(base64.b64decode(encoded, validate=True), header[5:-7], name))
-        snapshot = {"strategy": request.strategy, "song": song, "images": images, "instruction": request.instruction,
+        snapshot = {"strategy": request.strategy, "listening_version": request.listening_version, "song": song, "images": images, "instruction": request.instruction,
                     "duration": request.duration, "max_shot": request.max_shot, "seed": request.seed,
                     "clips": clips, "prompt": "\n".join(c["prompt"] for c in clips)}
+        if request._lyric_ranges is not None:
+            snapshot["lyric_ranges"] = request._lyric_ranges
         con.execute("INSERT INTO mv_versions VALUES (?,?,?,?)",
                     (record_id, number, stamp, json.dumps(snapshot, ensure_ascii=False)))
-    snapshot["music_listening"] = saved_analysis(store.root, song["url"].split("/")[-1])
+        if trace:
+            con.execute("""UPDATE mv_operations SET status='succeeded', result=?
+                WHERE record_id=? AND trace=?""", (json.dumps({"number": number}), record_id, trace))
+    attach_listening(store, snapshot)
     return {"record_id": record_id, "number": number, **snapshot}
+
+
+def attach_listening(store, snapshot):
+    digest = snapshot["song"]["url"].split("/")[-1]
+    versions = report_versions(store.root, digest)
+    number = snapshot.get("listening_version", 1 if 1 in versions else 0)
+    snapshot.update(listening_version=number, listening_versions=versions,
+                    music_listening=saved_analysis(store.root, digest, number) if number else None)
 
 
 def list_records(store):
@@ -72,6 +87,25 @@ def list_records(store):
             SELECT r.id, r.name, r.created_at, COUNT(v.number) AS versions, MAX(v.created_at) AS updated_at
             FROM mv_records r JOIN mv_versions v ON v.record_id=r.id
             GROUP BY r.id ORDER BY updated_at DESC, r.id DESC""")]
+
+
+def operations(store, record_id):
+    with store.connect() as con:
+        active = con.execute("""SELECT trace FROM mv_operations
+            WHERE record_id=? AND status='running'""", (record_id,)).fetchall()
+        for row in active:
+            lock = store.root / "mv-calls" / record_id / row["trace"] / "active.lock"
+            try:
+                with process_lock(lock) as idle:
+                    pass
+            except FileNotFoundError:
+                idle = True
+            if idle:
+                con.execute("""UPDATE mv_operations SET status='interrupted', error=?
+                    WHERE trace=? AND status='running'""", ("服务中断，可重试", row["trace"]))
+        rows = con.execute("SELECT scope,trace,status,error,result FROM mv_operations WHERE record_id=?", (record_id,))
+        return {row["scope"]: {**dict(row), "result": json.loads(row["result"]) if row["result"] else None}
+                for row in rows}
 
 
 def get_record(store, record_id, version):
@@ -88,8 +122,93 @@ def get_record(store, record_id, version):
         if not selected:
             raise KeyError("找不到该分镜版本")
         snapshot = json.loads(selected[0])
-        snapshot["music_listening"] = saved_analysis(store.root, snapshot["song"]["url"].split("/")[-1])
+        attach_listening(store, snapshot)
         return {**dict(record), "versions": versions, "number": number, "snapshot": snapshot}
+
+
+def read_board(con, owner, version):
+    row = con.execute("SELECT snapshot FROM mv_versions WHERE record_id=? AND number=?", (owner, version)).fetchone()
+    if not row:
+        raise KeyError("找不到分镜版本")
+    return json.loads(row[0])
+
+
+def get_clip(board, index):
+    if not 0 <= index < len(board["clips"]):
+        raise ValueError("分镜序号无效")
+    return board["clips"][index]
+
+
+def clip_inputs(board, index):
+    clip = get_clip(board, index)
+    revisions = clip.get("revisions", [])
+    overrides = clip.get("image_overrides", {})
+    return {"prompt": revisions[-1] if revisions else clip["prompt"], "revision": len(revisions) + 1,
+            "start": clip["start"], "end": clip["end"], "song": board["song"],
+            "images": [overrides.get(str(i), image) for i, image in enumerate(board["images"], 1)]}
+
+
+def validate_prompt(text, clip, count):
+    refs = [int(i) for i in re.findall(r"<Picture (\d+)>", text)]
+    if not text.strip() or clip["picture"] not in refs or any(not 1 <= i <= count for i in refs):
+        raise ValueError("请保留主参考图 <Picture N> 并使用有效的图片编号")
+    declared = re.match(r"\s*(\d+(?:\.\d+)?)\s*[- ]?seconds?\b", text, re.I)
+    if declared and Decimal(declared[1]) != Decimal(str(clip["end"])) - Decimal(str(clip["start"])):
+        raise ValueError("提示词开头的镜头时长与原曲区间不一致")
+
+
+def save_board(con, owner, version, board):
+    con.execute("UPDATE mv_versions SET snapshot=? WHERE record_id=? AND number=?",
+                (json.dumps(board, ensure_ascii=False), owner, version))
+
+
+def edit_clip(store, owner, version, index, body, limit):
+    with store.connect() as con:
+        con.execute("BEGIN IMMEDIATE")
+        board = read_board(con, owner, version)
+        clip = get_clip(board, index)
+        if clip.get("edit_number", 0) != body.expected:
+            raise ValueError("此镜已在其他页面修改，请重新打开后编辑")
+        current = clip_inputs(board, index)
+        if body.prompt.strip() != current["prompt"]:
+            validate_prompt(body.prompt, clip, len(current["images"]))
+            clip.setdefault("revisions", []).append(body.prompt.strip())
+        overrides = clip.setdefault("image_overrides", {})
+        for slot, image in body.images.items():
+            if not 1 <= slot <= len(current["images"]):
+                raise ValueError("参考图编号无效")
+            if image is None:
+                overrides.pop(str(slot), None)
+                continue
+            mime, data = uploaded_frame(image.data)
+            digest = hashlib.sha256(data).hexdigest()
+            con.execute("INSERT OR IGNORE INTO mv_media VALUES (?,?,?,?)", (owner, digest, mime, data))
+            overrides[str(slot)] = {"name": image.name, "url": f"/api/mv/records/{owner}/media/{digest}"}
+        sizes = [con.execute("SELECT length(content) FROM mv_media WHERE record_id=? AND digest=?",
+                             (owner, image["url"].split("/")[-1])).fetchone()[0]
+                 for image in clip_inputs(board, index)["images"]]
+        if sum(sizes) > limit * 1024**2:
+            raise ValueError("本镜参考图总大小超过模型输入上限")
+        clip["edit_number"] = body.expected + 1
+        save_board(con, owner, version, board)
+        return clip
+
+
+def adopt_video(store, owner, version, index, job_id, *, expected=None):
+    with store.connect() as con:
+        con.execute("BEGIN IMMEDIATE")
+        board = read_board(con, owner, version)
+        clip = get_clip(board, index)
+        job = con.execute("SELECT request FROM jobs WHERE id=? AND kind='video_generation' AND status='succeeded'",
+                          (job_id,)).fetchone()
+        req = json.loads(job[0]) if job else {}
+        if (req.get("mv_record_id"), req.get("version"), req.get("clip_index")) != (owner, version, index):
+            raise ValueError("请选择本镜已成功的成片")
+        if expected is not None and (clip.get("selected_video") or "") not in (expected, job_id):
+            raise ValueError("其他页签已选用另一条成片，请核对后再选用")
+        clip["selected_video"] = job_id
+        save_board(con, owner, version, board)
+        return {"selected_video": job_id}
 
 
 def require_record(store, record_id):
@@ -118,6 +237,11 @@ def delete_clip_video(store, record_id, version, clip_index, job_id):
             AND json_extract(request,'$.clip_index')=?""", (job_id, record_id, version, clip_index))
         if not removed.rowcount:
             raise KeyError("找不到此分镜的指定成片")
+        board = read_board(con, record_id, version)
+        clip = get_clip(board, clip_index)
+        if clip.get("selected_video") == job_id:
+            del clip["selected_video"]
+            save_board(con, record_id, version, board)
         if folder.exists():
             trash.parent.mkdir(exist_ok=True)
             try:
@@ -138,21 +262,32 @@ def delete_clip_video(store, record_id, version, clip_index, job_id):
     return {"deleted": True}
 
 
-def rename_record(store, record_id, name):
+def rename_record(store, record_id, name, *, expected=None):
     name = name.strip()
     if not name:
         raise ValueError("请填写记录名称")
     with store.connect() as con:
-        if not con.execute("UPDATE mv_records SET name=? WHERE id=?", (name, record_id)).rowcount:
+        if not con.execute("""UPDATE mv_records SET name=? WHERE id=? AND (? IS NULL OR name IN (?,?))""",
+                           (name, record_id, expected, expected, name)).rowcount:
+            if con.execute("SELECT 1 FROM mv_records WHERE id=?", (record_id,)).fetchone():
+                raise ValueError("名称已在其他页签修改，请重新打开名称编辑后再保存")
             raise KeyError("找不到 MV 制作记录")
     return {"name": name}
 
 
 def delete_record(store, record_id, *, version=None, delete_if_last=False):
+    operations(store, record_id)
     next_version = None
     with store.connect() as con:
         con.execute("BEGIN IMMEDIATE")
+        if con.execute("""SELECT 1 FROM mv_operations WHERE record_id=? AND status='running'
+            AND (? IS NULL OR scope='version' OR scope=? OR scope LIKE ?)""",
+            (record_id, version, f"listening/{version}", f"rewrite/{version}/%")).fetchone():
+            raise ValueError("相关分镜任务正在运行，请稍后删除")
         if version is not None:
+            con.execute("""DELETE FROM mv_operations WHERE record_id=? AND (scope=? OR scope LIKE ?
+                OR (scope='version' AND json_extract(result,'$.number')=?))""",
+                (record_id, f"listening/{version}", f"rewrite/{version}/%", version))
             removed = con.execute("DELETE FROM mv_versions WHERE record_id=? AND number=?", (record_id, version))
             if not removed.rowcount:
                 raise KeyError("找不到该分镜版本")

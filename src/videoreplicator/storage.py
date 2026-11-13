@@ -107,6 +107,11 @@ class Store:
                 CREATE TABLE IF NOT EXISTS mv_records (
                     id TEXT PRIMARY KEY, name TEXT NOT NULL, created_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS mv_operations (
+                    record_id TEXT NOT NULL REFERENCES mv_records(id) ON DELETE CASCADE,
+                    scope TEXT NOT NULL, trace TEXT NOT NULL, status TEXT NOT NULL,
+                    result TEXT, error TEXT, PRIMARY KEY(record_id, scope)
+                );
                 CREATE TABLE IF NOT EXISTS mv_versions (
                     record_id TEXT NOT NULL REFERENCES mv_records(id) ON DELETE CASCADE,
                     number INTEGER NOT NULL, created_at TEXT NOT NULL, snapshot TEXT NOT NULL,
@@ -282,7 +287,13 @@ class Store:
 
     def enqueue(self, kind, request, retry_of=None, *, frame_images=()):
         with self.connect() as con:
-            if kind == "video_generation":
+            if kind == "import":
+                con.execute("BEGIN IMMEDIATE")
+                field = next((key for key in ("url", "digest", "staged") if request.get(key)), None)
+                if field and con.execute("""SELECT 1 FROM jobs WHERE kind='import' AND status IN ('queued','running')
+                    AND json_extract(request,?)=?""", ("$." + field, request[field])).fetchone():
+                    raise ValueError("此视频已有导入任务正在处理")
+            elif kind == "video_generation":
                 con.execute("BEGIN IMMEDIATE")
                 self._require_available_clip(con, request)
             elif kind in ("story", "rewrite", "asset"):
@@ -305,8 +316,13 @@ class Store:
             row = con.execute("SELECT snapshot FROM mv_versions WHERE record_id=? AND number=?", owner).fetchone()
             if not row:
                 raise KeyError("MV 分镜版本不存在")
-            if not 0 <= request["clip_index"] < len(json.loads(row[0])["clips"]):
-                raise ValueError("分镜序号无效")
+            from .mv_records import clip_inputs, get_clip
+            board = json.loads(row[0])
+            clip = get_clip(board, request["clip_index"])
+            if "clip_inputs" not in request:
+                if request.get("edit_number", clip.get("edit_number", 0)) != clip.get("edit_number", 0):
+                    raise ValueError("本镜设置已更新，请刷新后生成")
+                request["clip_inputs"] = clip_inputs(board, request["clip_index"])
             lookup = "json_extract(request,'$.mv_record_id')=? AND json_extract(request,'$.version')=?"
         else:
             owner = (request["storyboard_id"],)
@@ -609,7 +625,7 @@ class Store:
                 entry["status"] = "interrupted"
         return entry
 
-    def calls(self, job_id=None, page=1, page_size=20, *, round_id=None, mv_record_id=None, status=None):
+    def calls(self, job_id=None, page=1, page_size=20, *, round_id=None, mv_record_id=None, status=None, fold_polls=False):
         if page < 1 or not 1 <= page_size <= 100:
             raise ValueError("分页参数无效")
         if round_id:
@@ -654,9 +670,22 @@ class Store:
                 entries.append(item)
         entries.sort(key=lambda x: x["started_at"], reverse=True)
         total = len(entries)
-        pages = max(1, (total + page_size - 1) // page_size)
+        if fold_polls:
+            rows = []
+            polls = {}
+            for item in entries:
+                if item.get("role") == "video" and item.get("tag") == "poll" and item["status"] == "succeeded":
+                    job_id = item["job_id"]
+                    if job_id in polls:
+                        polls[job_id]["poll_count"] += 1
+                        continue
+                    item["poll_count"] = 1
+                    polls[job_id] = item
+                rows.append(item)
+            entries = rows
+        pages = max(1, (len(entries) + page_size - 1) // page_size)
         page = min(page, pages)
-        return {"items": entries[(page - 1) * page_size:page * page_size], "total": total, "page": page, "pages": pages}
+        return {"items": entries[(page - 1) * page_size:page * page_size], "total": total, "visible_total": len(entries), "page": page, "pages": pages}
 
     def resolve(self, relative):
         path = (self.root / relative).resolve()

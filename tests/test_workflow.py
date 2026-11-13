@@ -1,3 +1,5 @@
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 import base64
 import json
 from email.parser import BytesParser
@@ -101,7 +103,7 @@ class WorkflowTest(unittest.TestCase):
             self.assertEqual(brief["max_shot_seconds"], 1)
             self.assertTrue(any(x["type"] == "image_url" for x in content))
             duration = int(brief["duration_seconds"])
-            boundaries = list(range(duration + 1)) if content[-1]["type"] == "text" else [0, duration]
+            boundaries = [0, duration] if brief["direction"] == "live performance" else list(range(duration + 1))
             answer = json.dumps({"shots": [{"start": start, "end": end, "picture": 1,
                 "entry": "开场" if start == 0 else "新镜硬切", "reason": "关注主唱", "opening": "近景",
                 "ending": "侧面", "action": "主唱转身", "continuity": "同一舞台",
@@ -260,7 +262,7 @@ class WorkflowTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.service.store.resolve("../secret.txt")
 
-    def test_mv_storyboard_corrects_oversized_shot(self):
+    def test_mv_storyboard_stops_on_oversized_shot(self):
         self.config_path.write_text(self.config_path.read_text(encoding="utf-8").replace(
             "max_duration_seconds = 300", "max_duration_seconds = 20"), encoding="utf-8")
         app = create_app(self.config_path, start_worker=False)
@@ -269,12 +271,8 @@ class WorkflowTest(unittest.TestCase):
                 "instruction": "live performance", "duration": 31, "max_shot": 1,
                 "images": ["data:image/png;base64,iVBORw0KGgo="],
                 "pcm": base64.b64encode(bytes(32000 * 31)).decode()})
-        self.assertEqual(response.status_code, 200, response.text)
-        clips = response.json()["clips"]
-        self.assertEqual((clips[0]["start"], clips[-1]["end"]), (0, 31))
-        self.assertEqual(clips[-1]["plan"]["entry"], "新镜硬切")
-        self.assertEqual(clips[-1]["prompt"], "<Picture 1> Singer turns.")
-        self.assertEqual(len(self.requests), 6)
+        self.assertEqual(response.status_code, 400, response.text)
+        self.assertEqual(len(self.requests), 4)  # Two ASR chunks, listening and one planning call.
 
     def test_mv_strategy_selection_persists_per_version(self):
         body = {"duration": 1, "max_shot": 1, "instruction": "",
@@ -285,10 +283,24 @@ class WorkflowTest(unittest.TestCase):
             self.assertIn("Static.", classic["clips"][0]["prompt"])
             self.assertNotIn("plan", classic["clips"][0])
             path = "/api/mv/records/" + classic["record_id"]
+            rows = classic["lyric_ranges"]
+            self.assertEqual(rows[0]["text"], "你好，咖啡。")
+            config_text = self.config_path.read_text(encoding="utf-8")
+            self.config_path.write_text(config_text.replace("timeout_seconds = 180", "timeout_seconds = 181"),
+                                        encoding="utf-8")
             vision = web.post(path + "/versions", json={**body, "strategy":"vision_planned"}).json()
             self.assertEqual(vision["clips"][0]["plan"]["entry"], "开场")
             self.assertEqual(vision["music_listening"], classic["music_listening"])
+            self.assertEqual(web.get(path).json()["snapshot"]["lyric_ranges"], rows)
+            asr_count = lambda: sum(b'qwen-audio-3.1-asr-flash' in r.content for r in self.requests)
+            self.assertEqual(asr_count(), 1)
             self.assertEqual(sum(r.url.path.endswith(":generateContent") for r in self.requests), 1)
+            report = web.post(path + "/versions/1/listening").json()
+            self.assertEqual(report["version"], 2)
+            self.assertEqual(web.get(path + "?version=1").json()["snapshot"]["listening_version"], 1)
+            third = web.post(path + "/versions", json={**body, "strategy":"vision_planned", "listening_version":2}).json()
+            self.assertEqual(third["music_listening"], report)
+            self.assertEqual(sum(r.url.path.endswith(":generateContent") for r in self.requests), 2)
             self.assertEqual(web.get(path).json()["snapshot"]["strategy"], "vision_planned")
             self.assertEqual(web.get(path + "?version=1").json()["snapshot"]["strategy"], "classic")
 
@@ -314,6 +326,80 @@ class WorkflowTest(unittest.TestCase):
             self.assertNotIn("test-secret-key", detail.text)
             self.assertNotIn(body["pcm"][:100], detail.text)
             self.assertEqual(len(self.requests), 1)
+
+    def test_duplicate_imports_and_new_mv(self):
+        app = create_app(self.config_path, start_worker=False)
+        headers = {"X-VideoReplicator":"1"}
+        with TestClient(app, headers=headers) as tab, TestClient(app, headers=headers) as other:
+            for endpoint, payload in [("/api/videos/url", {"json":{"url":"https://example.org/test.mp4"}}),
+                                      ("/api/videos/upload", {"content":b"same raw upload"})]:
+                job = tab.post(endpoint, **payload)
+                self.assertEqual(job.status_code, 202)
+                self.assertEqual(other.post(endpoint, **payload).status_code, 400)
+                app.state.service.store.update_job(job.json()["id"], status="failed")
+                self.assertEqual(other.post(endpoint, **payload).status_code, 202)
+            self.assertEqual(len(list((self.config.data / "uploads").glob("*.bin"))), 2)
+            body = {"duration":2, "max_shot":1, "images":["data:image/png;base64,AAAA"],
+                    "pcm":"AAAA", "instruction":""}
+            entered, release = Event(), Event()
+            def generate(*args, **kwargs):
+                entered.set()
+                self.assertTrue(release.wait(10))
+                return [{"prompt":"shot", "start":0, "end":2, "picture":1}]
+            with patch("videoreplicator.web.generate_mv_prompt", side_effect=generate) as model, ThreadPoolExecutor(1) as pool:
+                first = pool.submit(tab.post, "/api/mv/storyboard", json=body)
+                try:
+                    self.assertTrue(entered.wait(10))
+                    self.assertEqual(other.post("/api/mv/storyboard", json=body).status_code, 400)
+                finally:
+                    release.set()
+                owner = "/api/mv/records/" + first.result().json()["record_id"]
+                model.assert_called_once()
+            name = tab.get(owner).json()["name"]
+            self.assertEqual(tab.patch(owner, json={"name":"renamed"}).status_code, 200)
+            from urllib.parse import quote
+            self.assertEqual(other.patch(owner, json={"name":"stale"},
+                                         headers={"X-Previous-Name":quote(name)}).status_code, 400)
+            self.assertEqual(other.get(owner).json()["name"], "renamed")
+
+    def test_mv_version_concurrent_tabs_and_recovery(self):
+        app = create_app(self.config_path, start_worker=False)
+        body = {"duration": 2, "max_shot": 1, "images": ["data:image/png;base64,AAAA"],
+                "pcm": "AAAA", "instruction": ""}
+        headers = {"X-VideoReplicator": "1", "X-MV-Previous": ""}
+        clips = [{"prompt": "example", "start": 0, "end": 2, "picture": 1}]
+        with TestClient(app, headers=headers) as tab, TestClient(app, headers=headers) as other:
+            with patch("videoreplicator.web.generate_mv_prompt", return_value=clips):
+                first = tab.post("/api/mv/storyboard", json=body).json()
+            owner = "/api/mv/records/" + first["record_id"]
+            entered, release = Event(), Event()
+
+            def wait_for_model(*args, **kwargs):
+                entered.set()
+                self.assertTrue(release.wait(10))
+                return clips
+
+            with patch("videoreplicator.web.generate_mv_prompt", side_effect=wait_for_model) as model, ThreadPoolExecutor(1) as pool:
+                running = pool.submit(tab.post, owner + "/versions", json=body)
+                try:
+                    self.assertTrue(entered.wait(10))
+                    active = other.get(owner).json()["operations"]["version"]
+                    self.assertEqual(active["status"], "running")
+                    duplicate = other.post(owner + "/versions", json=body)
+                    self.assertEqual(duplicate.status_code, 409)
+                    self.assertEqual(duplicate.json()["task_id"], active["trace"])
+                finally:
+                    release.set()
+                self.assertEqual(running.result().json()["number"], 2)
+                self.assertEqual(other.post(owner + "/versions", json=body).status_code, 409)
+                model.assert_called_once()
+            self.assertEqual(other.get(owner + "/operations").json()["version"]["result"], {"number": 2})
+            with app.state.service.store.connect() as con:
+                con.execute("UPDATE mv_operations SET status='running',result=NULL")
+            self.assertEqual(other.get(owner + "/operations").json()["version"]["status"], "interrupted")
+            with patch("videoreplicator.web.generate_mv_prompt", return_value=clips):
+                self.assertEqual(other.post(owner + "/versions", headers={"X-MV-Previous": active["trace"]},
+                                            json=body).json()["number"], 3)
 
     def test_mv_record_versions_survive_reopen_and_delete_together(self):
         app = create_app(self.config_path, start_worker=False)

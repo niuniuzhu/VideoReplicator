@@ -9,6 +9,40 @@
   let song;
   let savedSong;
   let currentRecord = null;
+  let operationStates = {};
+  let operationTimer;
+  let refreshOperations;
+  let refreshEditor;
+  let refreshBoardState;
+  let refreshSnapshot;
+  document.addEventListener("vr-mv-refresh", event => {
+    const path = event.detail;
+    if (path && !path.startsWith("/mv/")) return;
+    if (location.hash === "#mv") void refreshRecords().catch(error => notice(error.message, true));
+    void refreshSnapshot?.(path);
+  });
+  const taskChannel = typeof BroadcastChannel === "function" ? new BroadcastChannel("mv-task-state") : null;
+  if (taskChannel) taskChannel.onmessage = event => refreshBoardState?.(event.data);
+  window.addEventListener("focus", () => refreshBoardState?.());
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) refreshBoardState?.();
+  });
+
+  function submitOperation(path, body, previous) {
+    const owner = currentRecord;
+    taskChannel?.postMessage(owner);
+    return api(path, {method:"POST", headers:{"Content-Type":"application/json", "X-MV-Previous":previous},
+      body:JSON.stringify(body)}).finally(() => {
+        taskChannel?.postMessage(owner);
+        void refreshOperations?.();
+      });
+  }
+
+  function operationButton(button, state, idle, busy) {
+    if (button.hasAttribute("aria-busy")) return;
+    button.disabled = state?.status === "running";
+    button.textContent = button.disabled ? busy : idle;
+  }
   let viewGeneration = 0;
   let recordsRequest = 0;
   let expanded = false;
@@ -36,6 +70,7 @@
       card.style.setProperty("--col", i);
       card.style.setProperty("--layer", 10 - i);
       card.title = "<Picture " + (i + 1) + "> " + card.firstChild.alt;
+      card.querySelector(".mv-photo-change").setAttribute("aria-label", "替换参考图 " + (i + 1) + "：" + card.firstChild.alt);
       card.lastChild.setAttribute("aria-label", "移除参考图 " + (i + 1) + "：" + card.firstChild.alt);
     });
     add.style.setProperty("--col", images.length);
@@ -58,13 +93,44 @@
     reader.onload = () => { img.src = reader.result; };
     reader.onerror = img.onerror = () => {
       const index = images.indexOf(card);
-      if (index < 0) return;
+      if (index < 0 || card.firstChild !== img) return;
       images.splice(index, 1);
       card.remove();
       layout();
       notice("无法预览图片：" + file.name, true);
     };
+    const picker = document.createElement("input");
+    picker.type = "file";
+    picker.accept = get("image-input").accept;
+    picker.hidden = true;
+    const change = document.createElement("button");
+    change.type = "button";
+    change.className = "mv-photo-change";
+    change.innerHTML = "<span>替换</span>";
+    change.onclick = () => picker.click();
+    picker.onchange = async () => {
+      const replacement = picker.files[0];
+      picker.value = "";
+      if (!replacement || change.disabled) return;
+      if (!/\.(png|jpe?g|webp)$/i.test(replacement.name)) return notice("请选择 PNG、JPEG 或 WebP 参考图。", true);
+      change.disabled = true;
+      try {
+        const preview = new Image();
+        preview.alt = replacement.name;
+        preview.src = await asDataURL(replacement);
+        await preview.decode();
+        if (!images.includes(card)) return;
+        card.firstChild.replaceWith(preview);
+        layout();
+        notice(currentRecord ? "参考图已替换，生成新版本分镜后生效。" : "参考图已替换。");
+      } catch {
+        if (images.includes(card)) notice("无法读取这张图片，已保留原参考图。", true);
+      } finally {
+        change.disabled = false;
+      }
+    };
     const remove = document.createElement("button");
+    remove.className = "mv-photo-remove";
     remove.type = "button";
     remove.textContent = "×";
     remove.onclick = event => {
@@ -76,7 +142,7 @@
       if (event.detail) images[index]?.classList.add("mv-replacement");
       else (images[index]?.lastChild || add).focus();
     };
-    card.append(img, remove);
+    card.append(img, change, picker, remove);
     gallery.append(card);
     images.push(card);
     if (savedUrl) img.src = savedUrl;
@@ -150,6 +216,7 @@
     if (!file) return;
     if (!/\.(mp3|wav|flac)$/i.test(file.name)) return notice("请选择 MP3、WAV 或 FLAC 歌曲。", true);
     if (audio.src) URL.revokeObjectURL(audio.src);
+    get("analysis-options").hidden = true;
     song = file;
     savedSong = null;
     audio.src = URL.createObjectURL(file);
@@ -179,7 +246,26 @@
     return {duration: frames / rate, pcm: btoa(binary)};
   }
   const generate = get("generate");
-  let fullPrompt = "";
+  const promptField = get("prompt");
+  let promptKey;
+  let savedInstruction;
+  function restorePrompt(scope, instruction) {
+    promptKey = "vr-mv-prompt:" + scope;
+    savedInstruction = instruction;
+    promptField.value = instruction;
+    try {
+      promptField.value = localStorage.getItem(promptKey) ?? instruction;
+    } catch {}
+  }
+  promptField.addEventListener("input", () => {
+    if (!promptKey) return;
+    try {
+      if (promptField.value === savedInstruction) localStorage.removeItem(promptKey);
+      else localStorage.setItem(promptKey, promptField.value);
+    } catch {
+      notice("浏览器无法保存本地草稿，请在刷新前复制提示词。", true);
+    }
+  });
   let shotObserver;
   let onShotScroll;
   const backToShots = get("back-to-shots");
@@ -209,6 +295,7 @@
   }
 
   function resetForm() {
+    get("analysis-options").hidden = true;
     resetNameEditor();
     images.length = 0;
     gallery.replaceChildren();
@@ -289,6 +376,7 @@
     if (!nameEditing) return;
     nameEditing = false;
     get("name").value = nameBeforeEdit;
+    void refreshSnapshot?.();
     showNameEditor(false);
     get("edit-name").focus();
   }
@@ -306,7 +394,7 @@
     nameSaving = true;
     get("name").disabled = true;
     try {
-      const result = await api("/mv/records/" + id, {method:"PATCH", headers:{"Content-Type":"application/json"},
+      const result = await api("/mv/records/" + id, {method:"PATCH", headers:{"Content-Type":"application/json", "X-Previous-Name":encodeURIComponent(nameBeforeEdit)},
         body:JSON.stringify({name:value})});
       if (currentRecord !== id) return;
       get("title").textContent = result.name;
@@ -341,6 +429,13 @@
   get("version").onchange = () => { location.hash = `mv/${currentRecord}?version=${get("version").value}`; };
 
   window.openMVView = async hash => {
+    clearTimeout(operationTimer);
+    refreshOperations = null;
+    refreshBoardState = null;
+    refreshSnapshot = null;
+    operationStates = {};
+    refreshEditor = null;
+    get("operation-status").replaceChildren();
     const generation = ++viewGeneration;
     const [path, query] = hash.split("?");
     const id = path.split("/")[1] || null;
@@ -354,8 +449,14 @@
     get("edit-name").hidden = true;
     get("name-editor").hidden = true;
     generate.textContent = id ? "生成新版本分镜" : "生成分镜";
+    generate.disabled = !!id;
+    get("analysis-new").disabled = false;
     composer.hidden = !!id;
-    if (!id) return refreshRecords();
+    if (!id) {
+      void syncBrowserTasks();
+      restorePrompt("new", "");
+      return refreshRecords();
+    }
     const version = new URLSearchParams(query).get("version");
     const record = await api("/mv/records/" + encodeURIComponent(id) + (version ? "?version=" + encodeURIComponent(version) : ""));
     if (generation !== viewGeneration || location.hash !== "#" + hash) return;
@@ -371,11 +472,12 @@
     get("audio-change").textContent = savedSong.name;
     get("player").hidden = false;
     get("audio-add").hidden = true;
-    get("prompt").value = snapshot.instruction;
+    restorePrompt(id + ":" + record.number, snapshot.instruction ?? "");
     get("seed").value = snapshot.seed;
     shotMenu.value = String(snapshot.max_shot);
     strategy.value = snapshot.strategy || (snapshot.clips?.some(clip => clip.plan) ? "planned" : "classic");
     validate();
+    operationStates = record.operations || {};
     displayBoard({...snapshot, record_id:id, number:record.number});
     get("result").hidden = get("detail-tools").hidden = composer.hidden = false;
     updateBackToShots();
@@ -448,7 +550,9 @@
         if (values[role] || panel.hidden) return;
         const incoming = board.clips[first ? index : index + 1]?.plan;
         if (incoming && incoming.entry !== "同镜续段") return;
-        const job = jobs.find(j => j.request.clip_index === neighbor && j.status === "succeeded");
+        const choiceId = board.clips[neighbor]?.selected_video;
+        const job = jobs.find(j => j.id === choiceId && j.status === "succeeded")
+          || jobs.find(j => j.request.clip_index === neighbor && j.status === "succeeded");
         if (!job) { choice.replaceChildren(); recommendation = null; return; }
         if (recommendation === job.id) return;
         recommendation = job.id;
@@ -512,8 +616,9 @@
           const sources = await api(base);
           if (!dialog.open) return;
           const numbers = [...new Set([board.number,...sources.map(job => job.version)])].sort((a,b) => b-a);
-          versions.replaceChildren(...numbers.map(n => new Option("V" + n, n)));
-          versions.value = board.number;
+          versions.replaceChildren(...numbers.map(n => new Option("V" + n + " · " + sources.filter(job => job.version === n).length + " 个成片", n)));
+          versions.value = sources.some(job => job.version === board.number) ? board.number
+            : numbers.find(n => sources.some(job => job.version === n)) ?? board.number;
           function render() {
             const previews = dialog.querySelector("[data-previews]");
             const matches = sources.filter(job => job.version === Number(versions.value));
@@ -551,7 +656,7 @@
   }
 
   function showVideoMetadata(details, request, saved) {
-    const metadata = request?.remote_metadata;
+    const metadata = request?.remote_metadata || (saved ? {} : null);
     details.hidden = !metadata;
     if (!metadata) return;
 
@@ -574,7 +679,7 @@
       ["排队耗时", withUnit(metadata.queue_seconds, "秒")], ["生成耗时", withUnit(metadata.generation_seconds, "秒")],
       ["总耗时", withUnit(metadata.total_seconds, "秒")], ["远端到期时间", localTime(metadata.expires_at)]
     ]) + group("实际生成参数", [
-      ["分辨率", params.resolution], ["画面比例", params.ratio === "adaptive" ? "自适应" : params.ratio],
+      ["分辨率", params.resolution ?? request.resolution], ["画面比例", (params.ratio ?? request.ratio) === "adaptive" ? "自适应" : params.ratio ?? request.ratio],
       ["比例来源", sources[params.ratio_source] ?? params.ratio_source], ["画布尺寸", dimensions(params)],
       ["原曲起点", withUnit(params.start, "秒")], ["片段时长", withUnit(params.duration, "秒")],
       ["帧率", withUnit(params.fps, "fps")], ["种子", request.result_seed]
@@ -597,15 +702,151 @@
     details.querySelector(".mv-metadata-groups").innerHTML = groups;
   }
 
+  function openClipEditor(board, index, path, onSaved) {
+    const clip = board.clips[index];
+    const duration = Number((clip.end - clip.start).toFixed(6));
+    const currentText = item => item.revisions?.at(-1) ?? item.prompt;
+    const endpoint = path + "/clips/" + index;
+    const expected = clip.edit_number || 0;
+    const changes = {};
+    const dialog = document.createElement("dialog");
+    dialog.className = "mv-frame-dialog mv-clip-editor";
+    dialog.setAttribute("aria-labelledby", "mv-editor-title");
+    dialog.innerHTML = `<form method="dialog" class="section-heading"><h3 id="mv-editor-title">V${board.number} · 编辑分镜 ${index+1}</h3>
+      <button class="secondary">关闭</button></form>
+      <p class="muted">提示词 R${1 + (clip.revisions?.length || 0)} · 原曲 ${clip.start}–${clip.end} 秒 · 固定时长 ${duration} 秒</p>
+      <label>分镜提示词<textarea data-text rows="7"></textarea></label>
+      <details data-revisions><summary>提示词修订</summary><select aria-label="选择历史提示词"></select>
+        <button data-restore class="secondary">载入到编辑框</button></details>
+      <details><summary>本镜参考图</summary><div class="mv-edit-images"></div></details>
+      <button data-draft class="secondary" hidden>载入上次重写草稿</button>
+      <button data-rewrite class="secondary">生成提示词草稿</button>
+      <button class="primary" data-save>保存到本镜</button>
+      <p role="status" aria-live="polite"></p>`;
+    const find = selector => dialog.querySelector(selector);
+    const input = find("[data-text]");
+    const status = find("[role=status]");
+    input.value = currentText(clip);
+    const revisions = [clip.prompt, ...(clip.revisions || [])];
+    find("[data-revisions]").hidden = revisions.length < 2;
+    const history = find("select");
+    history.replaceChildren(...revisions.map((_, i) => new Option("提示词 R" + (i+1), i)));
+    history.selectedIndex = revisions.length-1;
+    find("[data-restore]").onclick = () => { input.value = revisions[history.selectedIndex]; input.focus(); };
+    function run(selector, busyText, fn) {
+      find(selector).onclick = async () => {
+        dialog.inert = true;
+        status.textContent = busyText;
+        try { await fn(); }
+        catch (error) { status.textContent = error.message; }
+        finally { dialog.inert = false; }
+      };
+    }
+    board.images.forEach((original, i) => {
+      const slot = i+1;
+      const row = document.createElement("div");
+      row.innerHTML = `<img alt=""><label>图 ${slot}<input type="file" accept="image/png,image/jpeg,image/webp"></label>
+        <button class="text-button">恢复整版图</button>`;
+      const img = row.querySelector("img");
+      const show = item => { img.src = item.data || item.url; img.alt = img.title = item.name; };
+      show(clip.image_overrides?.[slot] || original);
+      row.querySelector("input").onchange = async event => {
+        const file = event.target.files[0];
+        if (!file) return;
+        dialog.inert = true;
+        try {
+          const data = await asDataURL(file);
+          const preview = new Image();
+          preview.src = data;
+          await preview.decode();
+          changes[slot] = {name:file.name, data};
+          show(changes[slot]);
+        } catch { status.textContent = "图片无法读取，请重新选择。"; }
+        finally { dialog.inert = false; }
+      };
+      row.querySelector("button").onclick = () => { changes[slot] = null; show(original); row.querySelector("input").value = ""; };
+      find(".mv-edit-images").append(row);
+    });
+    const payload = () => ({expected, prompt:input.value, images:changes});
+    const scope = "rewrite/" + board.number + "/" + index;
+    const syncEditor = () => {
+      const stale = expected !== (clip.edit_number || 0);
+      find("[data-save]").disabled = stale;
+      const task = operationStates[scope];
+      operationButton(find("[data-rewrite]"), task, "生成提示词草稿", "正在重写本镜…");
+      if (stale) {
+        find("[data-rewrite]").disabled = true;
+        status.textContent = "本镜已在其他页签更新。可复制当前草稿，重新打开后再保存。";
+      }
+      find("[data-draft]").hidden = !task?.result?.prompt;
+      if (task?.error && status.dataset.trace !== task.trace) {
+        status.textContent = task.error;
+        status.dataset.trace = task.trace;
+      }
+    };
+    refreshEditor = syncEditor;
+    syncEditor();
+    find("[data-draft]").onclick = () => {
+      input.value = operationStates[scope].result.prompt;
+      status.textContent = "已载入草稿，点击保存后生效。";
+    };
+    run("[data-rewrite]", "正在生成提示词草稿…", async () => {
+      const result = await submitOperation(endpoint + "/rewrite", {expected, images:changes}, operationStates[scope]?.trace || "");
+      input.value = result.prompt;
+      status.textContent = "已载入新草稿，点击保存后生效。";
+    });
+    run("[data-save]", "正在保存…", async () => {
+      const edited = await api(endpoint, {method:"PUT", headers:{"Content-Type":"application/json"},
+        body:JSON.stringify(payload())});
+      Object.assign(clip, edited);
+      onSaved();
+      dialog.close();
+      notice("本镜设置已保存。");
+    });
+    document.body.append(dialog);
+    dialog.onclose = () => {
+      if (refreshEditor === syncEditor) refreshEditor = null;
+      dialog.remove();
+    };
+    dialog.showModal();
+  }
+
   function displayBoard(board) {
     get("calls-link").href = callsHref("mv_record_id", board.record_id);
     get("listening").hidden = !board.music_listening;
     get("listening-text").textContent = board.music_listening?.text || "";
-    fullPrompt = board.prompt;
+    const effectivePrompt = clip => clip.revisions?.at(-1) ?? clip.prompt;
     shotObserver?.disconnect();
     get("output").replaceChildren();
     get("jumps").replaceChildren();
     const path = "/mv/records/" + board.record_id + "/versions/" + board.number;
+    const analysisSelect = get("analysis-version");
+    get("analysis-options").hidden = !currentRecord;
+    const analysisNumbers = board.listening_versions || [];
+    analysisSelect.replaceChildren(...analysisNumbers.map(n => new Option("听感 V" + n, n)));
+    if (!board.listening_version) analysisSelect.add(new Option("未使用听感", "0"));
+    analysisSelect.value = String(board.listening_version || 0);
+    get("analysis-preview").textContent = board.music_listening?.text || "未使用听感";
+    analysisSelect.onchange = async () => {
+      const n = analysisSelect.value;
+      try {
+        const report = n === "0" ? null : await api(path + "/listening/" + n);
+        if (analysisSelect.value === n && get("analysis-new").onclick === analyzeHandler)
+          get("analysis-preview").textContent = report?.text || "未使用听感";
+      } catch (error) { notice(error.message, true); }
+    };
+    const analyze = get("analysis-new");
+    const listeningScope = "listening/" + board.number;
+    const analyzeHandler = () => action(analyze, async () => {
+      const report = await submitOperation(path + "/listening", {}, operationStates[listeningScope]?.trace || "");
+      if (analyze.onclick !== analyzeHandler || location.hash !== hash || get("analysis-options").hidden) return;
+      if (![...analysisSelect.options].some(o => o.value === String(report.version)))
+        analysisSelect.add(new Option("听感 V" + report.version, report.version));
+      analysisSelect.value = String(report.version);
+      get("analysis-preview").textContent = report.text;
+      notice("听感已保存，可用于生成新版分镜。");
+    });
+    analyze.onclick = analyzeHandler;
     get("delete-version").onclick = function deleteVersion() {
       const last = get("version").options.length === 1;
       const description = last
@@ -626,6 +867,7 @@
       });
     };
     const cards = [];
+    const syncClips = [];
     const framePickers = [];
     const picker = get("jumps");
     let requestedShot = null;
@@ -638,6 +880,12 @@
       const suffix = fraction ? "." + String(fraction).padStart(2, "0").replace(/0$/, "") : "";
       return String(minutes).padStart(2, "0") + ":" + String(seconds).padStart(2, "0") + suffix;
     };
+    const lyrics = board.lyric_ranges;
+    get("lyrics").hidden = !Array.isArray(lyrics);
+    get("lyrics-text").textContent = lyrics?.map(row => {
+      const range = formatClipTime(row.start) + "–" + formatClipTime(row.end);
+      return range + (row.timing === "whole_audio" ? "（整段转写）" : "") + "  " + row.text;
+    }).join("\n") || "本次未识别到歌词。";
     const setActiveShot = index => {
       if (picker.selectedIndex !== index) picker.selectedIndex = index;
       get("jump-prev").disabled = index <= 0;
@@ -654,7 +902,6 @@
         if (card.isConnected) syncActiveShot();
       }, 1500);
       setActiveShot(index);
-      card.querySelector("[data-prompt-disclosure]").open = true;
       card.querySelector("h3").focus({preventScroll:true});
       card.scrollIntoView({block:"start", behavior:matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth"});
     }
@@ -698,6 +945,47 @@
     let sequence = 0;
     const hash = location.hash;
     const active = () => cards[0]?.isConnected && location.hash === hash && !get("result").hidden;
+    function syncOperations() {
+      const version = operationStates.version;
+      const listening = operationStates[listeningScope];
+      const versionBusy = Object.entries(operationStates).some(([scope, task]) => task.status === "running" &&
+        (scope === "version" || scope === listeningScope || scope.startsWith("rewrite/" + board.number + "/")));
+      const activeVideo = cards.some(card => card.querySelector("[data-generate]").dataset.active === "true");
+      get("delete-version").disabled = versionBusy || activeVideo;
+      get("delete").disabled = activeVideo || Object.values(operationStates).some(task => task.status === "running");
+      if (currentRecord) operationButton(generate, version, "生成新版本分镜", "正在生成新版本分镜…");
+      operationButton(analyze, listening, "重新分析听感", "正在分析听感…");
+      const report = listening?.result?.version;
+      if (report && ![...analysisSelect.options].some(o => o.value === String(report)))
+        analysisSelect.add(new Option("听感 V" + report, report));
+      const status = get("operation-status");
+      const message = [version?.error && "新版分镜：" + version.error, listening?.error && "听感分析：" + listening.error].filter(Boolean).join(" · ");
+      if (status.textContent !== message) status.textContent = message;
+      const number = version?.result?.number;
+      const versions = get("version");
+      if (number && !Array.from(versions.options).some(option => option.value === String(number))) {
+        const selected = versions.value;
+        versions.add(new Option("V" + number, number), 0);
+        versions.value = selected;
+      }
+      refreshEditor?.();
+    }
+    syncOperations();
+    let operationSequence = 0;
+    const poll = async () => {
+      clearTimeout(operationTimer);
+      const attempt = ++operationSequence;
+      try {
+        const states = await api("/mv/records/" + board.record_id + "/operations");
+        if (refreshOperations !== poll || location.hash !== hash || attempt !== operationSequence) return;
+        operationStates = states;
+        syncOperations();
+      } catch { /* Retry transient read failures without unlocking active tasks. */ }
+      if (refreshOperations === poll && location.hash === hash && attempt === operationSequence)
+        operationTimer = setTimeout(poll, 2000);
+    };
+    refreshOperations = poll;
+    operationTimer = setTimeout(poll, 2000);
     async function refresh() {
       clearTimeout(timer);
       const run = ++sequence;
@@ -710,6 +998,7 @@
           const latest = history[0];
           showVideoMetadata(card.querySelector("[data-task-details]"), latest?.status === "succeeded" ? null : latest?.request, false);
           const pending = ["queued", "running"].includes(latest?.status);
+          card.querySelector("[data-generate]").dataset.active = String(pending);
           card.querySelector("[data-generate]").disabled = pending || card.dataset.submitting === "true";
           const videos = history.filter(job => job.status === "succeeded");
           const status = card.querySelector("[data-clip-status]");
@@ -739,17 +1028,19 @@
           }
           if (videos.length && (select.dataset.latest !== videos[0].id || select.options.length !== videos.length)) {
             select.replaceChildren(...videos.map((job, i) => {
-              const r = job.request;
-              const seed = r.result_seed || board.seed || "随机";
-              return new Option(`第 ${videos.length-i} 次成片 · ${r.resolution} · ${r.ratio === "adaptive" ? "自适应" : r.ratio} · 种子 ${seed}`, job.id);
+              const option = new Option(`第 ${videos.length-i} 次成片 · ${date(job.created_at)}`, job.id);
+              option.dataset.label = option.text;
+              return option;
             }));
             select.videoRequests = new Map(videos.map(job => [job.id, job.request]));
+            if (videos.some(job => job.id === board.clips[index].selected_video))
+              select.value = board.clips[index].selected_video;
             select.dataset.latest = videos[0].id;
             select.closest("[data-results]").hidden = false;
             select.onchange();
           }
         });
-        if (jobs.some(job => ["queued","running"].includes(job.status))) timer = setTimeout(refresh, 3000);
+        syncOperations();
       } catch (error) {
         if (run !== sequence || !active()) return;
         const status = cards[0]?.querySelector("[data-clip-status]");
@@ -758,9 +1049,45 @@
           status.setAttribute("role", "status");
           status.textContent = error.message;
         }
-        timer = setTimeout(refresh, 5000);
+      } finally {
+        if (run === sequence && active()) timer = setTimeout(refresh, 3000);
       }
     }
+    let snapshotRead = 0;
+    refreshSnapshot = async path => {
+      if (!active() || (path && path !== "/mv/records/" + board.record_id && !path.startsWith("/mv/records/" + board.record_id + "/"))) return;
+      const read = ++snapshotRead;
+      const priorName = get("title").textContent;
+      const ownerPath = "/mv/records/" + board.record_id;
+      try {
+        const record = await api(ownerPath + "?version=" + board.number);
+        if (!active() || read !== snapshotRead) return;
+        if (currentRecord && !nameEditing && !nameSaving && priorName === get("title").textContent) {
+          get("title").textContent = get("name").value = record.name;
+          const picker = get("version");
+          if (Array.from(picker.options, o => o.value).join() !== record.versions.map(v => v.number).join()) {
+            picker.replaceChildren(...record.versions.map(v => new Option("V" + v.number + " · " + date(v.created_at), v.number)));
+            picker.value = board.number;
+          }
+        }
+        record.snapshot.clips.forEach((updated, index) => syncClips[index]?.(updated));
+        refreshEditor?.();
+        void refresh();
+      } catch (error) {
+        if (!active() || read !== snapshotRead || error.status !== 404) return;
+        if (!currentRecord) { get("result").hidden = true; return; }
+        try {
+          const latest = await api(ownerPath);
+          if (active()) location.replace("#mv/" + board.record_id + "?version=" + latest.number);
+        } catch (missing) { if (active() && missing.status === 404) location.hash = "#mv"; }
+      }
+    };
+    refreshBoardState = owner => {
+      if ((!owner || owner === board.record_id) && active()) {
+        void poll();
+        void refresh();
+      }
+    };
     board.clips.forEach((clip, index) => {
       const card = document.createElement("article");
       card.className = "panel prompt-card";
@@ -771,27 +1098,31 @@
         <div class="mv-shot-status">
         <span class="clip-status" data-clip-status data-state="loading">读取生成状态…</span>
         <a class="icon-button" data-video-calls hidden aria-label="查看视频调用" title="查看视频调用">${icon("clock")}</a></div>
-        <p class="clip-meta muted"><span>原曲 ${formatClipTime(clip.start)}–${formatClipTime(clip.end)}</span><span>${duration} 秒</span><span>参考图 ${esc(clip.picture)}</span></p></header>
+        <p class="clip-meta muted"><span>原曲 ${formatClipTime(clip.start)}–${formatClipTime(clip.end)}</span><span>${duration} 秒</span></p><div class="mv-shot-actions"><button class="text-button" data-picture>主参考图 #${esc(clip.picture)}</button><button class="text-button" data-audition>试听本镜</button></div></header>
         <details class="mv-metadata" data-task-details hidden><summary>本次任务详情</summary><div class="mv-metadata-groups"></div></details>
-        ${clip.plan ? `<p class="clip-meta"><strong>${esc(clip.plan.entry)}</strong> · ${esc(clip.plan.reason)}</p>` : ""}
+        ${clip.plan ? `<p class="mv-cut-reason"><strong>${esc(clip.plan.entry)}</strong> · ${esc(clip.plan.reason)}</p>` : ""}
         <div class="mv-prompt-tools">
-          <details class="mv-prompt-disclosure" data-prompt-disclosure ${index === 0 ? "open" : ""}>
-            <summary>完整英文提示词</summary><pre class="h3-prompt" lang="en"></pre>
+          <details class="mv-prompt-disclosure" data-prompt-disclosure>
+            <summary>完整分镜提示词</summary><pre class="h3-prompt"></pre>
           </details>
           <button class="icon-button mv-prompt-copy" data-copy aria-label="复制本段提示词" title="复制本段提示词">${icon("copy")}</button>
         </div>
+        <div class="mv-edit-tools"><button class="secondary" data-edit-clip>编辑本镜</button>
+          <span data-edit-summary class="muted"></span></div>
         <div class="clip-output-row">
           <section class="clip-output-settings" aria-labelledby="mv-settings-${index}"><h4 id="mv-settings-${index}">视频输出</h4>
+            <details class="mv-output-options"><summary>720p · 自适应</summary><div class="mv-output-fields">
             <label>分辨率 <select data-resolution><option>480p</option><option selected>720p</option><option>1080p</option></select></label>
             <label>画面比例 <select data-ratio><option value="adaptive">自适应</option>${["16:9","4:3","1:1","3:4","9:16","21:9"].map(r => `<option>${r}</option>`).join("")}</select></label>
             <button type="button" class="text-button" data-frame-toggle aria-expanded="false" aria-controls="mv-frames-${index}">首尾帧 · 可选</button>
+            <div class="mv-frame-slots" data-frames id="mv-frames-${index}" hidden></div></div></details>
             <button class="primary" data-generate>生成视频</button>
-            <div class="mv-frame-slots" data-frames id="mv-frames-${index}" hidden></div>
           </section>
           <section class="mv-saved-settings" data-results hidden aria-labelledby="mv-results-${index}"><h4 id="mv-results-${index}">历史成片</h4>
             <div class="mv-history-toolbar">
               <label>成片版本 <select data-history></select></label>
               <div class="mv-history-actions">
+                <button class="secondary" data-adopt>选用成片</button>
                 <button class="secondary" type="button" data-sequence>连看</button>
                 <a class="icon-button" data-download download aria-label="下载 MP4" title="下载 MP4"><svg aria-hidden="true"><use href="#i-download" /></svg></a>
                 <button type="button" class="icon-button danger" data-delete-video aria-label="删除此成片" title="删除此成片">${icon("trash")}</button>
@@ -804,18 +1135,104 @@
           </details>
           </section>
         </div>`;
+      const options = card.querySelector(".mv-output-options");
+      function summarizeOutput() {
+        const chosen = [...options.querySelectorAll("select")].map(el => el.selectedOptions[0].text);
+        const frames = options.querySelector("[data-frame-toggle]").textContent;
+        if (frames.includes("已选")) chosen.push(frames.split(" · ")[1]);
+        options.querySelector("summary").textContent = chosen.join(" · ");
+      }
+      options.addEventListener("change", summarizeOutput);
+      options.ontoggle = summarizeOutput;
+      card.querySelector("[data-picture]").onclick = () => {
+        const pic = clip.image_overrides?.[clip.picture] || board.images[clip.picture - 1];
+        if (!pic) return notice("此参考图不可用", true);
+        const dialog = document.createElement("dialog");
+        dialog.className = "mv-frame-dialog";
+        dialog.innerHTML = '<form method="dialog" class="section-heading"><h3></h3><button class="secondary">关闭</button></form><img class="mv-picture-preview">';
+        dialog.querySelector("h3").textContent = heading + " · 主参考图 #" + clip.picture;
+        const img = dialog.querySelector("img");
+        img.alt = pic.name;
+        img.src = pic.data || pic.url;
+        dialog.onclose = () => dialog.remove();
+        document.body.append(dialog);
+        dialog.showModal();
+      };
+      const audition = card.querySelector("[data-audition]");
+      audition.onclick = async () => {
+        if (!board.song?.url) return notice("此版本缺少原曲", true);
+        const dialog = document.createElement("dialog");
+        dialog.className = "mv-frame-dialog";
+        dialog.innerHTML = '<form method="dialog" class="section-heading"><h3></h3><button class="secondary">关闭</button></form><audio controls></audio>';
+        dialog.querySelector("h3").textContent = heading + " · 原曲 " + formatClipTime(clip.start) + "–" + formatClipTime(clip.end);
+        const player = dialog.querySelector("audio");
+        let objectUrl;
+        const start = Number(clip.start);
+        const end = Number(clip.end);
+        player.hidden = true;
+        const loading = document.createElement("p");
+        loading.setAttribute("role", "status");
+        loading.textContent = "正在读取原曲…";
+        dialog.append(loading);
+        player.onloadedmetadata = () => {
+          if (start >= player.duration) {
+            loading.textContent = "此分镜的起点超出原曲时长。";
+            return;
+          }
+          player.currentTime = start;
+          loading.hidden = true;
+          player.hidden = false;
+          player.play().catch(() => {});
+        };
+        player.onseeking = () => {
+          if (player.currentTime < start) player.currentTime = start;
+          else if (player.currentTime > end) { player.pause(); player.currentTime = end; }
+        };
+        player.onplay = () => {
+          if (player.currentTime >= end) player.currentTime = start;
+        };
+        player.onpause = () => { if (player.currentTime > end) player.currentTime = end; };
+        player.ontimeupdate = () => {
+          if (!player.paused && player.currentTime >= end) {
+            player.pause();
+            player.currentTime = end;
+          }
+        };
+        player.onerror = () => { loading.hidden = false; loading.textContent = "无法播放此版本的原曲。"; };
+        dialog.onclose = () => {
+          player.pause();
+          dialog.remove();
+          if (objectUrl) URL.revokeObjectURL(objectUrl);
+        };
+        document.body.append(dialog);
+        audio.pause();
+        dialog.showModal();
+        try {
+          const file = await storedBlob(board.song.url);
+          if (!dialog.open) return;
+          objectUrl = URL.createObjectURL(file);
+          player.src = objectUrl + "#t=" + start + "," + end;
+        } catch (error) { loading.textContent = error.message; }
+      };
       const picker = setupFramePicker(card, board, index);
       card.querySelector("[data-sequence]").onclick = () => {
         cards.forEach(item => item.querySelector("video").pause());
         showClipSequence(cards.map(item => item.querySelector("[data-history]").value), index, get("title").textContent);
       };
       framePickers.push(picker);
-      card.querySelector("pre").textContent = clip.prompt;
+      const updateEditSummary = () => {
+        const changed = Object.keys(clip.image_overrides || {});
+        card.querySelector("[data-edit-summary]").textContent = "提示词 R" + (1 + (clip.revisions?.length || 0))
+          + " · " + (changed.length ? "本镜替换图 " + changed.join("、") : "沿用整版 " + board.images.length + " 张参考图");
+        card.querySelector("pre").textContent = effectivePrompt(clip);
+      };
+      updateEditSummary();
+      card.querySelector("[data-edit-clip]").onclick = () => openClipEditor(board, index, path, updateEditSummary);
       const title = card.querySelector("h3");
       title.id = "mv-shot-title-" + (index + 1);
-      get("jumps").add(new Option(`${heading} / ${board.clips.length} · ${formatClipTime(clip.start)}–${formatClipTime(clip.end)}`, index));
+      get("jumps").add(new Option(`${heading}/${board.clips.length} · ${formatClipTime(clip.start)} · ${clip.plan?.entry || "图 #" + clip.picture}`, index));
       shotObserver.observe(card);
-      card.querySelector("[data-copy]").onclick = () => copyPrompt(clip.prompt, "本段提示词已复制");
+      card.querySelector("[data-copy]").onclick = () => copyPrompt(effectivePrompt(clip), "本段提示词已复制");
       const button = card.querySelector("[data-generate]");
       const status = card.querySelector("[data-clip-status]");
       const select = card.querySelector("[data-history]");
@@ -836,14 +1253,67 @@
           }
         });
       };
+      const adopt = card.querySelector("[data-adopt]");
+      adopt.onclick = () => action(adopt, async () => {
+        const selected = select.value;
+        try {
+          await api(path + "/clips/" + index + "/adopt/" + selected, {method:"POST",
+            headers:{"X-Previous-Video":clip.selected_video || ""}});
+        } catch (error) { await refreshSnapshot(); throw error; }
+        clip.selected_video = selected;
+        select.onchange();
+        for (const other of cards) {
+          const history = other.querySelector("[data-history]");
+          if (history !== select && history.value) history.onchange();
+        }
+      });
+      function markSelected() {
+        for (const option of select.options) {
+          option.text = option.dataset.label + (option.value === clip.selected_video ? " · 已选用" : "");
+        }
+        adopt.textContent = clip.selected_video === select.value ? "已选用" : "选用成片";
+      }
+      syncClips[index] = updated => {
+        if (updated.edit_number !== clip.edit_number) {
+          Object.assign(clip, updated);
+          updateEditSummary();
+        }
+        clip.selected_video = updated.selected_video;
+        markSelected();
+      };
       select.onchange = () => {
+        markSelected();
         const url = "/api/jobs/" + encodeURIComponent(select.value) + "/video";
         card.querySelector("video").src = url + "?preview=true";
         card.querySelector("[data-download]").href = url;
         const history = card.querySelector(".mv-frame-history");
         history.replaceChildren();
         const request = select.videoRequests.get(select.value);
-        showVideoMetadata(card.querySelector("[data-result-details]"), request, true);
+        const detail = card.querySelector("[data-result-details]");
+        const seed = request.result_seed ?? board.seed;
+        showVideoMetadata(detail, {...request, result_seed:seed}, true);
+        if (seed != null && seed !== "") {
+          const copy = document.createElement("button");
+          copy.className = "text-button";
+          copy.textContent = "复制种子";
+          copy.onclick = () => copyPrompt(String(seed), "种子已复制");
+          detail.querySelector(".mv-metadata-groups").append(copy);
+        }
+        const inputs = request.clip_inputs || {prompt:clip.prompt, images:board.images, revision:1};
+        const provenance = document.createElement("details");
+        provenance.innerHTML = "<summary>生成输入 · 提示词 R" + inputs.revision + "</summary><pre class='h3-prompt'></pre>";
+        provenance.querySelector("pre").textContent = inputs.prompt;
+        inputs.images.forEach((pic, i) => {
+          const img = new Image();
+          img.src = pic.url;
+          img.alt = img.title = "图 " + (i + 1) + " · " + pic.name;
+          provenance.append(img);
+        });
+        history.append(provenance);
+        const source = request.first_frame?.job_id;
+        if (source && index && board.clips[index-1].selected_video && select.videoRequests &&
+            cards[index-1]?.querySelector("[data-history]").videoRequests?.has(source) &&
+            board.clips[index-1].selected_video !== source) history.append("此成片仍接上一镜先前成片的尾帧。");
         if (request.video_url) history.append("已延续上一镜运镜 · ");
         for (const [role,label] of [["first_frame","首帧"],["last_frame","尾帧"]]) {
           if (!request[role]) continue;
@@ -861,9 +1331,10 @@
         status.textContent = "正在提交…";
         try {
           await post(path + "/clips/" + index + "/videos", {
-            ...picker.values, resolution:card.querySelector("[data-resolution]").value, ratio:card.querySelector("[data-ratio]").value
+            ...picker.values, edit_number:clip.edit_number || 0, resolution:card.querySelector("[data-resolution]").value, ratio:card.querySelector("[data-ratio]").value
           });
           delete card.dataset.submitting;
+          taskChannel?.postMessage(board.record_id);
           await refresh();
         } catch (error) {
           delete card.dataset.submitting;
@@ -871,6 +1342,7 @@
           status.setAttribute("role", "status");
           status.textContent = error.message;
           button.disabled = false;
+          if (error.message.includes("已有视频生成任务")) await refresh();
         }
       };
       cards.push(card);
@@ -878,7 +1350,7 @@
     });
     refresh();
   }
-  generate.onclick = () => action(generate, async () => {
+  async function generateStoryboard() {
     if (!validate()) return;
     if ((!song && !savedSong) || !images.length) {
       get("feedback").textContent = "请先添加参考图并选择歌曲。";
@@ -887,11 +1359,14 @@
     const composer = generate.closest(".mv-composer");
     const id = currentRecord;
     const generation = viewGeneration;
+    const previous = operationStates.version?.trace || "";
     const hash = location.hash;
     composer.inert = true;
     get("detail-tools").inert = true;
     generate.textContent = "正在生成分镜…";
     try {
+      if (get("analysis-new").disabled) throw new Error("请等待听感分析完成。");
+      if (gallery.querySelector(".mv-photo-change:disabled")) throw new Error("参考图正在替换，请稍后重试。");
       const pictures = images.map(card => card.firstChild);
       if (pictures.some(img => !img.naturalWidth)) throw new Error("参考图仍在加载，请稍后重试。");
       const source = song || await storedBlob(savedSong.url);
@@ -899,12 +1374,19 @@
       const body = {strategy: strategy.value, max_shot: Number(shotMenu.value),
         instruction:get("prompt").value, seed:get("seed").value.trim(), song_name:songName,
         image_names:pictures.map(img => img.alt)};
+      if (savedSong && !get("analysis-options").hidden) body.listening_version = Number(get("analysis-version").value);
       body.images = await Promise.all(pictures.map(async img => img.src.startsWith("data:") ? img.src : asDataURL(await storedBlob(img.src))));
       Object.assign(body, await songPCM(source));
       body.song_data = (await asDataURL(source)).split(",")[1];
-      const result = await post(id ? "/mv/records/" + id + "/versions" : "/mv/storyboard", body);
+      const result = id ? await submitOperation("/mv/records/" + id + "/versions", body, previous)
+                        : await post("/mv/storyboard", body);
       if (generation !== viewGeneration || location.hash !== hash) return;
-      if (id) location.hash = `mv/${id}?version=${result.number}`;
+      if (id) {
+        try {
+          if (localStorage.getItem(promptKey) === body.instruction) localStorage.removeItem(promptKey);
+        } catch {}
+        location.hash = `mv/${id}?version=${result.number}`;
+      }
       else {
         get("version").replaceChildren(new Option("V" + result.number, result.number));
         displayBoard(result);
@@ -929,7 +1411,13 @@
       get("detail-tools").inert = false;
       generate.textContent = currentRecord ? "生成新版本" : "生成分镜";
     }
+  }
+  generate.onclick = () => action(generate, () => currentRecord ? generateStoryboard()
+    : withBrowserTask("mv-new", generateStoryboard));
+  document.addEventListener("vr-task-state", () => {
+    if (currentRecord || generate.hasAttribute("aria-busy")) return;
+    generate.disabled = browserTasks.has("mv-new");
+    generate.textContent = generate.disabled ? "正在生成分镜…" : "生成分镜";
   });
-  get("copy").onclick = () => copyPrompt(fullPrompt, "分镜提示词已复制");
   audio.onerror = () => { get("feedback").textContent = "无法预览这首歌曲，点击文件名可更换。"; };
 })();

@@ -40,6 +40,10 @@ async function main() {
   let libraryUnavailable = false;
   let omitStoryboard = false;
   const mvVersions = [];
+  let mvOperations = {};
+  let holdVersion;
+  let heldOperation;
+  let queueVideo = false;
   const mvVideos = [];
   const mvFiles = new Map();
   let mvName = 'preview';
@@ -85,6 +89,28 @@ async function main() {
           return;
         }
         let result;
+        if (heldOperation && req.method === 'POST' && url.pathname.endsWith(heldOperation.path)) {
+          const {scope, response, wait} = heldOperation;
+          mvOperations[scope] = {status:'running', trace:scope};
+          await wait;
+          mvOperations[scope] = {status:'succeeded', trace:scope, result:response};
+          res.writeHead(200, {'Content-Type':'application/json'});
+          res.end(JSON.stringify(response));
+          return;
+        }
+        if (url.pathname.endsWith('/versions/1/listening/2')) {
+          res.writeHead(200, {'Content-Type':'application/json'});
+          res.end(JSON.stringify({version:2, text:'双页签听感报告'}));
+          return;
+        }
+        if (holdVersion && req.method === 'POST' && url.pathname === '/api/mv/records/mv_test/versions') {
+          mvOperations = {version:{status:'running', trace:'parallel-version'}};
+          await holdVersion;
+          mvOperations = {version:{status:'failed', trace:'parallel-version', error:'模型请求失败'}};
+          res.writeHead(400, {'Content-Type':'application/json'});
+          res.end(JSON.stringify({detail:'模型请求失败'}));
+          return;
+        }
         if (url.pathname === '/api/status') result = { limits: { max_upload_mb: 500, clip_seconds: 15, max_duration_seconds: 600 } };
         else if (url.pathname.startsWith('/api/mv/media/')) {
           const file = mvFiles.get(url.pathname);
@@ -94,6 +120,7 @@ async function main() {
         }
         else if (url.pathname === '/api/mv/records') result = mvVersions.length ?
           [{id:'mv_test',name:mvName,versions:mvVersions.length,updated_at:created}] : [];
+        else if (url.pathname === '/api/mv/records/mv_test/operations') result = mvOperations;
         else if (url.pathname === '/api/mv/records/mv_test') {
           if (req.method === 'DELETE') { mvVersions.length = 0; result = {deleted:true}; }
           else if (req.method === 'PATCH') {
@@ -103,7 +130,7 @@ async function main() {
             result = {name:mvName};
           } else {
             const number = Number(url.searchParams.get('version')) || mvVersions.at(-1).number;
-            result = {id:'mv_test',name:mvName,number,snapshot:mvVersions.find(v=>v.number===number),
+            result = {id:'mv_test',name:mvName,number,operations:mvOperations,snapshot:mvVersions.find(v=>v.number===number),
               versions:mvVersions.map(v=>({number:v.number,created_at:created})).reverse()};
           }
         }
@@ -118,6 +145,7 @@ async function main() {
           for await (const chunk of req) chunks.push(chunk);
           const options = JSON.parse(Buffer.concat(chunks));
           result = {id:'mvvideo'+mvVideos.length, status:'succeeded', request:{clip_index:1,...options}};
+          if (queueVideo) result.status = 'queued';
           if (mvVideos.length) result.request.remote_metadata = {
             effective_params:{ratio_source:'first_reference_image', start:0}, total_seconds:15, queue_seconds:0,
             video:{width:1088, height:1920, duration_seconds:5, audio_tracks:[{codec:'aac', channels:2, sample_rate_hz:48000}]}
@@ -207,7 +235,7 @@ async function main() {
         else if (url.pathname === `/api/rounds/${round.id}/calls`) result = {items:[{...call,job_id:'job_image',role:'image',status:'failed',http_status:404}],total:1,page:1,pages:1};
         else if (url.pathname === '/api/calls' && url.searchParams.get('job_id') === 'clip_job') {
           const items = ['first', 'second'].map(id => ({...call, id, role:'video', tag:'poll', job_id:'clip_job', status:'succeeded'}));
-          result = {items, total:2, page:1, pages:1};
+          result = {items:url.searchParams.get("fold_polls") === "true" ? [{...items[0], poll_count:2}] : items, total:2, page:1, pages:1};
         }
         else if (url.pathname === '/api/calls') result = { items: [
           url.searchParams.get('status') === 'failed' ? {...call, status:'failed'} : call
@@ -319,6 +347,19 @@ async function main() {
       }
       await capture(`mv-composer-${width}`);
       if (width === 1440) {
+        await evaluate("const field=document.getElementById('mv-prompt'); field.value='新建草稿'; field.dispatchEvent(new Event('input'))");
+        await cdp('Page.reload');
+        await until("document.getElementById('mv-prompt')?.value === '新建草稿'");
+        await evaluate("const field=document.getElementById('mv-prompt'); field.value=''; field.dispatchEvent(new Event('input'))");
+        await evaluate("window.lockPeer=window.open(location.href, '_blank'); true", true);
+        await until("typeof window.lockPeer?.withBrowserTask === 'function'");
+        for (const [key, selector] of [['mv-new','#mv-generate'], ['import','#import-submit']]) {
+          await evaluate(`window.lockPeer.withBrowserTask('${key}', () => new Promise(done => {window.lockPeer.finishTask=done})); true`);
+          await until(`document.querySelector('${selector}').disabled`);
+          await evaluate("window.lockPeer.finishTask()");
+          await until(`!document.querySelector('${selector}').disabled`);
+        }
+        await evaluate("window.lockPeer.close()");
         const latestList = await evaluate(`(async () => {
           const fetchOriginal = window.fetch;
           const pending = [];
@@ -409,13 +450,19 @@ async function main() {
         await until("!document.getElementById('mv-result').hidden && document.getElementById('mv-output').textContent.includes('<Picture 2>')");
         assert.equal(await evaluate("document.getElementById('mv-version-label').textContent"), '分镜版本');
         assert.equal(await evaluate("document.getElementById('mv-result-title')"), null);
+        await evaluate("document.querySelector('[data-edit-clip]').click()");
+        await until("document.querySelector('.mv-clip-editor[open]')");
+        assert.ok(await evaluate("document.querySelector('.mv-clip-editor [data-text]').value.includes('<Picture 1>')"));
+        assert.equal(await evaluate("document.querySelectorAll('.mv-clip-editor .mv-edit-images img').length"), 2);
+        await evaluate("document.querySelector('.mv-clip-editor form button').click()");
         assert.equal(await evaluate("document.querySelectorAll('#mv-output article [data-generate]').length"), 2);
-        assert.equal(await evaluate("document.querySelector('#mv-output article:first-child [data-prompt-disclosure]').open"), true);
+        assert.equal(await evaluate("document.querySelector('#mv-output article:first-child [data-prompt-disclosure]').open"), false);
         assert.equal(await evaluate("document.querySelector('#mv-output article:nth-child(2) [data-prompt-disclosure]').open"), false);
         assert.ok(await evaluate("document.querySelector('#mv-output article').textContent.includes('建立舞台空间')"));
         await evaluate("document.querySelector('#mv-listening summary').click()");
         assert.equal(await evaluate("document.querySelector('#mv-listening-text').innerText"), "独唱转为齐唱");
         await evaluate("document.querySelector('#mv-listening summary').click()");
+        await evaluate("document.querySelector('#mv-output [data-prompt-disclosure] summary').click()");
         await assertFillsTextColumn('#mv-output .h3-prompt');
         await cdp('Emulation.setDeviceMetricsOverride', { width: 375, height: 900, deviceScaleFactor: 1, mobile: false });
         await until("innerWidth === 375");
@@ -424,13 +471,21 @@ async function main() {
         await cdp('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
         await evaluate("document.querySelector('#mv-jump-next').click()");
         assert.equal(await evaluate("document.activeElement.id"), "mv-shot-title-2");
-        assert.equal(await evaluate("document.querySelector('#mv-output article:nth-child(2) [data-prompt-disclosure]').open"), true);
+        assert.equal(await evaluate("document.querySelector('#mv-output article:nth-child(2) [data-prompt-disclosure]').open"), false);
+        await click('mv-jump-prev');
+        assert.equal(await evaluate("document.querySelector('#mv-output [data-prompt-disclosure]').open"), true);
+        await evaluate("document.querySelector('#mv-output [data-prompt-disclosure] summary').click()");
+        await click('mv-jump-next');
+        await click('mv-jump-prev');
+        assert.equal(await evaluate("document.querySelector('#mv-output [data-prompt-disclosure]').open"), false);
+        await click('mv-jump-next');
         await until("document.querySelector('#mv-jumps').selectedIndex === 1 && document.querySelector('#mv-jump-next').disabled");
         assert.ok(await evaluate("!document.getElementById('mv-back-to-shots').hidden"), 'back-to-index control appears after leaving the first shot');
         await click('mv-back-to-shots');
         await until("document.activeElement.id === 'mv-version' && Math.abs(document.getElementById('mv-version').getBoundingClientRect().top) < 100");
         await evaluate("document.querySelector('#mv-output article:nth-child(2) [data-generate]').click()");
         await until("document.querySelector('#mv-output article:nth-child(2) [data-history]').value === 'mvvideo0'");
+        await evaluate("document.querySelector('#mv-output article .mv-output-options summary').click()");
         await evaluate("document.querySelector('#mv-output article [data-frame-toggle]').click()");
         await until("document.querySelector('#mv-output article [data-choice] button:not(:disabled)')");
         assert.ok(await evaluate("document.querySelector('#mv-output article [data-choice] button').textContent.includes('使用分镜 2 的首帧')"));
@@ -460,7 +515,7 @@ async function main() {
         assert.ok(await evaluate(details + ".scrollWidth <= " + details + ".clientWidth"));
         await cdp('Emulation.setDeviceMetricsOverride', {width:1440, height:900, deviceScaleFactor:1, mobile:false});
         await evaluate("const historySelect = document.querySelector('#mv-output article:nth-child(2) [data-history]'); historySelect.value='mvvideo0'; historySelect.dispatchEvent(new Event('change'))");
-        assert.ok(await evaluate(details + ".hidden"));
+        assert.ok(await evaluate(details + ".textContent.includes('分辨率')"));
         assert.ok(await evaluate("document.querySelector('#mv-output article:nth-child(2) [data-download]').href.endsWith('/mvvideo0/video')"));
         await evaluate("document.querySelector('#mv-output article:nth-child(2) [data-delete-video]').click()");
         await click('confirm-delete');
@@ -510,7 +565,30 @@ async function main() {
       await cdp('Input.dispatchMouseEvent', {type:'mouseMoved', x:firstPoint.x - 22, y:firstPoint.y});
       await until("document.querySelector('.mv-photo:first-child:hover')");
       await sleep(330);
-      const removePoint = await centerOf('#mv-gallery button');
+      const replaceFirst = async (name, valid) => {
+        await evaluate(`(async () => {
+          const card = document.querySelector('#mv-gallery .mv-photo');
+          const picker = card.querySelector('input');
+          let opened = false;
+          picker.onclick = e => { e.preventDefault(); opened = true; };
+          card.querySelector('.mv-photo-change').click();
+          picker.onclick = null;
+          if (!opened || picker.multiple) throw new Error('Expected single-image picker');
+          const files = new DataTransfer();
+          const bytes = ${valid} ? await (await fetch(card.querySelector('img').src)).blob() : 'broken';
+          files.items.add(new File([bytes], ${JSON.stringify(name)}, {type:'image/png'}));
+          picker.files = files.files;
+          picker.dispatchEvent(new Event('change'));
+        })()`, true);
+        await until("!document.querySelector('.mv-photo-change').disabled");
+      };
+      await replaceFirst('invalid.png', false);
+      assert.equal(await evaluate("document.querySelector('#mv-gallery img').alt"), 'first.png');
+      await replaceFirst('replacement.png', true);
+      assert.equal(await evaluate("document.querySelector('#mv-gallery img').alt"), 'replacement.png');
+      assert.equal(await evaluate("document.querySelectorAll('#mv-gallery img')[1].alt"), 'second.png');
+      assert.equal(await evaluate("document.querySelectorAll('#mv-gallery img').length"), width === 375 ? 9 : 2);
+      const removePoint = await centerOf('#mv-gallery .mv-photo-remove');
       await cdp('Input.dispatchMouseEvent', {type:'mouseMoved', ...removePoint});
       for (const type of ['mousePressed','mouseReleased'])
         await cdp('Input.dispatchMouseEvent', {type, button:'left', clickCount:1, ...removePoint});
@@ -518,7 +596,7 @@ async function main() {
       await moveTo('#mv-shot-menu');
       await until("!document.querySelector('#mv-images.expanded')");
       await click('mv-stack');
-      await evaluate("document.querySelectorAll('#mv-gallery button').forEach(button => button.click())");
+      await evaluate("document.querySelectorAll('#mv-gallery .mv-photo-remove').forEach(button => button.click())");
       assert.ok(await evaluate("document.getElementById('mv-stack').hidden && !document.getElementById('mv-add').hidden"));
       if (width === 1440) {
         const deleteCount = requests.filter(r => r.method === 'DELETE').length;
@@ -528,9 +606,70 @@ async function main() {
         assert.equal(requests.filter(r => r.method === 'DELETE').length, deleteCount);
         await evaluate("document.querySelector('#mv-list a').click()");
         await until("document.getElementById('mv-version').value === '1' && !document.getElementById('mv-detail-tools').hidden");
+        await evaluate("window.peerMV = window.open(location.href, '_blank'); true", true);
+        await until("window.peerMV?.document.querySelector('[data-clip-status]')?.dataset.state === 'idle'");
+        queueVideo = true;
+        await evaluate("window.peerMV.document.querySelectorAll('[data-generate]')[1].click()");
+        await until("document.querySelectorAll('[data-clip-status]')[1].dataset.state === 'queued' && document.querySelectorAll('[data-generate]')[1].disabled");
+        queueVideo = false;
+        mvVideos.shift();
+        let finishVersion;
+        holdVersion = new Promise(resolve => { finishVersion = resolve; });
+        try {
+          await evaluate("window.peerMV.document.getElementById('mv-generate').click()");
+          await until("document.getElementById('mv-generate').disabled && document.getElementById('mv-generate').textContent.includes('正在生成')");
+        } finally {
+          finishVersion();
+          holdVersion = null;
+        }
+        await until("!document.getElementById('mv-generate').disabled && document.getElementById('mv-operation-status').textContent.includes('模型请求失败')");
+        for (const op of [
+          {path:'/versions/1/clips/0/rewrite', scope:'rewrite/1/0', selector:'[data-rewrite]', response:{prompt:'双页签重写草稿'}},
+          {path:'/versions/1/listening', scope:'listening/1', selector:'#mv-analysis-new', response:{version:2,text:'双页签听感报告'}}
+        ]) {
+          if (op.response.prompt) {
+            await evaluate("document.querySelector('[data-edit-clip]').click(); window.peerMV.document.querySelector('[data-edit-clip]').click()");
+            await evaluate("document.querySelector('[data-text]').value='手动编辑中'");
+          }
+          let finish;
+          heldOperation = {...op, wait:new Promise(resolve => { finish = resolve; })};
+          const button = `document.querySelector(${JSON.stringify(op.selector)})`;
+          try {
+            await evaluate('window.peerMV.' + button + '.click()');
+            await until(button + ".disabled && " + button + ".textContent.includes('正在')");
+            await evaluate(button + '.click()');
+            assert.equal(requests.filter(r => r.method === 'POST' && r.path.endsWith(op.path)).length, 1);
+          } finally {
+            finish();
+            heldOperation = null;
+          }
+          await until('!' + button + '.disabled');
+          if (op.response.prompt) {
+            assert.equal(await evaluate("document.querySelector('[data-text]').value"), '手动编辑中');
+            await until("!document.querySelector('[data-draft]').hidden");
+            await evaluate("document.querySelector('[data-draft]').click()");
+            assert.equal(await evaluate("document.querySelector('[data-text]').value"), op.response.prompt);
+            await evaluate("document.querySelector('.mv-clip-editor').close(); window.peerMV.document.querySelector('.mv-clip-editor').close()");
+          } else {
+            await until("!!document.querySelector('#mv-analysis-version option[value=\"2\"]')");
+            await evaluate("const list=document.querySelector('#mv-analysis-version'); list.value='2'; list.dispatchEvent(new Event('change'))");
+            await until("document.querySelector('#mv-analysis-preview').textContent === '双页签听感报告'");
+          }
+        }
+        await evaluate("window.peerMV.document.getElementById('mv-edit-name').click(); window.peerMV.document.getElementById('mv-name').value='同页签测试'; window.peerMV.document.getElementById('mv-name').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter'}))");
+        await until("document.getElementById('mv-title').textContent === '同页签测试'");
+        await evaluate("window.peerMV.close()");
+        await evaluate("document.getElementById('mv-prompt').value='另一种运镜'; document.getElementById('mv-prompt').dispatchEvent(new Event('input'))");
+        mvOperations = {version:{status:"running",trace:"other-tab"}};
+        await cdp('Page.reload');
+        await until("document.getElementById('mv-prompt')?.value === '另一种运镜' && !document.getElementById('mv-detail-tools').hidden");
+        assert.ok(await evaluate("document.getElementById('mv-generate').disabled"));
+        mvOperations = {version:{status:"failed",trace:"other-tab",error:"模型请求失败"}};
+        await until("!document.getElementById('mv-generate').disabled && document.getElementById('mv-operation-status').textContent.includes('模型请求失败')");
         await click('mv-edit-name');
         assert.equal(await evaluate("document.activeElement.id"), 'mv-name');
         await evaluate("document.getElementById('mv-name').value='改名'");
+        await evaluate("document.getElementById('mv-version').scrollIntoView({block:'center',behavior:'instant'})");
         const renamePoint = await centerOf('#mv-version');
         await cdp('Input.dispatchMouseEvent', {type:'mousePressed', button:'left', clickCount:1, ...renamePoint});
         await cdp('Input.dispatchMouseEvent', {type:'mouseReleased', button:'left', ...renamePoint});
@@ -539,9 +678,13 @@ async function main() {
         await evaluate("document.getElementById('mv-name').value='临时名称'; document.getElementById('mv-name').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))");
         assert.equal(await evaluate("document.getElementById('mv-title').textContent"), '改名');
         await until("[...document.querySelectorAll('#mv-gallery img')].every(img=>img.naturalWidth)");
+        await click('mv-stack');
+        await replaceFirst('v2.png', true);
         await evaluate("document.getElementById('mv-prompt').value='另一种运镜'");
         await click('mv-generate');
         await until("document.getElementById('mv-version').value === '2'");
+        assert.equal(mvVersions[0].images[0].name, 'first.png');
+        assert.equal(mvVersions[1].images[0].name, 'v2.png');
         await evaluate("const picker=document.getElementById('mv-version'); picker.value='1'; picker.dispatchEvent(new Event('change'))");
         await until("document.getElementById('mv-prompt').value === '' && !document.getElementById('mv-result').hidden");
         await cdp('Page.reload');
@@ -630,7 +773,9 @@ async function main() {
     assert.equal(await evaluate("document.querySelector('#sequence-strip button:last-child').disabled"), true);
     await evaluate("document.querySelector('#sequence-strip button').click()");
     assert.equal(await evaluate("document.querySelectorAll('#sequence-strip [aria-pressed=true]').length"), 1);
-    await evaluate("document.querySelector('#sequence-strip button:nth-child(3)').click()");
+    await evaluate("const rangeEnd = document.querySelector('#sequence-end'); rangeEnd.value = '2'; rangeEnd.dispatchEvent(new Event('change'))");
+    assert.equal(await evaluate("document.querySelector('#sequence-strip button:nth-child(3)').disabled"), true);
+    await evaluate("rangeEnd.value = '3'; rangeEnd.dispatchEvent(new Event('change'))");
     assert.equal(await evaluate("document.getElementById('sequence-buffer').getAttribute('src')"), "/api/jobs/second/video?preview=true");
     assert.equal(await evaluate("document.getElementById('sequence-download').textContent"), "下载片段 2–4");
     await click('sequence-download');
@@ -686,6 +831,12 @@ async function main() {
     await evaluate("document.querySelector('[data-edit-candidate]').click()");
     await until("document.activeElement.id === 'edit-instruction'");
     await evaluate("{const input=document.getElementById('edit-instruction');input.value='让衣服变成深蓝色';input.dispatchEvent(new Event('input'))}");
+    assetJobs.unshift({id:'peer-edit',status:'running',created_at:created,request:{asset_index:0}});
+    await evaluate("refreshStoryboards()");
+    assert.ok(await evaluate("document.getElementById('edit-submit').disabled"));
+    assetJobs.shift();
+    await evaluate("refreshStoryboards()");
+    assert.ok(await evaluate("!document.getElementById('edit-submit').disabled"));
     await click('edit-local');
     assert.ok(await evaluate("document.getElementById('edit-submit').disabled"));
     for (const key of ['Enter','ArrowRight','ArrowDown','Enter'])

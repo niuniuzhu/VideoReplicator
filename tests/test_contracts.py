@@ -113,6 +113,19 @@ class ContractTests(unittest.TestCase):
         self.assertEqual(resumed['status'], 'queued')
         self.assertIsNone(resumed['error'])
 
+    def test_folded_polls_are_counted_before_pagination(self):
+        folder = self.store.root / 'jobs/job_test/calls'
+        for index in range(61):
+            write_json(folder / f'{index}.json', {
+                'id': str(index), 'status': 'succeeded', 'role': 'video',
+                'tag': 'poll' if index >= 40 else 'submit', 'started_at': f'{index:02}',
+            })
+        pages = [self.store.calls(page=n, fold_polls=True) for n in (1, 2, 3)]
+        self.assertEqual([len(p['items']) for p in pages], [20, 20, 1])
+        self.assertEqual(pages[0]['items'][0]['poll_count'], 21)
+        self.assertEqual((pages[0]['total'], pages[0]['visible_total']), (61, 41))
+        self.assertEqual(self.store.calls()['pages'], 4)
+
     def test_call_list_derives_interruption_without_changing_log(self):
         job = self.store.enqueue('import', {'path': 'video'})
         self.store.update_job(job['id'], status='failed')

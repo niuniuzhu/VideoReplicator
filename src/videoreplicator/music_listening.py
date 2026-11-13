@@ -10,15 +10,28 @@ from .call_log import start_call, write_call
 from .storage import process_lock, read_json, write_json
 
 
-def saved_analysis(root, digest):
-    path = root / "music-listening" / (digest + ".json")
+def report_path(root, digest, version):
+    directory = root / "music-listening"
+    return directory / (digest + ".json") if version == 1 else directory / digest / f"{version}.json"
+
+
+def report_versions(root, digest):
+    directory = root / "music-listening" / digest
+    versions = [1] if report_path(root, digest, 1).exists() else []
+    return versions + sorted(int(p.stem) for p in directory.glob("*.json") if p.stem.isdigit())
+
+
+def saved_analysis(root, digest, version=1):
+    path = report_path(root, digest, version)
     return read_json(path) if path.is_file() else None
 
 
-def analyze_song(config, audio, duration, call_folder=None):
+def analyze_song(config, audio, duration, call_folder=None, *, version=1, regenerate=False):
     digest = hashlib.sha256(audio).hexdigest()
-    cached = saved_analysis(config.data, digest)
-    if cached:
+    cached = saved_analysis(config.data, digest, version)
+    if version > 1 and not cached:
+        raise ValueError("所选听感版本不属于这首歌曲")
+    if cached and not regenerate:
         return cached
     if "gemini" not in config.models:
         return None
@@ -31,10 +44,15 @@ def analyze_song(config, audio, duration, call_folder=None):
         with process_lock(directory / (digest + ".lock")) as acquired:
             if acquired:
                 cached = saved_analysis(config.data, digest)
-                if cached:
+                if cached and not regenerate:
                     return cached
                 report = request_analysis(config, settings, audio, duration, call_folder)
-                write_json(directory / (digest + ".json"), report)
+                versions = report_versions(config.data, digest)
+                number = max(versions, default=0) + 1
+                report["version"] = number
+                path = report_path(config.data, digest, number)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                write_json(path, report)
                 return report
         time.sleep(0.5)
 

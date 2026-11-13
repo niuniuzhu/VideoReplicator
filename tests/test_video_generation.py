@@ -193,6 +193,49 @@ class VideoGenerationTest(unittest.TestCase):
         for job_id in ids:
             self.assertFalse((self.store.root / "jobs" / job_id).exists())
 
+    def test_clip_edits_freeze_job_inputs_and_duration(self):
+        from videoreplicator.video_generation import build_mv_request
+        body = {"duration": 6, "max_shot": 5, "instruction": "", "pcm": "AAAA",
+                "images": ["data:image/png;base64,AAAA"]}
+        clips = [{"start": 0, "end": 3, "prompt": "3-second wide <Picture 1>", "picture": 1},
+                 {"start": 3, "end": 6, "prompt": "3-second close <Picture 1>", "picture": 1}]
+        with patch("videoreplicator.web.generate_mv_prompt", return_value=clips):
+            board = self.api.post("/api/mv/storyboard", json=body).json()
+        owner = "/api/mv/records/" + board["record_id"]
+        clip = owner + "/versions/1/clips/0"
+        edited = {"prompt": "3-second pan <Picture 1>", "expected": 0,
+                  "images": {"1": {"name": "new.png", "data": "data:image/png;base64,AQID"}}}
+        self.assertEqual(self.api.put(clip, json=edited).status_code, 200)
+        self.assertEqual(self.api.put(clip, json=edited).status_code, 400)
+        settings = self.path.read_text(encoding="utf-8").replace(
+            '[models.rewrite]\nbase_url = ""\nmodel = ""',
+            '[models.rewrite]\nbase_url = "https://example.invalid"\nmodel = "test"')
+        self.path.write_text(settings, encoding="utf-8")
+        from videoreplicator.mv import WrittenShot
+        with patch("videoreplicator.mv.ModelClient.chat_result",
+                   return_value=WrittenShot(number=1, prompt="3-second tilt <Picture 1>")) as model:
+            draft = self.api.post(clip + "/rewrite", json={"expected": 1, "images": edited["images"]})
+        self.assertEqual(draft.status_code, 200, draft.text)
+        self.assertEqual(draft.json()["prompt"], "3-second tilt <Picture 1>")
+        self.assertEqual(model.call_args.args[1][-1]["image_url"]["url"], edited["images"]["1"]["data"])
+        job = self.api.post(clip + "/videos", json={}).json()
+        restore = {"expected": 1, "prompt": clips[0]["prompt"], "images": {"1": None}}
+        self.assertEqual(self.api.put(clip, json=restore).status_code, 200)
+        payload = json.loads(build_mv_request(self.store, job["request"]))
+        self.assertEqual(payload["content"][0]["text"], edited["prompt"])
+        self.assertEqual(payload["content"][1]["image_url"]["url"], edited["images"]["1"]["data"])
+        self.assertEqual(job["request"]["clip_inputs"]["revision"], 2)
+        self.assertEqual(payload["duration"], 3)
+        self.assertEqual(self.api.put(clip, json={**restore, "expected": 2, "duration": 4}).status_code, 422)
+        self.assertEqual(self.api.put(clip, json={**restore, "expected": 2, "prompt":"4-second shot <Picture 1>"}).status_code, 400)
+        with patch("videoreplicator.mv.ModelClient.chat_result",
+                   return_value=WrittenShot(number=1, prompt="4-second shot <Picture 1>")):
+            invalid = self.api.post(clip + "/rewrite", json={"expected": 2})
+        self.assertEqual(invalid.status_code, 400)
+        current = self.api.get(owner).json()["snapshot"]["clips"]
+        self.assertEqual([(c["start"], c["end"]) for c in current], [(0, 3), (3, 6)])
+        self.assertFalse(self.requests)
+
     def test_delete_mv_version_and_confirm_last_record(self):
         body = {"duration": 1, "max_shot": 1, "instruction": "", "pcm": "AAAA",
                 "images": ["data:image/png;base64,AAAA"]}

@@ -1,4 +1,6 @@
 from contextlib import asynccontextmanager
+import hashlib
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Annotated, Literal
@@ -14,7 +16,8 @@ from starlette.background import BackgroundTask
 
 from .config import Config
 from . import mv_records as mv_records_store
-from .mv import MVInput, generate_mv_prompt
+from .mv import MVInput, generate_mv_prompt, rewrite_one_clip
+from .music_listening import analyze_song
 from .schema import h3_prompt
 from .service import Service
 from .storage import identifier, process_lock, read_json
@@ -40,12 +43,22 @@ class ClipFrame(BaseModel):
 
 
 class MVVideoOptions(BaseModel):
+    edit_number: int | None = Field(default=None, ge=0)
     continue_motion: bool = False
     seed: str | None = Field(default=None, pattern=r"^\d{1,20}$")
     first_frame: ClipFrame | UploadedFrame | None = None
     last_frame: ClipFrame | UploadedFrame | None = None
     resolution: Literal["480p", "720p", "1080p"] = "720p"
     ratio: Literal["adaptive", "16:9", "4:3", "1:1", "3:4", "9:16", "21:9"] = "adaptive"
+
+
+class ClipRewrite(BaseModel, extra="forbid"):
+    expected: int = Field(ge=0)
+    images: dict[int, UploadedFrame | None] = Field(default_factory=dict, max_length=9)
+
+
+class ClipEdit(ClipRewrite):
+    prompt: str = Field(min_length=1, max_length=20000)
 
 
 class MVName(BaseModel):
@@ -136,22 +149,71 @@ def create_app(config_path="config.toml", start_worker=True):
     async def validation(request, exc):
         return JSONResponse({"detail": str(exc)}, status_code=422)
 
+    def submission_lock(kind, content):
+        directory = service.store.root / "submission-locks"
+        directory.mkdir(exist_ok=True)
+        return process_lock(directory / (kind + "-" + hashlib.sha256(content).hexdigest() + ".lock"))
+
     @app.post("/api/mv/storyboard")
     def mv_storyboard(body: MVInput, request: Request):
-        return generate_version(None, body, request)
+        with submission_lock("mv", body.model_dump_json().encode()) as acquired:
+            if not acquired:
+                raise ValueError("相同素材和设置的 MV 分镜正在生成")
+            return generate_version(None, body, request)
 
     def generate_version(record_id, body, request):
         current = Config(config.path)
         owner = record_id or identifier("mv")
+        def generate(folder):
+            clips = generate_mv_prompt(current, body, call_folder=folder)
+            return mv_records_store.save_version(service.store, owner, body, clips, current.app.max_upload_mb,
+                                                 create=record_id is None, trace=folder.name if record_id else None)
+        return run_operation(owner, "version" if record_id else None, request, generate)
+
+    def run_operation(owner, scope, request, execute):
+        store = service.store
         trace = request.state.call_trace = identifier("mvtrace")
-        folder = service.store.root / "mv-calls" / owner / trace
+        folder = store.root / "mv-calls" / owner / trace
         folder.mkdir(parents=True)
         with process_lock(folder / "active.lock") as acquired:
             if not acquired:
                 raise ValueError("无法锁定本次 MV 调用记录")
-            clips = generate_mv_prompt(current, body, call_folder=folder)
-        return mv_records_store.save_version(service.store, owner, body, clips, current.app.max_upload_mb,
-                                             create=record_id is None)
+            if scope is None:
+                return execute(folder)
+            # Reconcile a worker that stopped while its model request was in flight.
+            mv_records_store.operations(store, owner)
+            with store.connect() as con:
+                con.execute("BEGIN IMMEDIATE")
+                if not con.execute("SELECT 1 FROM mv_records WHERE id=?", (owner,)).fetchone():
+                    raise KeyError("找不到 MV 制作记录")
+                previous = con.execute("SELECT trace,status FROM mv_operations WHERE record_id=? AND scope=?",
+                                       (owner, scope)).fetchone()
+                expected = request.headers.get("X-MV-Previous")
+                if previous and (previous["status"] == "running" or
+                                 (expected is not None and expected != previous["trace"])):
+                    request.state.call_trace = previous["trace"]
+                    return JSONResponse({"detail":"已有同类任务，请查看最新任务状态。",
+                                         "task_id":previous["trace"]}, status_code=409)
+                con.execute("INSERT OR REPLACE INTO mv_operations VALUES (?,?,?,'running',NULL,NULL)",
+                            (owner, scope, trace))
+            try:
+                result = execute(folder)
+                if scope == "version":
+                    return result  # save_version commits the status alongside the new version.
+                summary = {"prompt": result["prompt"]} if scope.startswith("rewrite/") else {"version": result["version"]}
+                with store.connect() as con:
+                    con.execute("UPDATE mv_operations SET status='succeeded', result=? WHERE trace=?",
+                                (json.dumps(summary, ensure_ascii=False), trace))
+                return result
+            except Exception as exc:
+                with store.connect() as con:
+                    con.execute("UPDATE mv_operations SET status='failed', error=? WHERE trace=? AND status='running'",
+                                (config.redact(str(exc))[:1000], trace))
+                raise
+
+    @app.get("/api/mv/records/{record_id}/operations")
+    def mv_operations(record_id: str):
+        return mv_records_store.operations(service.store, record_id)
 
     @app.get("/api/mv/records")
     def mv_records():
@@ -159,7 +221,8 @@ def create_app(config_path="config.toml", start_worker=True):
 
     @app.get("/api/mv/records/{record_id}")
     def mv_record(record_id: str, version: int | None = Query(default=None, ge=1)):
-        return mv_records_store.get_record(service.store, record_id, version)
+        return {**mv_records_store.get_record(service.store, record_id, version),
+                "operations": mv_records_store.operations(service.store, record_id)}
 
     @app.post("/api/mv/records/{record_id}/versions")
     def new_mv_version(record_id: str, body: MVInput, request: Request):
@@ -176,6 +239,8 @@ def create_app(config_path="config.toml", start_worker=True):
         settings = current.model("video")
         request = {"mv_record_id": record_id, "version": version, "clip_index": clip_index,
                    "base_url": settings["base_url"].rstrip("/"), "resolution": body.resolution, "ratio": body.ratio}
+        if body.edit_number is not None:
+            request["edit_number"] = body.edit_number
         images = []
         if body.seed is not None:
             if int(body.seed) >= 2**64:
@@ -199,6 +264,46 @@ def create_app(config_path="config.toml", start_worker=True):
                 images.append((role, frame.name, mime, data, {}))
         return service.store.enqueue("video_generation", request, frame_images=images)
 
+    clip_path = "/api/mv/records/{record_id}/versions/{version}/clips/{clip_index}"
+
+    @app.put(clip_path)
+    def edit_mv_clip(record_id: str, version: int, clip_index: int, body: ClipEdit):
+        return mv_records_store.edit_clip(service.store, record_id, version, clip_index, body,
+                                          Config(config.path).app.max_model_file_mb)
+
+    @app.post(clip_path + "/adopt/{job_id}")
+    def adopt_mv_video(record_id: str, version: int, clip_index: int, job_id: str, request: Request):
+        return mv_records_store.adopt_video(service.store, record_id, version, clip_index, job_id,
+                                            expected=request.headers.get("X-Previous-Video"))
+
+    @app.post(clip_path + "/rewrite")
+    def rewrite_mv_clip(record_id: str, version: int, clip_index: int, body: ClipRewrite, request: Request):
+        board = mv_records_store.get_record(service.store, record_id, version)["snapshot"]
+        def rewrite(folder):
+            prompt = rewrite_one_clip(Config(config.path), service.store, record_id, board, clip_index,
+                                      body, folder)
+            return {"prompt": prompt}
+        return run_operation(record_id, f"rewrite/{version}/{clip_index}", request, rewrite)
+
+    @app.post("/api/mv/records/{record_id}/versions/{version}/listening")
+    def regenerate_listening(record_id: str, version: int, request: Request):
+        board = mv_records_store.get_record(service.store, record_id, version)["snapshot"]
+        digest = board["song"]["url"].split("/")[-1]
+        _, audio = mv_records_store.get_media(service.store, record_id, digest)
+        def analyze(folder):
+            report = analyze_song(Config(config.path), audio, board["duration"], folder, regenerate=True)
+            if not report:
+                raise ValueError("请先配置听感分析模型 Gemini")
+            return report
+        return run_operation(record_id, f"listening/{version}", request, analyze)
+
+    @app.get("/api/mv/records/{record_id}/versions/{version}/listening/{number}")
+    def view_listening(record_id: str, version: int, number: int):
+        board = mv_records_store.get_record(service.store, record_id, version)["snapshot"]
+        if number not in board["listening_versions"]:
+            raise KeyError("听感版本不存在")
+        return mv_records_store.saved_analysis(service.store.root, board["song"]["url"].split("/")[-1], number)
+
     @app.get("/api/mv/records/{record_id}/frame-sources")
     def frame_sources(record_id: str):
         return mv_records_store.frame_sources(service.store, record_id)
@@ -217,8 +322,10 @@ def create_app(config_path="config.toml", start_worker=True):
         return mv_records_store.delete_clip_video(service.store, record_id, version, clip_index, job_id)
 
     @app.patch("/api/mv/records/{record_id}")
-    def rename_mv_record(record_id: str, body: MVName):
-        return mv_records_store.rename_record(service.store, record_id, body.name)
+    def rename_mv_record(record_id: str, body: MVName, request: Request):
+        previous = request.headers.get("X-Previous-Name")
+        return mv_records_store.rename_record(service.store, record_id, body.name,
+                                              expected=unquote(previous) if previous is not None else None)
 
     @app.delete("/api/mv/records/{record_id}")
     def delete_mv_record(record_id: str):
@@ -272,11 +379,11 @@ def create_app(config_path="config.toml", start_worker=True):
 
     @app.get("/api/calls")
     def calls(job_id: str | None = None, page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100),
-              round_id: str | None = None, mv_record_id: str | None = None,
+              round_id: str | None = None, mv_record_id: str | None = None, fold_polls: bool = False,
               status: Literal["running", "failed", "succeeded", "interrupted"] | None = None):
         if sum(bool(scope) for scope in (job_id, round_id, mv_record_id)) > 1:
             raise ValueError("一次只能筛选一个任务、轮次或 MV 记录")
-        return service.store.calls(job_id, page, page_size, round_id=round_id, mv_record_id=mv_record_id, status=status)
+        return service.store.calls(job_id, page, page_size, round_id=round_id, mv_record_id=mv_record_id, status=status, fold_polls=fold_polls)
 
     @app.get("/api/rounds/{job_id}/calls")
     def round_calls(job_id: str, page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100)):
@@ -326,6 +433,7 @@ def create_app(config_path="config.toml", start_worker=True):
         folder.mkdir(exist_ok=True)
         path = folder / (identifier("upload") + ".bin")
         size = 0
+        digest = hashlib.sha256()
         limit = Config(config.path).app.max_upload_mb * 1024 * 1024
         name = unquote(request.headers.get("x-filename", "video.mp4"))[:255]
         try:
@@ -334,10 +442,11 @@ def create_app(config_path="config.toml", start_worker=True):
                     size += len(block)
                     if size > limit:
                         raise ValueError("视频超过大小上限")
+                    digest.update(block)
                     f.write(block)
             if not size:
                 raise ValueError("上传文件为空")
-            return service.store.enqueue("import", {"staged": service.store.relative(path), "name": name})
+            return service.store.enqueue("import", {"staged": service.store.relative(path), "name": name, "digest": digest.hexdigest()})
         except BaseException:
             path.unlink(missing_ok=True)
             raise
@@ -489,7 +598,10 @@ def create_app(config_path="config.toml", start_worker=True):
                 raise ValueError("只能导出同一分镜版本的连续片段")
         temp = TemporaryDirectory(dir=service.store.root)
         try:
-            path = media.join_clips([path for _, path in clips], Path(temp.name), config.app)
+            with submission_lock("export", json.dumps(job_ids).encode()) as acquired:
+                if not acquired:
+                    raise ValueError("这些片段正在合并导出")
+                path = media.join_clips([path for _, path in clips], Path(temp.name), config.app)
             return FileResponse(path, media_type="video/mp4", filename="sequence.mp4",
                                 background=BackgroundTask(temp.cleanup))
         except Exception:

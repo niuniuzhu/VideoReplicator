@@ -40,7 +40,8 @@ function updateEditControls() {
   const imageReady = $("candidate-image").complete && $("candidate-image").naturalWidth > 0;
   editCanvas.tabIndex = local && imageReady && !editing.busy ? 0 : -1;
   $("edit-instruction").disabled = $("edit-local").disabled = editing.busy;
-  $("edit-submit").disabled = editing.busy || !$("edit-instruction").value.trim() ||
+  const active = assetData.asset_jobs.some(job => job.request.asset_index === galleryIndex && isActiveJob(job));
+  $("edit-submit").disabled = editing.busy || active || !$("edit-instruction").value.trim() ||
     (local && (!imageReady || !editing.region || !!editing.anchor));
 }
 
@@ -143,7 +144,16 @@ $("edit-back").onclick = closeCandidateEdit;
 function syncCandidateEdit() {
   if (!editing) return false;
   const job = editing.job && assetData.asset_jobs.find(j => j.id === editing.job);
-  if (!job) return true;
+  if (!job) {
+    if (!editing.busy) {
+      if (!assetData.images.some(image => image.id === editing.source)) { candidateDialog.close(); return true; }
+      updateEditControls();
+      const active = assetData.asset_jobs.some(item => item.request.asset_index === galleryIndex && isActiveJob(item));
+      if (active || editing.remoteBusy) editStatus(active ? "此资产正在生成，完成后可提交编辑。" : "");
+      editing.remoteBusy = active;
+    }
+    return true;
+  }
   if (job.status === "succeeded") {
     const result = assetData.images.find(im => im.id === job.result_id);
     if (result) {

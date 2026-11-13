@@ -475,7 +475,7 @@ class Service:
             uri = media.data_uri(self.store.resolve(image["path"]), "image/png", config.app.max_model_file_mb)
             content.extend([{"type": "text", "text": config.prompts["story_asset"].format(key=key, view=scene_views.get(key, "")).strip()},
                             {"type": "image_url", "image_url": {"url": uri}}])
-        self.store.update_job(job_id, progress="一次生成完整英文分镜")
+        self.store.update_job(job_id, progress="一次生成完整分镜")
         try:
             script = client.chat_result("rewrite-full", content, FullScript)
             if script.target_duration != story["target_duration"]:

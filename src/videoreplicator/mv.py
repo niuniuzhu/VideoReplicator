@@ -1,4 +1,5 @@
 import base64
+import hashlib
 import json
 import re
 import tempfile
@@ -8,19 +9,23 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, PrivateAttr
 
 from .models import ModelClient
+from .storage import process_lock, read_json, write_json
 from .music_listening import analyze_song
-from .mv_records import song_bytes
+from .mv_reference import model_image_uri
+from .mv_records import clip_inputs, get_media, song_bytes, uploaded_frame, validate_prompt
 from .schema import StrictModel
 from .transcripts import transcript_rows
 
 
 class MVInput(StrictModel):
+    _lyric_ranges: list[dict] | None = PrivateAttr(default=None)
     duration: float = Field(gt=0)
     strategy: Literal["classic", "planned", "vision_planned"] = "planned"
     max_shot: float = Field(ge=0.2, le=30)
+    listening_version: int = Field(default=1, ge=0)
     instruction: str = Field(max_length=20000)
     images: list[str] = Field(min_length=1, max_length=9)
     pcm: str = Field(min_length=1)
@@ -132,27 +137,84 @@ def write_clips(written, plan, image_count):
     return clips
 
 
-def generate_mv_prompt(config, request, *, call_folder=None, planning_range=None):
-    if request.duration > config.app.max_duration_seconds:
-        raise ValueError(f"歌曲时长超过当前配置的 {config.app.max_duration_seconds:g} 秒上限")
-    total = sum(map(len, request.images))
-    if total > config.app.max_model_file_mb * 1024 * 1024 * 4 / 3 + 300:
-        raise ValueError("参考图总大小超出模型输入上限")
-    for uri in request.images:
-        if not re.fullmatch(r"data:image/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+=*", uri):
-            raise ValueError("参考图格式无效")
-    if len(request.pcm) > 4 * ((round(request.duration * 16000) * 2 + 4) // 3):
-        raise ValueError("音频数据与歌曲时长不一致")
-    pcm = base64.b64decode(request.pcm, validate=True)
-    if abs(len(pcm) / 32000 - request.duration) > 1 / 16000 or not pcm or len(pcm) % 2:
-        raise ValueError("音频数据与歌曲时长不一致")
+def rewrite_one_clip(config, store, owner, board, index, body, folder):
+    current = clip_inputs(board, index)
+    clips = board["clips"]
+    if clips[index].get("edit_number", 0) != body.expected:
+        raise ValueError("此镜已更新，请重新打开")
+    brief = {"direction": board["instruction"], "previous_draft": current["prompt"],
+             "number": index + 1, "primary_picture": clips[index]["picture"],
+             "duration": round(current["end"] - current["start"], 6), "plan": clips[index].get("plan"),
+             "previous": clip_inputs(board, index-1)["prompt"] if index else None,
+             "next": clip_inputs(board, index+1)["prompt"] if index+1 < len(clips) else None,
+             "music_listening": (board.get("music_listening") or {}).get("text")}
+    if brief["plan"]:
+        plan = brief["plan"]
+        brief["plan"] = {**plan, "cues": [{"seconds": round(c["song_time"]-current["start"], 6), "action": c["action"]}
+                                         for c in plan["cues"]]}
+    content = [{"type": "text", "text": json.dumps(brief, ensure_ascii=False)}]
+    if any(slot < 1 or slot > len(current["images"]) for slot in body.images):
+        raise ValueError("参考图编号无效")
+    total_size = 0
+    for number, image in enumerate(current["images"], 1):
+        if body.images.get(number):
+            name = body.images[number].name
+            mime, data = uploaded_frame(body.images[number].data)
+        else:
+            if number in body.images:
+                image = board["images"][number-1]
+            name = image["name"]
+            mime, data = get_media(store, owner, image["url"].split("/")[-1])
+        total_size += len(data)
+        if total_size > config.app.max_model_file_mb * 1024**2:
+            raise ValueError("本镜参考图总大小超限")
+        content.extend([{"type":"text", "text":config.prompts["picture"].format(number=number)},
+                        {"type":"image_url", "image_url":{"url":model_image_uri(config.data, mime, data, name)}}])
+    role = "vision" if board["strategy"] == "vision_planned" else "rewrite"
+    settings = {**config.model(role), "retries": 0}
+    settings["system_prompt"] = config.prompts["mv-h3-prompt"] + (
+        "\nGenerate just the requested shot. The previous draft is optional context. "
+        "Prioritize the director's brief, locked plan and current references. "
+        "Return a single JSON object with number and prompt.")
     with tempfile.TemporaryDirectory() as tmp:
-        folder = Path(tmp)
-        asr = ModelClient(config, "asr", folder, call_folder=call_folder)
-        frames_per_call = min(int(float(asr.settings.get("max_duration_seconds", 300)) * 16000),
-                              (config.app.max_model_file_mb * 1024**2 - 44) // 2)
-        if frames_per_call < 1:
-            raise ValueError("ASR 配置的单次时长上限无效")
+        client = ModelClient(config, role, tmp, settings=settings, call_folder=folder)
+        try:
+            result = client.chat_result("mv-rewrite-clip", content, WrittenShot)
+            validate_prompt(result.prompt, clips[index], len(current["images"]))
+        except ValueError as error:
+            client.validation_failed(error)
+            raise
+        return result.prompt
+
+
+def cached_lyrics(config, pcm, asr, frames_per_call, folder):
+    directory = config.data / "mv-transcripts"
+    directory.mkdir(parents=True, exist_ok=True)
+    # Keep recognition inputs and chunk boundaries; transport policy and credentials
+    # have no bearing on the words or their timestamps.
+    fields = ("base_url", "endpoint", "protocol", "model", "system_prompt", "parameters", "json_mode")
+    settings = {k: asr.settings.get(k) for k in fields}
+    settings["frames_per_call"] = frames_per_call
+    digest = hashlib.sha256(pcm)
+
+    def cache_path(signature):
+        key = digest.copy()
+        key.update(json.dumps(signature, sort_keys=True).encode())
+        return directory / (key.hexdigest() + ".json")
+
+    cache = cache_path(settings)
+    if cache.is_file():
+        return read_json(cache)
+    with process_lock(cache.with_suffix(".lock")) as acquired:
+        if cache.is_file():
+            return read_json(cache)
+        if not acquired:
+            raise ValueError("这首歌的歌词正在识别，请在识别完成后生成分镜")
+        legacy = cache_path({k: v for k, v in asr.settings.items() if k != "api_key"})
+        if legacy.is_file():
+            result = read_json(legacy)
+            write_json(cache, result)
+            return result
         lyrics, timed_lyrics = [], []
         path = folder / "audio.wav"
         for offset in range(0, len(pcm), frames_per_call * 2):
@@ -170,6 +232,33 @@ def generate_mv_prompt(config, request, *, call_folder=None, planning_range=None
                 for row in transcript_rows(asr.last_response, text, len(chunk) / 32000):
                     timed_lyrics.append({**row, "start": row["start"] + offset / 32000,
                                          "end": row["end"] + offset / 32000})
+        write_json(cache, [lyrics, timed_lyrics])
+        return lyrics, timed_lyrics
+
+
+def generate_mv_prompt(config, request, *, call_folder=None, planning_range=None):
+    if request.duration > config.app.max_duration_seconds:
+        raise ValueError(f"歌曲时长超过当前配置的 {config.app.max_duration_seconds:g} 秒上限")
+    total = sum(map(len, request.images))
+    if total > config.app.max_model_file_mb * 1024 * 1024 * 4 / 3 + 300:
+        raise ValueError("参考图总大小超出模型输入上限")
+    for uri in request.images:
+        if not re.fullmatch(r"data:image/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+=*", uri):
+            raise ValueError("参考图格式无效")
+    if len(request.pcm) > 4 * ((round(request.duration * 16000) * 2 + 4) // 3):
+        raise ValueError("音频数据与歌曲时长不一致")
+    pcm = base64.b64decode(request.pcm, validate=True)
+    if abs(len(pcm) / 32000 - request.duration) > 1 / 16000 or not pcm or len(pcm) % 2:
+        raise ValueError("音频数据与歌曲时长不一致")
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp)
+        asr = ModelClient(config, "asr", folder, settings={**config.model("asr"), "retries": 0}, call_folder=call_folder)
+        frames_per_call = min(int(float(asr.settings.get("max_duration_seconds", 300)) * 16000),
+                              (config.app.max_model_file_mb * 1024**2 - 44) // 2)
+        if frames_per_call < 1:
+            raise ValueError("ASR 配置的单次时长上限无效")
+        lyrics, timed_lyrics = cached_lyrics(config, pcm, asr, frames_per_call, folder)
+        request._lyric_ranges = timed_lyrics
         # Compare mean amplitude in 100 ms windows to locate prominent accents.
         samples = array("h", pcm)
         levels = [sum(map(abs, samples[i:i + 1600])) / len(samples[i:i + 1600])
@@ -185,31 +274,33 @@ def generate_mv_prompt(config, request, *, call_folder=None, planning_range=None
 
 def generate_from_brief(config, request, brief, folder, *, call_folder=None):
     audio, _ = song_bytes(request, config.app.max_upload_mb)
-    analysis = analyze_song(config, audio, request.duration, call_folder)
+    analysis = (analyze_song(config, audio, request.duration, call_folder, version=request.listening_version)
+                if request.listening_version else None)
+    if not analysis:
+        request.listening_version = 0
     if analysis:
         brief = {**brief, "music_listening": analysis["text"]}
     images = []
     for i, uri in enumerate(request.images, 1):
+        mime, data = uploaded_frame(uri)
+        name = request.image_names[i-1] if i <= len(request.image_names) else ""
+        uri = model_image_uri(config.data, mime, data, name)
         images.extend([{"type": "text", "text": config.prompts["picture"].format(number=i)},
                        {"type": "image_url", "image_url": {"url": uri}}])
 
     role = "vision" if request.strategy == "vision_planned" else "rewrite"
 
     def stage(tag, brief, schema, validate):
-        settings = config.model(role)
+        settings = {**config.model(role), "retries": 0}
         settings["system_prompt"] = config.prompts[tag]
         client = ModelClient(config, role, folder, settings=settings, call_folder=call_folder)
         content = [{"type": "text", "text": json.dumps(brief, ensure_ascii=False)}, *images]
-        for attempt in range(2):
-            client.last_response = None
-            try:
-                result = client.chat_result(tag, content, schema)
-                return result, validate(result)
-            except ValueError as error:
-                client.validation_failed(error)
-                if attempt or not client.last_response:
-                    raise
-                content.append({"type": "text", "text": config.prompts["mv_retry"].format(error=str(error)[:500])})
+        try:
+            result = client.chat_result(tag, content, schema)
+            return result, validate(result)
+        except ValueError as error:
+            client.validation_failed(error)
+            raise
 
     if request.strategy == "classic":
         _, clips = stage("mv-storyboard", brief, ClassicBoard, lambda board: format_classic_prompt(

@@ -589,7 +589,7 @@ function renderStoryboard(record, story) {
     prompts = record.h3_prompts;
   function renderShots(clip, start) {
     return clip.shots.map((shot, j) =>
-      '<article class="timeline-shot"><h4>镜头 ' + (j + 1) + '</h4><p class="muted">全片 ' + stamp(start + shot.start) + '–' + stamp(start + shot.end) + (start ? ' · 本段 ' + stamp(shot.start) + '–' + stamp(shot.end) : '') + ' · 原片 ' + stamp(shot.source_start) + '–' + stamp(shot.source_end) + '</p><p class="preserve-text" lang="en">' + esc(shot.description) + '</p>' + (shot.asset_indices || []).map(index => {
+      '<article class="timeline-shot"><h4>镜头 ' + (j + 1) + '</h4><p class="muted">全片 ' + stamp(start + shot.start) + '–' + stamp(start + shot.end) + (start ? ' · 本段 ' + stamp(shot.start) + '–' + stamp(shot.end) : '') + ' · 原片 ' + stamp(shot.source_start) + '–' + stamp(shot.source_end) + '</p><p class="preserve-text">' + esc(shot.description) + '</p>' + (shot.asset_indices || []).map(index => {
       const asset = story.result.assets[index];
       const keys = (shot.scene_view_keys || []).filter(key => key.split(":")[0] === String(index));
       if (keys.length) return keys.map(key => `<a href="/api/assets/${esc(record.selected_images[key])}/image" target="_blank" rel="noopener">${esc(asset.name)} · ${viewName(Number(key.split(":")[1] || 0))}</a> `).join("");
@@ -600,7 +600,7 @@ function renderStoryboard(record, story) {
   }
   let elapsed = 0;
   $("storyboard-result").innerHTML =
-    `<section class="panel storyboard-summary"><div class="section-heading"><div><h2>${esc(r.title)}</h2></div>${prompts.length > 1 ? `<button id="copy-all-prompts" class="icon-button" aria-label="复制全部提示词" title="复制全部提示词">${icon("copy")}</button>` : ""}</div><p class="summary">${esc(r.summary)}</p><div class="analysis-stats"><span>${r.clips.length} 段独立提示词</span><span>共 ${r.target_duration} 秒</span></div><details><summary>查看本次改写要求与场景描述</summary><h3>改写要求</h3><p class="preserve-text">${esc(story.instruction || "")}</p><h3>角色与场景</h3><p class="preserve-text" lang="en">${esc(r.continuity)}</p></details></section>` +
+    `<section class="panel storyboard-summary"><div class="section-heading"><div><h2>${esc(r.title)}</h2></div>${prompts.length > 1 ? `<button id="copy-all-prompts" class="icon-button" aria-label="复制全部提示词" title="复制全部提示词">${icon("copy")}</button>` : ""}</div><p class="summary">${esc(r.summary)}</p><div class="analysis-stats"><span>${r.clips.length} 段独立提示词</span><span>共 ${r.target_duration} 秒</span></div><details><summary>查看本次改写要求与场景描述</summary><h3>改写要求</h3><p class="preserve-text">${esc(story.instruction || "")}</p><h3>角色与场景</h3><p class="preserve-text">${esc(r.continuity)}</p></details></section>` +
     r.clips
       .map((clip, i) => {
         const start = elapsed;
@@ -619,7 +619,7 @@ function renderStoryboard(record, story) {
           </div>
           <details><summary>镜头与来源时间（${clip.shots.length}）</summary>${renderShots(clip, start)}</details>
           <div class="clip-prompt">
-            <details class="prompt-text"><summary>英文提示词</summary><pre class="h3-prompt" lang="en">${esc(prompts[i])}</pre></details>
+            <details class="prompt-text"><summary>分镜提示词</summary><pre class="h3-prompt">${esc(prompts[i])}</pre></details>
             <button class="icon-button" data-copy-prompt="${i}" aria-label="复制片段 ${i + 1} 的提示词" title="复制提示词">${icon("copy")}</button>
           </div>
           <details class="clip-history" hidden><summary>视频生成记录</summary><ol class="job-log" data-video-history></ol></details>
