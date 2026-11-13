@@ -360,6 +360,63 @@ class VideoGenerationTest(unittest.TestCase):
         self.assertEqual(call["tag"], "submit")
         self.assertIn("未确认", call["error"])
 
+    def mv_video_route(self):
+        body = {"duration": 4, "max_shot": 15, "instruction": "", "pcm": "AAAA",
+                "images": ["data:image/png;base64," + base64.b64encode(self.png.read_bytes()).decode()]}
+        clips = [{"start": 0, "end": 4, "prompt": "Pan <Picture 1>", "picture": 1}]
+        with patch("videoreplicator.web.generate_mv_prompt", return_value=clips):
+            board = self.api.post("/api/mv/storyboard", json=body).json()
+        return "/api/mv/records/" + board["record_id"] + "/versions/1/clips/0/videos"
+
+    def test_mv_cancel(self):
+        route = self.mv_video_route()
+        job = self.api.post(route, json={}).json()
+        self.assertEqual(self.api.post("/api/jobs/" + job["id"] + "/cancel").json()["status"], "cancelled")
+        self.service.tick()
+        self.assertEqual(self.requests, [])
+        for cancelled in (True, False):
+            job = self.api.post(route, json={}).json()
+            self.store.update_job(job["id"], request=dict(job["request"], remote_id="existing"), status="running")
+            cancel = "/api/jobs/" + job["id"] + "/cancel"
+            self.assertEqual(self.api.post(cancel).status_code, 202)
+            self.assertEqual(self.api.post(cancel).status_code, 202)
+            responses = [httpx.Response(200, json={"job_id":"existing", "cancel_requested":cancelled}),
+                         httpx.Response(200, json={"status":"failed","error_code":"job_cancelled"} if cancelled
+                                        else {"status":"succeeded"}), httpx.Response(200, content=b"video")]
+            self.transport = lambda r: responses.pop(0)
+            self.requests.clear()
+            self.poll_now(job)
+            with patch("videoreplicator.video_generation.media.probe"):
+                self.poll_now(job)
+            self.assertEqual(self.store.job(job["id"])["status"], "cancelled" if cancelled else "succeeded")
+            self.assertEqual([r.url.path for r in self.requests if r.method == "POST"], ["/v1/jobs/existing/cancel"])
+            self.assertEqual(self.api.post(cancel).status_code, 400)
+
+    def test_mv_resume_old_job_and_pause_after_poll_disconnect(self):
+        route = self.mv_video_route()
+        job = self.api.post(route, json={}).json()
+        request = dict(job["request"], remote_id="old-h3-id")
+        self.store.update_job(job["id"], request=request, status="failed", progress="处理失败", error="SSL EOF")
+        route = "/api/jobs/" + job["id"] + "/resume-query"
+        self.assertEqual(self.store.job(job["id"])["progress"], "状态查询中断")
+        self.assertIsNone(self.store.next_job())
+        self.assertEqual(self.api.post(route).json()["id"], job["id"])
+        self.assertEqual(self.api.post(route).status_code, 400)
+
+        self.transport = lambda r: httpx.Response(503)
+        self.service.tick()
+        self.assertEqual(self.store.job(job["id"])["status"], "interrupted")
+        self.assertIsNone(self.store.next_job())
+        self.assertEqual(self.api.post(route).status_code, 202)
+        self.transport = lambda r: (httpx.Response(200, content=b"test video") if r.url.path.endswith("/result")
+                                    else httpx.Response(200, json={"status": "succeeded"}))
+        with patch("videoreplicator.video_generation.media.probe"):
+            self.service.tick()
+        self.assertEqual(self.store.job(job["id"])["status"], "succeeded")
+        self.assertEqual(self.api.post(route).status_code, 400)
+        self.assertEqual([(r.method, r.url.path) for r in self.requests],
+                         [("GET", "/v1/jobs/old-h3-id")] * 2 + [("GET", "/v1/jobs/old-h3-id/result")])
+
     def test_exhausted_retries_can_continue_with_same_remote_id(self):
         self.transport = lambda r: (httpx.Response(202, json={"job_id": "remote-3"}) if r.method == "POST"
                                     else httpx.Response(504))

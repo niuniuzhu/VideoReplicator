@@ -82,7 +82,7 @@ class ContractTests(unittest.TestCase):
         with self.store.connect() as con:
             con.execute('PRAGMA user_version=0')
             for job_id, payload, status, result, retry_of in jobs:
-                con.execute("INSERT INTO jobs VALUES (?, 'asset', ?, 't', 't', '', ?, ?, NULL, ?)",
+                con.execute("INSERT INTO jobs(id,kind,status,created_at,updated_at,progress,request,result_id,retry_of) VALUES (?, 'asset', ?, 't', 't', '', ?, ?, ?)",
                             (job_id, status, json.dumps(payload), result, retry_of))
 
         migrated = Store(self.config.data)

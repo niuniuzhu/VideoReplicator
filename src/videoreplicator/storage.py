@@ -23,7 +23,14 @@ def now():
 
 def decode_job(row):
     """Convert a database row to the job shape shared by all callers."""
-    return {**dict(row), "request": json.loads(row["request"])}
+    job = {**dict(row), "request": json.loads(row["request"])}
+    request = job["request"]
+    if job["kind"] == "video_generation" and request.get("mv_record_id"):
+        job["can_resume_query"] = bool(job["status"] in ("failed", "interrupted")
+                                       and request.get("remote_id") and not request.get("remote_failed"))
+        if job["can_resume_query"]:
+            job.update(status="interrupted", progress="状态查询中断")
+    return job
 
 
 def merge_mv_metadata(request, payload):
@@ -131,6 +138,8 @@ class Store:
             """)
 
             con.execute("BEGIN IMMEDIATE")
+            if "cancel_state" not in {row["name"] for row in con.execute("PRAGMA table_info(jobs)")}:
+                con.execute("ALTER TABLE jobs ADD COLUMN cancel_state TEXT")
             # Earlier story-linked boards were indexed under their analysis.
             con.execute("""UPDATE records SET parent_id=json_extract(payload,'$.story_id'),
                 payload=json_remove(json_set(payload,'$.parent_id',json_extract(payload,'$.story_id')),
@@ -379,7 +388,7 @@ class Store:
     @staticmethod
     def _insert_job(con, kind, request, retry_of=None):
         job_id, stamp = identifier("job"), now()
-        con.execute("INSERT INTO jobs VALUES (?, ?, 'queued', ?, ?, '', ?, NULL, NULL, ?)",
+        con.execute("INSERT INTO jobs(id,kind,status,created_at,updated_at,progress,request,retry_of) VALUES (?, ?, 'queued', ?, ?, '', ?, ?)",
                     (job_id, kind, stamp, stamp, json.dumps(request, ensure_ascii=False), retry_of))
         return job_id
 
@@ -504,8 +513,48 @@ class Store:
             rows = con.execute("SELECT * FROM jobs ORDER BY created_at DESC LIMIT 100").fetchall()
         return [decode_job(row) for row in rows]
 
+    def resume_video_query(self, job_id):
+        with self.connect() as con:
+            con.execute("BEGIN IMMEDIATE")
+            row = con.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+            if not row:
+                raise KeyError("找不到视频任务")
+            job = decode_job(row)
+            if not job.get("can_resume_query"):
+                raise ValueError("此任务没有可继续查询的 H3 任务")
+            self._require_available_clip(con, job["request"])
+            con.execute("UPDATE jobs SET status='queued', progress='等待继续查询', error=NULL, updated_at=? WHERE id=?",
+                        (now(), job_id))
+        return self.job(job_id)
+
+    def request_video_cancel(self, job_id):
+        with self.connect() as con:
+            con.execute("BEGIN IMMEDIATE")
+            row = con.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+            if not row:
+                raise KeyError("找不到视频任务")
+            job = decode_job(row)
+            req = job["request"]
+            if (job["kind"] == "video_generation" and req.get("mv_record_id") and not req.get("remote_id")
+                    and job["status"] == "queued"):
+                con.execute("UPDATE jobs SET status='cancelled', progress='已取消', updated_at=? WHERE id=?", (now(), job_id))
+                return decode_job(con.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone())
+            if (job["kind"] != "video_generation" or not req.get("mv_record_id") or not req.get("remote_id")
+                    or job["status"] not in ("queued", "running") and not job.get("can_resume_query")):
+                raise ValueError("此任务没有可取消的 H3 生成")
+            if job.get("can_resume_query"):
+                self._require_available_clip(con, req)
+                con.execute("UPDATE jobs SET status='queued', error=NULL WHERE id=?", (job_id,))
+            con.execute("UPDATE jobs SET cancel_state=coalesce(cancel_state,'pending') WHERE id=?", (job_id,))
+        return self.job(job_id)
+
+    def start_queued_job(self, job_id):
+        with self.connect() as con:
+            return con.execute("UPDATE jobs SET status='running', progress='开始处理', updated_at=? WHERE id=? AND status='queued'",
+                               (now(), job_id)).rowcount == 1
+
     def update_job(self, job_id, **values):
-        if not set(values) <= {"status", "progress", "result_id", "error", "request"}:
+        if not set(values) <= {"status", "progress", "result_id", "error", "request", "cancel_state"}:
             raise ValueError("Invalid job update")
         if "request" in values:
             values["request"] = json.dumps(values["request"], ensure_ascii=False)
@@ -564,7 +613,7 @@ class Store:
             con.execute("UPDATE records SET payload=? WHERE id=?", (json.dumps(video, ensure_ascii=False), video_id))
             job_id, stamp = identifier("job"), now()
             request = json.dumps({"video_id": video_id, "round_number": number})
-            con.execute("INSERT INTO jobs VALUES (?, 'analyze', 'queued', ?, ?, '', ?, NULL, NULL, NULL)", (job_id, stamp, stamp, request))
+            con.execute("INSERT INTO jobs(id,kind,status,created_at,updated_at,progress,request) VALUES (?, 'analyze', 'queued', ?, ?, '', ?)", (job_id, stamp, stamp, request))
         return self.job(job_id)
 
     def resume_round(self, job_id):

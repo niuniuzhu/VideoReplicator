@@ -42,6 +42,7 @@ const names = {
   succeeded: "已完成",
   failed: "失败",
   interrupted: "已中断",
+  cancelled: "已取消",
 };
 const roles = { vision: "视觉分析", asr: "语音识别", rewrite: "故事与分镜", image: "资产生图", video: "视频生成" };
 const badge = (s) =>
@@ -705,7 +706,7 @@ function detailTab(tab) {
 $("tab-result").onclick = () => detailTab("result");
 $("tab-round-calls").onclick = () => detailTab("calls");
 $("tab-storyboard").onclick = () => detailTab("storyboard");
-const videoStages = {submit:"提交", poll:"轮询", download:"下载"};
+const videoStages = {submit:"提交", poll:"轮询", download:"下载", cancel:"取消生成"};
 function renderCalls(target, data) {
   const signature = JSON.stringify(data.items);
   if (target.dataset.signature === signature) return;
@@ -816,8 +817,10 @@ $("call-next").onclick = () =>
     await refreshCalls();
   });
 let deletion = null;
-function confirmDelete(title, description, fn) {
+function confirmDelete(title, description, fn, confirmLabel = "确认删除", dismissLabel = "取消") {
   deletion = fn;
+  $("confirm-delete").textContent = confirmLabel;
+  $("cancel-delete").textContent = dismissLabel;
   $("confirm-title").textContent = title;
   $("confirm-description").textContent = description;
   $("confirm-error").textContent = "";

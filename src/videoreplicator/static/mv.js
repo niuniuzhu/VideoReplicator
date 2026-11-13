@@ -495,6 +495,7 @@
     function updateSummary() {
       const selected = Object.keys(roles).filter(role => values[role]).map(role => roles[role]);
       toggle.textContent = "首尾帧 · " + (selected.length ? "已选" + selected.join("、") : "可选");
+      toggle.dispatchEvent(new Event("change", {bubbles:true}));
     }
     function thumbnail(job, edge) {
       const img = new Image();
@@ -528,6 +529,7 @@
       if (first) {
         const label = document.createElement("label");
         label.hidden = true;
+        label.className = "edit-local";
         label.innerHTML = '<input type="checkbox"> 延续上一镜运镜（最后 1 秒）';
         motion = label.firstElementChild;
         choice.after(label);
@@ -540,7 +542,9 @@
           motion.checked = eligible && (!plan || plan.entry === "同镜续段");
           motion.parentElement.hidden = !eligible;
         }
-        choice.replaceChildren(img, "已选 · " + description);
+        const caption = document.createElement("span");
+        caption.textContent = description;
+        choice.replaceChildren(img, caption);
         remove.hidden = false;
         library.textContent = "更换成片";
         status.textContent = "";
@@ -870,6 +874,12 @@
     const syncClips = [];
     const framePickers = [];
     const picker = get("jumps");
+    function updateJumpStatus(index, labelText, state) {
+      const option = picker.options[index];
+      if (option.dataset.state !== state) option.dataset.state = state;
+      const label = `分镜 ${index + 1}/${board.clips.length} · ${labelText} · ${option.dataset.detail}`;
+      if (option.text !== label) option.text = label;
+    }
     let requestedShot = null;
     let requestedShotTimer;
     const formatClipTime = value => {
@@ -995,23 +1005,52 @@
         cards.forEach((card, index) => {
           framePickers[index].update(jobs);
           const history = jobs.filter(job => job.request.clip_index === index);
-          const latest = history[0];
+          const running = history.find(job => ["queued", "running"].includes(job.status));
+          const latest = running || history[0];
           showVideoMetadata(card.querySelector("[data-task-details]"), latest?.status === "succeeded" ? null : latest?.request, false);
           const pending = ["queued", "running"].includes(latest?.status);
+          const cancel = card.querySelector("[data-cancel-running]");
+          cancel.hidden = !(pending && (latest.request.remote_id || latest.status === "queued") && !latest.cancel_state && latest.progress !== "正在下载 MP4");
+          cancel.dataset.job = latest?.id || "";
+          const cancelling = pending && latest.cancel_state;
           card.querySelector("[data-generate]").dataset.active = String(pending);
           card.querySelector("[data-generate]").disabled = pending || card.dataset.submitting === "true";
           const videos = history.filter(job => job.status === "succeeded");
           const status = card.querySelector("[data-clip-status]");
           const latestVideo = videos[0];
           const ratio = latestVideo?.request.ratio === "adaptive" ? "自适应" : latestVideo?.request.ratio;
-          status.dataset.state = latest?.status || "idle";
-          status.textContent = latest?.error || (pending
+          const submitting = card.dataset.submitting === "true";
+          status.dataset.state = submitting ? "running" : latest?.status || "idle";
+          const jumpState = {queued:"排队中", running:"生成中", succeeded:"已生成", failed:"生成失败",
+            interrupted:"任务中断", cancelled:"已取消"}[latest?.status] || "尚未生成";
+          updateJumpStatus(index, submitting ? "正在提交"
+            : cancelling ? "正在确认取消" : latest?.can_resume_query ? "状态查询中断" : pending && latest.progress ? latest.progress : jumpState,
+            status.dataset.state);
+          status.textContent = submitting ? "正在提交…" : cancelling ? "正在确认取消" : latest?.status === "cancelled" ? "已取消" : latest?.can_resume_query ? "状态查询中断" : latest?.error || (pending
             ? latest.progress || (latest.status === "queued" ? "排队中" : "生成中")
             : latest?.status === "succeeded"
               ? `已生成 · ${videos.length} 个版本 · ${latestVideo?.request.resolution || "分辨率未知"} · ${ratio || "比例未知"}`
               : latest?.status === "failed" ? "生成失败 · 可重新生成"
                 : latest?.status === "interrupted" ? "任务中断 · 可重新生成" : "尚未生成");
           const callLink = card.querySelector("[data-video-calls]");
+          const recovery = card.querySelector("[data-query-recovery]");
+          const choices = recovery.querySelector("select");
+          const resumable = history.filter(job => job.can_resume_query);
+          const ids = resumable.map(job => job.id).join(",");
+          if (choices.dataset.ids !== ids) {
+            const previous = choices.value;
+            choices.replaceChildren(...resumable.map(job => new Option(date(job.created_at) + " · " + job.request.remote_id.slice(-8), job.id)));
+            if (resumable.some(job => job.id === previous)) choices.value = previous;
+            choices.dataset.ids = ids;
+          }
+          recovery.hidden = !resumable.length;
+          const cancelSelected = recovery.querySelector("[data-cancel-selected]");
+          choices.onchange = () => {
+            cancelSelected.hidden = !resumable.some(job => job.id === choices.value && !job.cancel_state);
+            cancelSelected.disabled = pending;
+          };
+          choices.onchange();
+          recovery.querySelector("button").disabled = pending || recovery.dataset.busy === "true";
           callLink.hidden = !latest;
           if (latest) callLink.href = callsHref("job_id", latest.id);
           if (pending || latest?.error) status.setAttribute("role", "status");
@@ -1045,7 +1084,7 @@
         if (run !== sequence || !active()) return;
         const status = cards[0]?.querySelector("[data-clip-status]");
         if (status) {
-          status.dataset.state = "failed";
+          status.dataset.state = "error";
           status.setAttribute("role", "status");
           status.textContent = error.message;
         }
@@ -1097,9 +1136,15 @@
       card.innerHTML = `<header class="clip-heading"><h3 tabindex="-1">${heading}</h3>
         <div class="mv-shot-status">
         <span class="clip-status" data-clip-status data-state="loading">读取生成状态…</span>
+        <button class="text-button danger" type="button" data-cancel-running hidden>取消生成</button>
         <a class="icon-button" data-video-calls hidden aria-label="查看视频调用" title="查看视频调用">${icon("clock")}</a></div>
         <p class="clip-meta muted"><span>原曲 ${formatClipTime(clip.start)}–${formatClipTime(clip.end)}</span><span>${duration} 秒</span></p><div class="mv-shot-actions"><button class="text-button" data-picture>主参考图 #${esc(clip.picture)}</button><button class="text-button" data-audition>试听本镜</button></div></header>
         <details class="mv-metadata" data-task-details hidden><summary>本次任务详情</summary><div class="mv-metadata-groups"></div></details>
+        <div class="mv-history-toolbar" data-query-recovery hidden>
+          <label>查询中断的任务 <select></select></label>
+          <button class="secondary" type="button">继续查询</button>
+          <button class="text-button danger" type="button" data-cancel-selected hidden>取消生成</button>
+        </div>
         ${clip.plan ? `<p class="mv-cut-reason"><strong>${esc(clip.plan.entry)}</strong> · ${esc(clip.plan.reason)}</p>` : ""}
         <div class="mv-prompt-tools">
           <details class="mv-prompt-disclosure" data-prompt-disclosure>
@@ -1110,8 +1155,8 @@
         <div class="mv-edit-tools"><button class="secondary" data-edit-clip>编辑本镜</button>
           <span data-edit-summary class="muted"></span></div>
         <div class="clip-output-row">
-          <section class="clip-output-settings" aria-labelledby="mv-settings-${index}"><h4 id="mv-settings-${index}">视频输出</h4>
-            <details class="mv-output-options"><summary>720p · 自适应</summary><div class="mv-output-fields">
+          <section class="clip-output-settings" aria-labelledby="mv-settings-${index}">
+            <details class="mv-output-options"><summary><strong id="mv-settings-${index}">视频输出</strong><span data-output-summary>720p · 自适应</span></summary><div class="mv-output-fields">
             <label>分辨率 <select data-resolution><option>480p</option><option selected>720p</option><option>1080p</option></select></label>
             <label>画面比例 <select data-ratio><option value="adaptive">自适应</option>${["16:9","4:3","1:1","3:4","9:16","21:9"].map(r => `<option>${r}</option>`).join("")}</select></label>
             <button type="button" class="text-button" data-frame-toggle aria-expanded="false" aria-controls="mv-frames-${index}">首尾帧 · 可选</button>
@@ -1136,11 +1181,33 @@
           </section>
         </div>`;
       const options = card.querySelector(".mv-output-options");
+      const recovery = card.querySelector("[data-query-recovery]");
+      function confirmCancel(jobId) {
+        confirmDelete("取消视频生成", `取消 V${board.number} 的${heading}任务？如果视频已完成，仍会保存成片。`, async () => {
+          await api("/jobs/" + encodeURIComponent(jobId) + "/cancel", {method:"POST"});
+          await refresh();
+          return {message:"取消操作已登记，请查看分镜状态。"};
+        }, "确认取消生成", "返回");
+      }
+      const cancel = card.querySelector("[data-cancel-running]");
+      cancel.onclick = () => confirmCancel(cancel.dataset.job);
+      recovery.querySelector("[data-cancel-selected]").onclick = () => confirmCancel(recovery.querySelector("select").value);
+      const resume = recovery.querySelector("button");
+      resume.onclick = async () => {
+        recovery.dataset.busy = "true";
+        try {
+          const jobId = recovery.querySelector("select").value;
+          await action(resume, () => api("/jobs/" + encodeURIComponent(jobId) + "/resume-query", {method:"POST"}));
+        } finally {
+          delete recovery.dataset.busy;
+          await refresh();
+        }
+      };
       function summarizeOutput() {
         const chosen = [...options.querySelectorAll("select")].map(el => el.selectedOptions[0].text);
         const frames = options.querySelector("[data-frame-toggle]").textContent;
         if (frames.includes("已选")) chosen.push(frames.split(" · ")[1]);
-        options.querySelector("summary").textContent = chosen.join(" · ");
+        options.querySelector("[data-output-summary]").textContent = chosen.join(" · ");
       }
       options.addEventListener("change", summarizeOutput);
       options.ontoggle = summarizeOutput;
@@ -1230,7 +1297,10 @@
       card.querySelector("[data-edit-clip]").onclick = () => openClipEditor(board, index, path, updateEditSummary);
       const title = card.querySelector("h3");
       title.id = "mv-shot-title-" + (index + 1);
-      get("jumps").add(new Option(`${heading}/${board.clips.length} · ${formatClipTime(clip.start)} · ${clip.plan?.entry || "图 #" + clip.picture}`, index));
+      const jump = new Option("", index);
+      jump.dataset.detail = `${formatClipTime(clip.start)} · ${clip.plan?.entry || "图 #" + clip.picture}`;
+      get("jumps").add(jump);
+      updateJumpStatus(index, "读取中", "loading");
       shotObserver.observe(card);
       card.querySelector("[data-copy]").onclick = () => copyPrompt(effectivePrompt(clip), "本段提示词已复制");
       const button = card.querySelector("[data-generate]");
@@ -1329,6 +1399,7 @@
         status.dataset.state = "running";
         status.setAttribute("role", "status");
         status.textContent = "正在提交…";
+        updateJumpStatus(index, "正在提交", "running");
         try {
           await post(path + "/clips/" + index + "/videos", {
             ...picker.values, edit_number:clip.edit_number || 0, resolution:card.querySelector("[data-resolution]").value, ratio:card.querySelector("[data-ratio]").value
@@ -1342,6 +1413,7 @@
           status.setAttribute("role", "status");
           status.textContent = error.message;
           button.disabled = false;
+          updateJumpStatus(index, "提交失败", "failed");
           if (error.message.includes("已有视频生成任务")) await refresh();
         }
       };

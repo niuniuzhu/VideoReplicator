@@ -3067,6 +3067,98 @@
         }
       }
     },
+    "/api/jobs/{job_id}/resume-query": {
+      "post": {
+        "operationId": "resume_video_query_api_jobs__job_id__resume_query_post",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          },
+          {
+            "name": "x-videoreplicator",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "1",
+              "title": "X-Videoreplicator"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/jobs/{job_id}/cancel": {
+      "post": {
+        "operationId": "cancel_video_api_jobs__job_id__cancel_post",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          },
+          {
+            "name": "x-videoreplicator",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "1",
+              "title": "X-Videoreplicator"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/jobs/{job_id}/artifacts": {
       "get": {
         "operationId": "artifacts_api_jobs__job_id__artifacts_get",
@@ -3885,7 +3977,7 @@
   "database": [
     [
       "jobs",
-      "CREATE TABLE jobs (\n                    id TEXT PRIMARY KEY, kind TEXT NOT NULL, status TEXT NOT NULL,\n                    created_at TEXT NOT NULL, updated_at TEXT NOT NULL,\n                    progress TEXT NOT NULL, request TEXT NOT NULL,\n                    result_id TEXT, error TEXT, retry_of TEXT\n                )"
+      "CREATE TABLE jobs (\n                    id TEXT PRIMARY KEY, kind TEXT NOT NULL, status TEXT NOT NULL,\n                    created_at TEXT NOT NULL, updated_at TEXT NOT NULL,\n                    progress TEXT NOT NULL, request TEXT NOT NULL,\n                    result_id TEXT, error TEXT, retry_of TEXT\n                , cancel_state TEXT)"
     ],
     [
       "mv_media",

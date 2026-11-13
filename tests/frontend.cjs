@@ -153,6 +153,10 @@ async function main() {
           mvVideos.unshift(result);
         }
         else if (url.pathname === '/api/mv/records/mv_test/versions/1/videos') result = mvVideos;
+        else if (req.method === 'POST' && url.pathname === '/api/jobs/'+mvVideos[0]?.id+'/cancel') {
+          mvVideos[0].status = 'cancelled';
+          result = mvVideos[0];
+        }
         else if (url.pathname.startsWith('/api/mv/records/mv_test/frame-sources/')) {
           res.writeHead(200, {'Content-Type':'image/png'});
           res.end(mvFiles.get('/api/mv/media/img0').bytes);
@@ -485,6 +489,14 @@ async function main() {
         await until("document.activeElement.id === 'mv-version' && Math.abs(document.getElementById('mv-version').getBoundingClientRect().top) < 100");
         await evaluate("document.querySelector('#mv-output article:nth-child(2) [data-generate]').click()");
         await until("document.querySelector('#mv-output article:nth-child(2) [data-history]').value === 'mvvideo0'");
+        assert.ok(await evaluate("document.querySelector('#mv-jumps').options[1].text.includes('分镜 2/2 · 已生成')"));
+        assert.ok(await evaluate(`(() => {
+          const option = document.querySelector('#mv-jumps').options[1];
+          const badge = document.querySelector('#mv-output article:nth-child(2) [data-clip-status]');
+          return option.dataset.state === 'succeeded' &&
+            getComputedStyle(option).backgroundColor === getComputedStyle(badge).backgroundColor;
+        })()`));
+        assert.ok(await evaluate("document.querySelector('#mv-jumps').options[0].text.includes('分镜 1/2 · 尚未生成')"));
         await evaluate("document.querySelector('#mv-output article .mv-output-options summary').click()");
         await evaluate("document.querySelector('#mv-output article [data-frame-toggle]').click()");
         await until("document.querySelector('#mv-output article [data-choice] button:not(:disabled)')");
@@ -611,6 +623,13 @@ async function main() {
         queueVideo = true;
         await evaluate("window.peerMV.document.querySelectorAll('[data-generate]')[1].click()");
         await until("document.querySelectorAll('[data-clip-status]')[1].dataset.state === 'queued' && document.querySelectorAll('[data-generate]')[1].disabled");
+        await evaluate("document.querySelector('[data-cancel-running]:not([hidden])').click()");
+        assert.equal(await evaluate("document.querySelector('#confirm-delete').textContent"), '确认取消生成');
+        await click('cancel-delete');
+        assert.equal(mvVideos[0].status, 'queued');
+        await evaluate("document.querySelector('[data-cancel-running]:not([hidden])').click()");
+        await click('confirm-delete');
+        await until("document.querySelector('#mv-jumps').options[1].text.includes('已取消')");
         queueVideo = false;
         mvVideos.shift();
         let finishVersion;

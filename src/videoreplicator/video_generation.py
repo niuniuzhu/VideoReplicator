@@ -170,6 +170,10 @@ def advance_video(store, job, config, folder):
         request = job["request"]
         delay = request.get("retry_delay", 0)
         # A lost POST response may still mean the provider created a job.
+        if "mv_record_id" in request and request.get("remote_id"):
+            store.update_job(job["id"], status="interrupted", progress="状态查询中断",
+                             error=config.redact(str(exc))[:2500])
+            return
         if "mv_record_id" in request or not request.get("remote_id") or delay >= 60:
             raise
         delay = min(60, max(5, delay * 2))
@@ -209,6 +213,19 @@ def _advance_video(store, job, config, folder):
 
         endpoint = "v1/jobs/" + remote_id
         model = "H3_Multi_Reference_Music_Video" if "mv_record_id" in request else settings["model"]
+        if job.get("cancel_state") == "pending":
+            # Persist before sending. After a worker restart only query the existing ID.
+            store.update_job(job["id"], cancel_state="checking", progress="正在确认取消")
+            with video_call(config, folder, model, "cancel", base + "/" + endpoint + "/cancel", {"remote_id": remote_id}) as call:
+                response = client.post(endpoint + "/cancel")
+                record_response(call, response, store, job)
+                check_response(response)
+                result = response.json()
+                if result.get("job_id") != remote_id or not isinstance(result.get("cancel_requested"), bool):
+                    raise ValueError("取消结果未确认，请继续查询任务状态")
+                if result["cancel_requested"]:
+                    store.update_job(job["id"], cancel_state="requested")
+            return
         with video_call(config, folder, model, "poll", base + "/" + endpoint, {"remote_id": remote_id}) as call:
             response = client.get(endpoint)
             record_response(call, response, store, job)
@@ -226,7 +243,13 @@ def _advance_video(store, job, config, folder):
                 raise ValueError("视频服务返回了未知任务状态")
         if status in ("queued", "running"):
             request.pop("retry_delay", None)
-            store.update_job(job["id"], request=request, progress="远端排队中" if status == "queued" else "正在生成视频")
+            # Only clear an unconfirmed cancel after polling. A newly queued cancel
+            # may have arrived while an ordinary poll was in flight.
+            changes = {"cancel_state": None} if job.get("cancel_state") == "checking" else {}
+            store.update_job(job["id"], request=request, progress="远端排队中" if status == "queued" else "正在生成视频", **changes)
+        elif status == "failed" and result.get("error_code") == "job_cancelled":
+            store.update_job(job["id"], status="cancelled", progress="已取消", error=None,
+                             request={**request, "remote_failed": True})
         elif status == "failed":
             store.update_job(job["id"], status="failed", progress="远端生成失败",
                              error=config.redact(result.get("error") or "视频生成失败")[:1000],

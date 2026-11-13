@@ -116,8 +116,10 @@ class Service:
             if not job:
                 return
             job_id = job["id"]
-            if job["status"] == "queued":
-                self.store.update_job(job_id, status="running", progress="开始处理")
+            if job["status"] not in ("running", "queued"):
+                return
+            if job["status"] == "queued" and not self.store.start_queued_job(job_id):
+                return
             config = self.config
             try:
                 # Model credentials and prompts are loaded for each task, then snapshotted.
@@ -142,13 +144,15 @@ class Service:
     def run_until(self, job_id):
         while True:
             job = self.store.job(job_id)
-            if job["status"] in ("succeeded", "failed", "interrupted"):
+            if job["status"] in ("succeeded", "failed", "interrupted", "cancelled"):
                 return job
             self.tick()
             time.sleep(0.1)
 
     def retry(self, job_id):
         old = self.store.job(job_id)
+        if old.get("can_resume_query"):
+            return self.store.resume_video_query(job_id)
         if old["kind"] == "analyze":
             return self.store.resume_round(job_id)
         if old["status"] not in ("failed", "interrupted"):

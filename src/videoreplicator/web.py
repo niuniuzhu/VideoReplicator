@@ -552,6 +552,14 @@ def create_app(config_path="config.toml", start_worker=True):
     def retry(job_id: str):
         return service.retry(job_id)
 
+    @app.post("/api/jobs/{job_id}/resume-query", status_code=202)
+    def resume_video_query(job_id: str):
+        return service.store.resume_video_query(job_id)
+
+    @app.post("/api/jobs/{job_id}/cancel", status_code=202)
+    def cancel_video(job_id: str):
+        return service.store.request_video_cancel(job_id)
+
     @app.get("/api/jobs/{job_id}/artifacts")
     def artifacts(job_id: str):
         service.store.job(job_id)
