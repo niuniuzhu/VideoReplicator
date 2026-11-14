@@ -1086,10 +1086,25 @@ function showVideoPreview(title, url) {
   $("modal-video").src = url;
   $("preview-dialog").showModal();
 }
-function showClipSequence(ids, start, title = "分镜") {
+$("junction-loop").onchange = event => {
+  const video = $("junction-video");
+  video.loop = event.target.checked;
+  if (video.loop && video.ended) video.play().catch(() => {});
+};
+function showClipSequence(ids, start, title = "分镜", histories = [], storageKey = "") {
   if (!ids[start]) return;
   const gap = ids.findIndex((id, i) => i >= start && !id);
   const limit = gap < 0 ? ids.length - 1 : gap - 1;
+  if (storageKey) {
+    for (let i = start; i <= limit; i++) {
+      const key = storageKey + ":" + i;
+      try {
+        const saved = localStorage.getItem(key);
+        if (Array.from(histories[i]?.options || []).some(option => option.value === saved)) ids[i] = saved;
+        else localStorage.setItem(key, ids[i]);
+      } catch {}
+    }
+  }
   let end = limit;
   let current = start;
   let player = $("modal-video");
@@ -1109,11 +1124,56 @@ function showClipSequence(ids, start, title = "分镜") {
   range.replaceChildren(...ids.slice(start, limit + 1).map((_, offset) =>
     new Option("分镜 " + (start + offset + 1), start + offset)));
   range.value = String(end);
+  const pairs = $("junction-pair");
+  function updatePairs() {
+    const previous = Number(pairs.value);
+    pairs.replaceChildren(...ids.slice(start, end).map((_, offset) =>
+      new Option(`分镜 ${start + offset + 1} → ${start + offset + 2}`, start + offset)));
+    pairs.value = String(Math.min(Math.max(previous, start), end - 1));
+    $("junction-controls").hidden = end <= start;
+  }
+  pairs.replaceChildren();
+  updatePairs();
+  $("junction-preview").onclick = async () => {
+    const i = Number(pairs.value);
+    const dialog = $("junction-dialog"), video = $("junction-video"), status = $("junction-status");
+    video.loop = $("junction-loop").checked;
+    const controller = new AbortController();
+    let objectUrl;
+    pending = null;
+    player.pause();
+    $("junction-title").textContent = "接点预览 · " + pairs.selectedOptions[0].text;
+    status.textContent = "正在准备接点视频…";
+    video.hidden = true;
+    dialog.addEventListener("close", () => {
+      controller.abort();
+      video.pause();
+      video.removeAttribute("src");
+      video.load();
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    }, {once:true});
+    dialog.showModal();
+    try {
+      const response = await fetch("/api/videos/junction-preview", {method:"POST", signal:controller.signal,
+        headers:{"Content-Type":"application/json", "X-VideoReplicator":"1"}, body:JSON.stringify(ids.slice(i, i+2))});
+      if (!response.ok) throw Error((await response.json()).detail || "接点预览失败");
+      const blob = await response.blob();
+      if (controller.signal.aborted) return;
+      status.textContent = "切点实际换帧间隔 " + Number(response.headers.get("X-Junction-Gap-Ms")).toFixed(2) + " 毫秒";
+      objectUrl = URL.createObjectURL(blob);
+      video.src = objectUrl;
+      video.hidden = false;
+      await video.play().catch(() => {});
+    } catch (error) {
+      if (!controller.signal.aborted) status.textContent = error.message;
+    }
+  };
   $("sequence-limit").textContent = gap < 0 ? "" : "分镜 " + (gap + 1) + " 尚无成片，连看到上一镜结束。";
   document.addEventListener("vr-task-state", update, events);
   void syncBrowserTasks();
   range.onchange = () => {
     end = Number(range.value);
+    updatePairs();
     if (current > end) play(end);
     else if (pending !== null || player.ended) advance();
     else { update(); prepareNext(); }
@@ -1123,11 +1183,13 @@ function showClipSequence(ids, start, title = "分镜") {
   function update() {
     $("preview-title").textContent = "连看 · 片段 " + (start + 1) + (end > start ? "–" + (end + 1) : "");
     $("sequence-status").textContent = "当前片段 " + (current + 1) + (player.ended && current === end ? " · 播放完毕" : "");
-    Array.from(strip.children).forEach((button, offset) => {
+    strip.querySelectorAll("button").forEach((button, offset) => {
       const index = start + offset;
       button.setAttribute("aria-pressed", String(index === current));
       button.toggleAttribute("data-current", index === current);
       button.disabled = index > end;
+      const picker = button.nextElementSibling;
+      if (picker?.matches("select")) picker.disabled = button.disabled;
     });
     replay.hidden = !(player.ended && current === end);
     replay.textContent = "重播 " + (start + 1) + (end > start ? "–" + (end + 1) : "");
@@ -1150,6 +1212,7 @@ function showClipSequence(ids, start, title = "分镜") {
     });
   }
   function advance() {
+    if ($("junction-dialog").open) return;
     if (current >= end) { pending = null; update(); return; }
     prepareNext();
     if (buffer.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) {
@@ -1211,7 +1274,26 @@ function showClipSequence(ids, start, title = "分镜") {
       button.setAttribute("aria-label", "播放分镜 " + (i + 1));
       button.onclick = () => play(i);
     }
-    strip.append(button);
+    const cell = document.createElement("div");
+    cell.append(button);
+    const history = histories[i];
+    if (history?.options.length > 1) {
+      const picker = document.createElement("select");
+      picker.setAttribute("aria-label", "分镜 " + (i + 1) + " 的成片版本");
+      for (const option of history.options) picker.add(new Option(option.text, option.value));
+      picker.value = ids[i];
+      picker.onchange = () => {
+        ids[i] = picker.value;
+        if (storageKey) {
+          try { localStorage.setItem(storageKey + ":" + i, ids[i]); } catch {}
+        }
+        button.querySelector("video").src = url(i) + "#t=0.01";
+        if (i === current) play(i);
+        else { prepareNext(); update(); }
+      };
+      cell.append(picker);
+    }
+    strip.append(cell);
   }
   replay.onclick = () => play(start);
   download.onclick = async () => {

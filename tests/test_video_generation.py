@@ -1,6 +1,8 @@
 import base64
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
+import io
+import wave
 import os
 from pathlib import Path
 import subprocess
@@ -78,6 +80,17 @@ class VideoGenerationTest(unittest.TestCase):
             self.assertEqual((video["width"], video["height"]), (64, 64))
             self.assertEqual(any(t["codec_type"] == "audio" for t in info["streams"]), len(selection) == 3)
         self.assertEqual(self.api.post("/api/videos/export-sequence", json=ids[::2]).status_code, 400)
+        route = "/api/videos/junction-preview"
+        from videoreplicator import media
+        with patch.object(media, "junction_preview", wraps=media.junction_preview) as render:
+            for pair in (ids[:2], ids[:2], ids[1:], ids[:2]):
+                preview = self.api.post(route, json=pair)
+                self.assertEqual(preview.status_code, 200)
+                self.assertAlmostEqual(float(preview.headers["X-Junction-Gap-Ms"]), 40, places=2)
+                output.write_bytes(preview.content)
+                self.assertAlmostEqual(media.probe(output, self.service.config.app)["duration"], 1.2, places=2)
+            self.assertEqual(render.call_count, 3)
+        self.assertEqual(self.api.post(route, json=ids[::2]).status_code, 400)
 
     def test_submit_resume_and_download_without_key(self):
         movie = self.store.root / "mock.mp4"
@@ -127,7 +140,7 @@ class VideoGenerationTest(unittest.TestCase):
     def test_mv_clip_history_and_request(self):
         body = {"duration": 8.25, "max_shot": 15, "instruction": "", "seed": "42",
                 "images": ["data:image/png;base64," + base64.b64encode(self.png.read_bytes()).decode()],
-                "pcm": "AAAA"}
+                "pcm": base64.b64encode(bytes(80000) + b"\x12\x34" * 92000).decode()}
         clips = [{"start": 2.5, "end": 8.25, "prompt": "Pan <Picture 1>", "picture": 1}]
         with patch("videoreplicator.web.generate_mv_prompt", return_value=clips):
             board = self.api.post("/api/mv/storyboard", json=body).json()
@@ -138,7 +151,7 @@ class VideoGenerationTest(unittest.TestCase):
         subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=blue:s=64x64:d=1",
                         "-c:v", "libx264", str(movie)], check=True)
         ids = []
-        for resolution in ("480p", "1080p"):
+        for resolution, ratio in (("480p", "2:3"), ("832p", "3:2")):
             params = {"resolution": resolution, "ratio_source": "explicit", "start": 2.5}
             output = {"width": 64, "height": 64, "duration_seconds": 1, "audio_tracks": []}
             responses = iter([httpx.Response(202, json={"job_id":"mv-test", "seed":"42",
@@ -147,7 +160,7 @@ class VideoGenerationTest(unittest.TestCase):
                               httpx.Response(200, json={"status":"succeeded", "video":output, "effective_params":None}),
                               httpx.Response(200, content=movie.read_bytes())])
             self.transport = lambda request: next(responses)
-            options = {"resolution":resolution, "ratio":"9:16"}
+            options = {"resolution":resolution, "ratio":ratio}
             if ids:
                 options["first_frame"] = {"job_id":ids[0], "edge":"last_frame"}
                 options["last_frame"] = {"name":"end.png", "data":body["images"][0]}
@@ -159,8 +172,13 @@ class VideoGenerationTest(unittest.TestCase):
             self.service.tick()
             sent = json.loads(self.requests[-1].content)
             self.assertEqual(self.requests[-1].url.path, "/v1/h3/music-video/jobs")
-            self.assertEqual((sent["start"], sent["duration"], sent["resolution"], sent["ratio"], sent["seed"]),
-                             (2.5, 5.75, resolution, "9:16", "42"))
+            self.assertNotIn("start", sent)
+            self.assertNotIn("duration", sent)
+            self.assertEqual((sent["resolution"], sent["ratio"], sent["seed"]), (resolution, ratio, "42"))
+            audio_url = sent["content"][2]["audio_url"]["url"]
+            self.assertTrue(audio_url.startswith("data:audio/wav;base64,"))
+            with wave.open(io.BytesIO(base64.b64decode(audio_url.split(",")[1]))) as audio:
+                self.assertEqual(audio.readframes(audio.getnframes()), b"\x12\x34" * 92000)
             self.assertEqual([item["type"] for item in sent["content"][:3]], ["text", "image_url", "audio_url"])
             if "first_frame" in options:
                 first, last = sent["content"][3:]
@@ -195,7 +213,7 @@ class VideoGenerationTest(unittest.TestCase):
 
     def test_clip_edits_freeze_job_inputs_and_duration(self):
         from videoreplicator.video_generation import build_mv_request
-        body = {"duration": 6, "max_shot": 5, "instruction": "", "pcm": "AAAA",
+        body = {"duration": 6, "max_shot": 5, "instruction": "", "pcm": base64.b64encode(bytes(192000)).decode(),
                 "images": ["data:image/png;base64,AAAA"]}
         clips = [{"start": 0, "end": 3, "prompt": "3-second wide <Picture 1>", "picture": 1},
                  {"start": 3, "end": 6, "prompt": "3-second close <Picture 1>", "picture": 1}]
@@ -221,11 +239,11 @@ class VideoGenerationTest(unittest.TestCase):
         job = self.api.post(clip + "/videos", json={}).json()
         restore = {"expected": 1, "prompt": clips[0]["prompt"], "images": {"1": None}}
         self.assertEqual(self.api.put(clip, json=restore).status_code, 200)
-        payload = json.loads(build_mv_request(self.store, job["request"]))
+        payload = json.loads(build_mv_request(self.store, job["request"], self.service.config.app))
         self.assertEqual(payload["content"][0]["text"], edited["prompt"])
         self.assertEqual(payload["content"][1]["image_url"]["url"], edited["images"]["1"]["data"])
         self.assertEqual(job["request"]["clip_inputs"]["revision"], 2)
-        self.assertEqual(payload["duration"], 3)
+        self.assertNotIn("duration", payload)
         self.assertEqual(self.api.put(clip, json={**restore, "expected": 2, "duration": 4}).status_code, 422)
         self.assertEqual(self.api.put(clip, json={**restore, "expected": 2, "prompt":"4-second shot <Picture 1>"}).status_code, 400)
         with patch("videoreplicator.mv.ModelClient.chat_result",

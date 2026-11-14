@@ -7,6 +7,9 @@ import logging
 import math
 import time
 import re
+from pathlib import Path
+import tempfile
+import wave
 
 import httpx
 
@@ -62,7 +65,24 @@ def build_request(store, board, index, config):
     return encoded
 
 
-def build_mv_request(store, request):
+def mv_song_excerpt(data, start, end, app):
+    with tempfile.TemporaryDirectory() as tmp:
+        source = Path(tmp) / "song"
+        output = Path(tmp) / "clip.wav"
+        source.write_bytes(data)
+        rate = int(media.run([app.ffprobe, "-v", "error", "-protocol_whitelist", "file,pipe",
+                              "-select_streams", "a:0", "-show_entries", "stream=sample_rate",
+                              "-of", "csv=p=0", str(source)]))
+        first, stop = (round(Decimal(str(t)) * rate) for t in (start, end))
+        media.run(media.ffmpeg_input(source, app) + ["-map", "0:a:0", "-af",
+                  f"atrim=start_sample={first}:end_sample={stop}", "-c:a", "pcm_s16le", str(output)])
+        with wave.open(str(output), "rb") as audio:
+            if audio.getnframes() != stop - first:
+                raise ValueError("原曲未完整覆盖本镜的音频区间")
+        return output.read_bytes()
+
+
+def build_mv_request(store, request, app):
     owner = request["mv_record_id"]
     with store.connect() as con:
         row = con.execute("SELECT snapshot FROM mv_versions WHERE record_id=? AND number=?",
@@ -74,7 +94,12 @@ def build_mv_request(store, request):
         duration = Decimal(str(clip["end"])) - Decimal(str(clip["start"]))
         if not Decimal("0.2") <= duration <= 30:
             raise ValueError("H3 要求每段分镜时长在 0.2 至 30 秒之间")
-        content = [{"type": "text", "text": clip["prompt"]}]
+        prompt = clip["prompt"]
+        # Older classic prompts start with the absolute song range.
+        prefix = re.match(r"^(\d+(?:\.\d+)?)–(\d+(?:\.\d+)?)s:", prompt)
+        if prefix and (Decimal(prefix[1]), Decimal(prefix[2])) == (Decimal(str(clip["start"])), Decimal(str(clip["end"]))):
+            prompt = f"0–{duration:f}s:" + prompt[prefix.end():]
+        content = [{"type": "text", "text": prompt}]
         size = 0
         assets = [("image_url", image) for image in clip.get("images", snapshot["images"])]
         assets.append(("audio_url", snapshot["song"]))
@@ -88,6 +113,9 @@ def build_mv_request(store, request):
             if not media_row:
                 raise ValueError("此版本的参考素材已丢失")
             mime, data = media_row
+            if kind == "audio_url":
+                data = mv_song_excerpt(data, clip["start"], clip["end"], app)
+                mime = "audio/wav"
             size += 4 * ((len(data) + 2) // 3)
             if size > MAX_BYTES:
                 raise ValueError("歌曲和参考图编码后的请求超过 32 MiB，请缩小素材后生成新版本")
@@ -97,8 +125,7 @@ def build_mv_request(store, request):
             else:
                 content.append({"type": kind, kind: {"url": url}})
     body = {"model": "H3_Multi_Reference_Music_Video", "content": content,
-            "resolution": request["resolution"], "ratio": request["ratio"],
-            "start": clip["start"], "duration": float(duration)}
+            "resolution": request["resolution"], "ratio": request["ratio"]}
     seed = request.get("seed", snapshot.get("seed"))
     if seed:
         if int(seed) >= 2**64:
@@ -194,7 +221,7 @@ def _advance_video(store, job, config, folder):
         if not remote_id:
             if "mv_record_id" in request:
                 endpoint = "v1/h3/music-video/jobs"
-                body = build_mv_request(store, request)
+                body = build_mv_request(store, request, config.app)
             else:
                 endpoint = "v1/pika/ref2va-firstlast/jobs"
                 board = store.get(request["storyboard_id"], "storyboard")

@@ -144,6 +144,49 @@ def join_clips(paths, folder, app):
     return output
 
 
+def junction_preview(paths, folder, app):
+    inputs, filters, lengths = [], [], []
+    for i, path in enumerate(paths):
+        info = probe(path, app)
+        frames = json.loads(run([app.ffprobe, "-v", "error", "-select_streams", "v:0", "-show_frames",
+                                 "-show_entries", "frame=best_effort_timestamp_time", "-of", "json", str(path)]))["frames"]
+        times = [float(frame["best_effort_timestamp_time"]) for frame in frames]
+        if not times:
+            raise ValueError("接点预览需要两段都有可解码的视频帧")
+        duration = info["duration"]
+        length = min(3, duration)
+        start = duration - length if i == 0 else 0
+        inputs += ["-protocol_whitelist", "file,pipe", "-i", str(path)]
+        if i == 0:
+            width, height = (info[k] + info[k] % 2 for k in ("width", "height"))
+            # Keep the image already on screen at the start of the three-second window.
+            first = max((n for n, t in enumerate(times) if t <= start), default=0)
+            trim = f"trim=start_frame={first}"
+            left_count = len(times) - first
+            offset = -start
+        else:
+            trim = f"trim=end={length:.6f}"
+            offset = lengths[0]
+        filters.append(f"[{i}:v:0]{trim},settb=AVTB,setpts=max(0\\,PTS+({offset:.6f})/TB),"
+                       f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
+                       f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p[v{i}]")
+        audio = (f"[{i}:a:0]aresample=48000:async=1:first_pts=0" if info["has_audio"]
+                 else "anullsrc=r=48000:cl=stereo")
+        filters.append(f"{audio},aformat=channel_layouts=stereo,apad,"
+                       f"atrim=start={start:.6f}:duration={length:.6f},asetpts=PTS-STARTPTS[a{i}]")
+        lengths.append(length)
+    filters.extend(["[v0][v1]interleave=nb_inputs=2:duration=longest[v]", "[a0][a1]concat=n=2:v=0:a=1[a]"])
+    output = folder / "junction.mp4"
+    run([app.ffmpeg, "-v", "error", "-nostdin", *inputs, "-filter_complex", ";".join(filters),
+         "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-preset", "veryfast", "-bf", "0",
+         "-fps_mode", "vfr", "-enc_time_base:v", "1:1000000", "-c:a", "aac", "-movflags", "+faststart", str(output)])
+    pts = run([app.ffprobe, "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time",
+               "-of", "csv=p=0", str(output)]).splitlines()
+    if not 0 < left_count < len(pts):
+        raise ValueError("无法测量接点的两帧")
+    return output.read_bytes(), (float(pts[left_count]) - float(pts[left_count-1])) * 1000
+
+
 def motion_tail(path, app):
     duration = float(run([app.ffprobe, "-v", "error", "-select_streams", "v:0", "-show_entries",
                           "stream=duration", "-of", "csv=p=0", str(path)]).strip())

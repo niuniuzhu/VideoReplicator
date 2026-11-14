@@ -3,6 +3,7 @@ import hashlib
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Lock
 from typing import Annotated, Literal
 from urllib.parse import unquote, urlsplit
 
@@ -48,8 +49,9 @@ class MVVideoOptions(BaseModel):
     seed: str | None = Field(default=None, pattern=r"^\d{1,20}$")
     first_frame: ClipFrame | UploadedFrame | None = None
     last_frame: ClipFrame | UploadedFrame | None = None
-    resolution: Literal["480p", "720p", "1080p"] = "720p"
-    ratio: Literal["adaptive", "16:9", "4:3", "1:1", "3:4", "9:16", "21:9"] = "adaptive"
+    resolution: Literal["360p", "416p", "480p", "540p", "640p", "720p",
+                        "768p", "832p", "928p", "1024p", "1080p"] = "720p"
+    ratio: Literal["adaptive", "16:9", "3:2", "4:3", "1:1", "3:4", "2:3", "9:16", "21:9"] = "adaptive"
 
 
 class ClipRewrite(BaseModel, extra="forbid"):
@@ -594,8 +596,7 @@ def create_app(config_path="config.toml", start_worker=True):
             raise KeyError("此任务尚无可下载的视频")
         return job["request"], path
 
-    @app.post("/api/videos/export-sequence")
-    def export_sequence(job_ids: list[str]):
+    def sequence_clips(job_ids):
         if len(job_ids) < 2:
             raise ValueError("请选择至少两个连续片段")
         clips = [generated_video(job_id) for job_id in job_ids]
@@ -604,12 +605,32 @@ def create_app(config_path="config.toml", start_worker=True):
             if (any(request.get(k) != first.get(k) for k in ("storyboard_id", "mv_record_id", "version"))
                     or request["clip_index"] != first["clip_index"] + offset):
                 raise ValueError("只能导出同一分镜版本的连续片段")
+        return [path for _, path in clips]
+
+    junction_lock = Lock()
+    cached_junction = None
+
+    @app.post("/api/videos/junction-preview")
+    def preview_junction(job_ids: tuple[str, str]):
+        nonlocal cached_junction
+        paths = sequence_clips(job_ids)
+        with junction_lock:
+            if cached_junction is None or cached_junction[0] != job_ids:
+                with TemporaryDirectory(dir=service.store.root) as folder:
+                    data, gap = media.junction_preview(paths, Path(folder), config.app)
+                cached_junction = (job_ids, data, gap)
+            _, data, gap = cached_junction
+        return Response(data, media_type="video/mp4", headers={"X-Junction-Gap-Ms": f"{gap:.3f}", "Cache-Control": "no-store"})
+
+    @app.post("/api/videos/export-sequence")
+    def export_sequence(job_ids: list[str]):
+        paths = sequence_clips(job_ids)
         temp = TemporaryDirectory(dir=service.store.root)
         try:
             with submission_lock("export", json.dumps(job_ids).encode()) as acquired:
                 if not acquired:
                     raise ValueError("这些片段正在合并导出")
-                path = media.join_clips([path for _, path in clips], Path(temp.name), config.app)
+                path = media.join_clips(paths, Path(temp.name), config.app)
             return FileResponse(path, media_type="video/mp4", filename="sequence.mp4",
                                 background=BackgroundTask(temp.cleanup))
         except Exception:

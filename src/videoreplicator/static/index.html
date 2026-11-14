@@ -6,10 +6,10 @@
     <title>VideoReplicator · 视频库</title>
     <script src="/static/theme.js?v=2"></script>
     <link rel="stylesheet" href="/static/tokens.css?v=2" />
-    <link rel="stylesheet" href="/static/style.css?v=4" />
-    <script src="/static/app.js?v=5" defer></script>
-    <link rel="stylesheet" href="/static/mv.css?v=7" />
-    <script src="/static/mv.js?v=14" defer></script>
+    <link rel="stylesheet" href="/static/style.css?v=5" />
+    <script src="/static/app.js?v=9" defer></script>
+    <link rel="stylesheet" href="/static/mv.css?v=8" />
+    <script src="/static/mv.js?v=18" defer></script>
     <script src="/static/assets.js?v=3" defer></script>
     <script src="/static/candidate-edit.js?v=4" defer></script>
     <script src="/static/storyboard.js?v=3" defer></script>
@@ -211,15 +211,16 @@
       <section id="mv-view" hidden aria-labelledby="nav-mv">
         <div class="mv-title-row">
           <a id="mv-back" class="back-link icon-button" href="#mv" aria-label="返回 MV 制作记录" title="返回 MV 制作记录" hidden><svg aria-hidden="true"><use href="#i-back" /></svg></a>
-          <h1 id="mv-title" tabindex="-1">MV 制作</h1>
-          <button id="mv-edit-name" class="icon-button" type="button" aria-label="编辑记录名称" title="编辑记录名称" hidden><svg aria-hidden="true"><use href="#i-edit" /></svg></button>
+          <h1 id="mv-title" tabindex="-1">新建 MV</h1>
           <div id="mv-name-editor" hidden><input id="mv-name" maxlength="255" aria-label="记录名称" autocomplete="off" /></div>
           <div id="mv-detail-tools" class="mv-title-tools" hidden>
-            <details class="mv-more"><summary>记录操作</summary><button id="mv-delete" type="button" class="secondary danger">删除整条记录</button></details>
+            <button id="mv-edit-name" class="icon-button" type="button" aria-label="编辑记录名称" title="编辑记录名称" hidden><svg aria-hidden="true"><use href="#i-edit" /></svg></button>
+            <button id="mv-delete" class="icon-button danger" type="button" aria-label="删除整条记录" title="删除整条记录"><svg aria-hidden="true"><use href="#i-trash" /></svg></button>
           </div>
         </div>
         <div id="mv-load-state" hidden><p class="state-message" role="status" id="mv-load-message"></p><button type="button" class="secondary" id="mv-retry-load" hidden>重新读取</button></div>
-        <div class="panel mv-composer">
+        <button class="secondary" type="button" id="mv-materials" aria-controls="mv-composer" aria-expanded="false" hidden>素材与参数</button>
+        <div id="mv-composer" class="panel mv-composer">
           <div class="mv-row">
             <div class="mv-media-field mv-reference-field">
               <span class="mv-field-label">参考画面 <span id="mv-image-count" aria-live="polite">0 / 9</span></span>
@@ -322,9 +323,9 @@
             <label id="mv-version-label" for="mv-version">分镜版本</label>
             <select id="mv-version"></select>
             <button id="mv-delete-version" class="icon-button danger" type="button" aria-label="删除当前分镜版本" title="删除当前分镜版本"><svg aria-hidden="true"><use href="#i-trash" /></svg></button>
+            <a id="mv-calls-link" class="icon-button" href="#calls" aria-label="查看此 MV 的调用记录" title="查看此 MV 的调用记录"><svg aria-hidden="true"><use href="#i-clock" /></svg></a>
           </div>
           <div class="mv-version-context">
-            <a id="mv-calls-link" href="#calls">查看此 MV 的调用记录</a>
             <details id="mv-listening" hidden><summary>听感</summary><pre class="h3-prompt" id="mv-listening-text"></pre></details>
             <details id="mv-lyrics" hidden><summary>识别歌词 · 原曲时间</summary><pre class="h3-prompt" id="mv-lyrics-text"></pre></details>
           </div>
@@ -654,11 +655,21 @@
         <p id="sequence-status" role="status"></p>
         <label>播至分镜 <select id="sequence-end"></select></label>
         <div id="sequence-strip" role="group" aria-label="跳到分镜播放"></div>
+        <div id="junction-controls" hidden>
+          <label>接点 <select id="junction-pair"></select></label>
+          <button id="junction-preview" type="button" class="secondary">预览接点</button>
+        </div>
         <p class="muted"><span id="sequence-limit"></span></p>
         <button id="sequence-replay" class="secondary" hidden>重播</button>
         <button id="sequence-download" class="secondary">下载选段</button>
         <span id="sequence-export-status" class="muted" role="status"></span>
       </section>
+    </dialog>
+    <dialog id="junction-dialog" class="wide-dialog" aria-labelledby="junction-title">
+      <form method="dialog" class="dialog-heading"><h2 id="junction-title">接点预览</h2><button class="secondary">关闭</button></form>
+      <p id="junction-status" role="status"></p>
+      <label class="edit-local"><input id="junction-loop" type="checkbox" checked>循环播放接点</label>
+      <video id="junction-video" controls playsinline loop hidden style="width:100%"></video>
     </dialog>
     <dialog id="copy-dialog" class="wide-dialog" aria-labelledby="copy-title">
       <div class="dialog-heading">

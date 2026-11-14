@@ -877,9 +877,16 @@ dialog p {
     overflow-y: auto;
   }
 }
+#sequence-strip > div {
+  display: grid;
+  align-content: start;
+  min-width: 0;
+  flex: 0 0 6rem;
+  gap: var(--space-1);
+}
+#sequence-strip select { width: 100%; min-width: 0; }
 #sequence-strip button {
   display: grid;
-  flex: 0 0 6rem;
   gap: var(--space-1);
   position: relative;
 }
