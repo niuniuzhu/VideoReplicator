@@ -1117,6 +1117,7 @@ function showClipSequence(ids, start, title = "分镜", histories = [], storageK
   const session = new AbortController();
   const events = {signal: session.signal};
   $("preview-dialog").addEventListener("close", () => session.abort(), {once:true});
+  download.hidden = false;
   download.disabled = false;
   exportStatus.textContent = "";
   const strip = $("sequence-strip");
@@ -1124,6 +1125,36 @@ function showClipSequence(ids, start, title = "分镜", histories = [], storageK
   range.replaceChildren(...ids.slice(start, limit + 1).map((_, offset) =>
     new Option("分镜 " + (start + offset + 1), start + offset)));
   range.value = String(end);
+  const optionsDialog = $("sequence-options-dialog");
+  const compact = matchMedia("(max-width: 600px)");
+  const rangeLabel = range.closest("label");
+  const optionsButton = $("sequence-options");
+  function placeOptions() {
+    $(compact.matches ? "sequence-mobile-range" : "sequence-range-slot").append(rangeLabel);
+    optionsButton.textContent = compact.matches ? "连看选项" : "预览接点…";
+    optionsButton.hidden = !compact.matches && end <= start;
+    $("sequence-options-title").textContent = compact.matches ? "连看选项" : "预览接点";
+  }
+  placeOptions();
+  compact.addEventListener("change", placeOptions, events);
+  optionsButton.onclick = () => {
+    if (current < end) pairs.value = String(current);
+    optionsDialog.showModal();
+  };
+  $("sequence-prev").onclick = () => { if (current > start) play(current - 1); };
+  $("sequence-next").onclick = () => { if (current < end) play(current + 1); };
+  const pagePrev = $("sequence-page-prev"), pageNext = $("sequence-page-next");
+  function updatePaging() {
+    pagePrev.disabled = strip.scrollLeft < 1;
+    pageNext.disabled = strip.scrollLeft + strip.clientWidth >= strip.scrollWidth - 1;
+  }
+  pagePrev.onclick = () => strip.scrollBy({left:-strip.clientWidth});
+  pageNext.onclick = () => strip.scrollBy({left:strip.clientWidth});
+  strip.addEventListener("scroll", updatePaging, events);
+  const observer = new ResizeObserver(updatePaging);
+  observer.observe(strip);
+  session.signal.addEventListener("abort", () => observer.disconnect(), {once:true});
+  let visibleIndex = -1;
   const pairs = $("junction-pair");
   function updatePairs() {
     const previous = Number(pairs.value);
@@ -1152,6 +1183,7 @@ function showClipSequence(ids, start, title = "分镜", histories = [], storageK
       video.load();
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     }, {once:true});
+    if (optionsDialog.open) optionsDialog.close();
     dialog.showModal();
     try {
       const response = await fetch("/api/videos/junction-preview", {method:"POST", signal:controller.signal,
@@ -1173,6 +1205,7 @@ function showClipSequence(ids, start, title = "分镜", histories = [], storageK
   void syncBrowserTasks();
   range.onchange = () => {
     end = Number(range.value);
+    placeOptions();
     updatePairs();
     if (current > end) play(end);
     else if (pending !== null || player.ended) advance();
@@ -1181,21 +1214,31 @@ function showClipSequence(ids, start, title = "分镜", histories = [], storageK
   const replay = $("sequence-replay");
   const url = i => "/api/jobs/" + encodeURIComponent(ids[i]) + "/video?preview=true";
   function update() {
-    $("preview-title").textContent = "连看 · 片段 " + (start + 1) + (end > start ? "–" + (end + 1) : "");
-    $("sequence-status").textContent = "当前片段 " + (current + 1) + (player.ended && current === end ? " · 播放完毕" : "");
+    $("preview-title").textContent = "分镜连看";
+    $("sequence-status").textContent = "分镜 " + (current + 1) + " / " + ids.length + (player.ended && current === end ? " · 播放完毕" : "");
+    $("sequence-prev").disabled = current <= start;
+    $("sequence-next").disabled = current >= end;
     strip.querySelectorAll("button").forEach((button, offset) => {
       const index = start + offset;
       button.setAttribute("aria-pressed", String(index === current));
       button.toggleAttribute("data-current", index === current);
       button.disabled = index > end;
-      const picker = button.nextElementSibling;
-      if (picker?.matches("select")) picker.disabled = button.disabled;
+      const picker = button.parentElement.querySelector("select");
+      if (picker) picker.disabled = button.disabled;
     });
+    if (visibleIndex !== current) {
+      visibleIndex = current;
+      const cell = strip.children[current - start].getBoundingClientRect();
+      const view = strip.getBoundingClientRect();
+      if (cell.right > view.right) strip.scrollLeft += cell.right - view.right + 4;
+      else if (cell.left < view.left) strip.scrollLeft -= view.left - cell.left + 4;
+    }
+    updatePaging();
     replay.hidden = !(player.ended && current === end);
     replay.textContent = "重播 " + (start + 1) + (end > start ? "–" + (end + 1) : "");
     download.disabled = exporting || browserTasks.has(exportKey());
     if (download.disabled) download.textContent = "正在合并片段…";
-    else download.textContent = "下载片段 " + (start + 1) + (end > start ? "–" + (end + 1) : "");
+    else download.textContent = "下载分镜 " + (start + 1) + (end > start ? "–" + (end + 1) : "");
   }
   function prepareNext() {
     if (current < end && (buffer.getAttribute("src") !== url(current + 1) || buffer.ended || buffer.error)) {
@@ -1262,7 +1305,7 @@ function showClipSequence(ids, start, title = "分镜", histories = [], storageK
     const button = document.createElement("button");
     button.className = "secondary";
     button.disabled = i > limit;
-    button.textContent = "片段 " + (i + 1) + (button.disabled ? " · 待生成" : "");
+    button.textContent = "分镜 " + (i + 1) + (button.disabled ? " · 待生成" : "");
     if (!button.disabled) {
       const frame = document.createElement("video");
       frame.muted = true;
@@ -1282,7 +1325,14 @@ function showClipSequence(ids, start, title = "分镜", histories = [], storageK
       picker.setAttribute("aria-label", "分镜 " + (i + 1) + " 的成片版本");
       for (const option of history.options) picker.add(new Option(option.text, option.value));
       picker.value = ids[i];
+      const badge = document.createElement("label");
+      badge.className = "sequence-take";
+      const caption = document.createElement("span");
+      const takeLabel = () => { caption.textContent = (picker.selectedOptions[0].text.match(/V\d+/)?.[0] || "版本") + " ▾"; };
+      takeLabel();
+      badge.append(caption, picker);
       picker.onchange = () => {
+        takeLabel();
         ids[i] = picker.value;
         if (storageKey) {
           try { localStorage.setItem(storageKey + ":" + i, ids[i]); } catch {}
@@ -1291,7 +1341,7 @@ function showClipSequence(ids, start, title = "分镜", histories = [], storageK
         if (i === current) play(i);
         else { prepareNext(); update(); }
       };
-      cell.append(picker);
+      cell.append(badge);
     }
     strip.append(cell);
   }
@@ -1335,6 +1385,7 @@ function showClipSequence(ids, start, title = "分镜", histories = [], storageK
 }
 $("preview-dialog").addEventListener("close", () => {
   $("sequence-controls").hidden = true;
+  $("sequence-download").hidden = true;
   $("sequence-download").onclick = null;
   $("sequence-replay").onclick = null;
   $("sequence-end").onchange = null;

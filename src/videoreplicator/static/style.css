@@ -869,31 +869,30 @@ dialog p {
   overflow-x: auto;
   padding: var(--space-1);
 }
+#preview-dialog:has(#sequence-controls:not([hidden])) { padding: var(--space-4); }
+#preview-dialog #sequence-download { margin-inline-start: auto; white-space: nowrap; }
+#preview-dialog:has(#sequence-controls:not([hidden])) .video-player:not(:fullscreen) > video { max-height: min(55dvh, max(8rem, calc(90dvh - 22rem))); object-fit: contain; }
+.sequence-nav, .sequence-filmstrip, #sequence-range-slot label { display: flex; align-items: center; gap: var(--space-2); }
+.sequence-nav { margin-block: var(--space-2); flex-wrap: wrap; }
+.sequence-nav button { min-height: var(--target); }
+#sequence-range-slot { margin-inline-start: auto; }
+#sequence-range-slot label { margin: 0; white-space: nowrap; }
+#sequence-status { font-variant-numeric: tabular-nums; }
+.sequence-filmstrip > .icon-button { font-size: var(--text-title); }
+#sequence-strip { flex: 1; min-width: 0; }
+#sequence-strip > div { flex: 0 0 6.5rem; position: relative; }
+#sequence-strip button { display: grid; width: 100%; gap: var(--space-1); position: relative; text-align: start; padding: var(--space-1); }
+#sequence-strip video { width: 100%; aspect-ratio: 16 / 9; object-fit: cover; pointer-events: none; }
+.sequence-take { position: absolute; right: var(--space-1); top: var(--space-1); padding: var(--space-1); margin: 0; color: var(--ink); background: var(--card); border-radius: var(--radius-control); }
+.sequence-take:focus-within { outline: 2px solid var(--brand); }
+.sequence-take select { position: absolute; inset: 0; width: 100%; height: 100%; min-height: 0; opacity: 0; cursor: pointer; appearance: auto; }
+#junction-controls { display: grid; gap: var(--space-3); }
+#sequence-mobile-range:not(:empty) { margin-block: var(--space-3); }
 @media (max-width: 600px) {
-  #sequence-strip {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(4.5rem, 1fr));
-    max-height: 10rem;
-    overflow-y: auto;
-  }
-}
-#sequence-strip > div {
-  display: grid;
-  align-content: start;
-  min-width: 0;
-  flex: 0 0 6rem;
-  gap: var(--space-1);
-}
-#sequence-strip select { width: 100%; min-width: 0; }
-#sequence-strip button {
-  display: grid;
-  gap: var(--space-1);
-  position: relative;
-}
-#sequence-strip video {
-  aspect-ratio: 16 / 9;
-  object-fit: cover;
-  pointer-events: none;
+  #preview-dialog:has(#sequence-controls:not([hidden])) { width: calc(100vw - var(--space-4)); padding: var(--space-3); }
+  .sequence-filmstrip > .icon-button { display: none; }
+  #sequence-options-dialog { inset: auto 0 0; margin: 0; width: 100%; max-width: 100%; border-radius: var(--radius-dialog) var(--radius-dialog) 0 0; }
+  .sequence-nav { gap: var(--space-1); }
 }
 #sequence-strip [aria-pressed="true"] {
   border-color: var(--brand);

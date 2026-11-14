@@ -643,6 +643,7 @@
     <dialog id="preview-dialog" class="wide-dialog" aria-labelledby="preview-title">
       <div class="dialog-heading">
         <h2 id="preview-title">视频预览</h2>
+        <button id="sequence-download" class="secondary" hidden>下载选段</button>
         <button id="close-preview" class="icon-button" aria-label="关闭视频预览" title="关闭视频预览">
           <svg aria-hidden="true"><use href="#i-close" /></svg>
         </button>
@@ -652,18 +653,28 @@
         <video id="sequence-buffer" playsinline preload="auto" hidden></video>
       </div>
       <section id="sequence-controls" hidden aria-label="连看范围">
-        <p id="sequence-status" role="status"></p>
-        <label>播至分镜 <select id="sequence-end"></select></label>
-        <div id="sequence-strip" role="group" aria-label="跳到分镜播放"></div>
-        <div id="junction-controls" hidden>
-          <label>接点 <select id="junction-pair"></select></label>
-          <button id="junction-preview" type="button" class="secondary">预览接点</button>
+        <div class="sequence-nav">
+          <button id="sequence-prev" class="secondary" aria-label="上一镜">‹</button>
+          <span id="sequence-status" role="status"></span>
+          <button id="sequence-next" class="secondary" aria-label="下一镜">›</button>
+          <span id="sequence-range-slot"><label>播至 <select id="sequence-end"></select></label></span>
+          <button id="sequence-options" class="secondary" aria-haspopup="dialog">预览接点…</button>
         </div>
-        <p class="muted"><span id="sequence-limit"></span></p>
+        <div class="sequence-filmstrip">
+          <button id="sequence-page-prev" class="icon-button" aria-label="向前翻页">‹</button>
+          <div id="sequence-strip" role="group" aria-label="跳到分镜播放"></div>
+          <button id="sequence-page-next" class="icon-button" aria-label="向后翻页">›</button>
+        </div>
+        <span class="muted" id="sequence-limit"></span>
         <button id="sequence-replay" class="secondary" hidden>重播</button>
-        <button id="sequence-download" class="secondary">下载选段</button>
         <span id="sequence-export-status" class="muted" role="status"></span>
       </section>
+    </dialog>
+    <dialog id="sequence-options-dialog" aria-labelledby="sequence-options-title">
+      <form method="dialog" class="dialog-heading"><h2 id="sequence-options-title">连看选项</h2><button class="secondary">关闭</button></form>
+      <div id="sequence-mobile-range"></div>
+      <div id="junction-controls"><label>接点 <select id="junction-pair"></select></label>
+        <button id="junction-preview" class="primary">预览接点</button></div>
     </dialog>
     <dialog id="junction-dialog" class="wide-dialog" aria-labelledby="junction-title">
       <form method="dialog" class="dialog-heading"><h2 id="junction-title">接点预览</h2><button class="secondary">关闭</button></form>

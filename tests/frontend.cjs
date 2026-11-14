@@ -1088,8 +1088,9 @@ async function main() {
       openSequence(1);
       const take = document.querySelector('#sequence-strip select');
       take.value = 'second'; take.dispatchEvent(new Event('change'))`);
-    assert.equal(await evaluate("document.getElementById('preview-title').textContent"), "连看 · 片段 2–4");
+    assert.equal(await evaluate("document.getElementById('preview-title').textContent"), "分镜连看");
     assert.equal(requests.filter(r => r.path === '/api/videos/junction-preview').length, 0);
+    await click('sequence-options');
     await click('junction-preview');
     await until("document.getElementById('junction-status').textContent.includes('150.00') && !document.getElementById('junction-video').hidden");
     assert.ok(await evaluate("document.getElementById('junction-video').loop"));
@@ -1106,7 +1107,7 @@ async function main() {
     assert.equal(await evaluate("document.querySelector('#sequence-strip > :nth-child(3) button').disabled"), true);
     await evaluate("rangeEnd.value = '3'; rangeEnd.dispatchEvent(new Event('change'))");
     assert.equal(await evaluate("document.getElementById('sequence-buffer').getAttribute('src')"), "/api/jobs/second/video?preview=true");
-    assert.equal(await evaluate("document.getElementById('sequence-download').textContent"), "下载片段 2–4");
+    assert.equal(await evaluate("document.getElementById('sequence-download').textContent"), "下载分镜 2–4");
     await click('sequence-download');
     await until("!document.getElementById('sequence-download').disabled");
     assert.deepEqual(exportedIds, ['clip_job','second','third']);
