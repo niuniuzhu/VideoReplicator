@@ -25,6 +25,9 @@
   --code-bg-dark: #101a1f;
   --shadow: 0 16px 56px #12272e24;
 
+  --nav-selected-bg: var(--tint);
+  --feedback-info-bg: var(--pending-bg);
+  --feedback-error-bg: var(--danger-bg);
   --font-ui: system-ui, "Segoe UI", "Microsoft YaHei", sans-serif;
   --font-mono: ui-monospace, Consolas, monospace;
   --text-small: .75rem;

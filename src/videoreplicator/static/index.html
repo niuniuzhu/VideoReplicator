@@ -96,7 +96,7 @@
         >
         <nav aria-label="主导航">
           <a href="#library" id="nav-library" class="nav-link active">视频库</a
-          ><a href="#mv" id="nav-mv" class="nav-link">MV制作</a
+          ><a href="#mv" id="nav-mv" class="nav-link">MV 制作</a
           ><a href="#calls" id="nav-calls" class="nav-link"
             ><svg aria-hidden="true"><use href="#i-clock" /></svg>模型调用</a
           >
@@ -123,11 +123,11 @@
     <div id="notice" role="status" aria-atomic="true" hidden></div>
     <main id="main" tabindex="-1">
       <section id="library-view">
-        <div class="page-intro">
-          <h1>视频工作台</h1>
-          <p>导入参考视频，分析镜头与对白，生成可改写的分镜提示词。</p>
+        <div class="page-intro library-heading">
+          <h1>视频库</h1>
+          <button id="toggle-import" class="primary" aria-controls="library-import" aria-expanded="false"><svg aria-hidden="true"><use href="#i-plus"/></svg><span>添加视频</span></button>
         </div>
-        <section class="import-panel" aria-labelledby="import-title">
+        <section id="library-import" class="import-panel" aria-labelledby="import-title">
           <div class="import-heading">
             <h2 id="import-title">添加视频</h2>
             <span class="muted">每次导入一个视频</span>
@@ -142,7 +142,7 @@
           <form id="import-form">
             <div id="file-panel">
               <input id="video-file" type="file" accept="video/*" hidden /><button
-                id="dropzone"
+                id="dropzone" aria-describedby="import-error"
                 type="button"
               >
                 <span class="upload-icon"
@@ -156,10 +156,10 @@
             <div id="url-panel" hidden>
               <label for="video-url">视频直链</label
               ><input
-                id="video-url"
+                id="video-url" name="video-url" autocomplete="url" spellcheck="false" inputmode="url"
                 type="url"
                 placeholder="https://example.com/video.mp4"
-                aria-describedby="url-hint"
+                aria-describedby="url-hint import-error"
               />
               <p class="muted" id="url-hint">请输入可直接下载的视频地址，暂不支持平台分享页面。</p>
             </div>
@@ -177,7 +177,7 @@
           <div class="section-heading">
             <div>
               <h2 id="library-title">我的视频 <span id="video-count" class="count">0</span></h2>
-              <p class="muted">已保存的参考素材，按添加时间排序</p>
+              <p class="muted">按添加时间排序</p>
             </div>
             <div class="toolbar">
               <button id="refresh" class="icon-button" aria-label="刷新视频库" title="刷新视频库">
@@ -211,13 +211,14 @@
       <section id="mv-view" hidden aria-labelledby="nav-mv">
         <div class="mv-title-row">
           <a id="mv-back" class="back-link icon-button" href="#mv" aria-label="返回 MV 制作记录" title="返回 MV 制作记录" hidden><svg aria-hidden="true"><use href="#i-back" /></svg></a>
-          <h1 id="mv-title" tabindex="-1">MV制作</h1>
+          <h1 id="mv-title" tabindex="-1">MV 制作</h1>
           <button id="mv-edit-name" class="icon-button" type="button" aria-label="编辑记录名称" title="编辑记录名称" hidden><svg aria-hidden="true"><use href="#i-edit" /></svg></button>
           <div id="mv-name-editor" hidden><input id="mv-name" maxlength="255" aria-label="记录名称" autocomplete="off" /></div>
           <div id="mv-detail-tools" class="mv-title-tools" hidden>
             <details class="mv-more"><summary>记录操作</summary><button id="mv-delete" type="button" class="secondary danger">删除整条记录</button></details>
           </div>
         </div>
+        <div id="mv-load-state" hidden><p class="state-message" role="status" id="mv-load-message"></p><button type="button" class="secondary" id="mv-retry-load" hidden>重新读取</button></div>
         <div class="panel mv-composer">
           <div class="mv-row">
             <div class="mv-media-field mv-reference-field">
@@ -226,6 +227,7 @@
                 <input id="mv-image-input" hidden type="file" multiple accept="image/png,image/jpeg,image/webp" />
                 <button id="mv-stack" class="mv-stack" type="button" aria-expanded="false" aria-controls="mv-gallery" hidden></button>
                 <div id="mv-gallery" class="mv-gallery" inert></div>
+                <button id="mv-close-images" class="secondary" type="button" aria-controls="mv-gallery">收起参考图</button>
                 <button class="mv-slot" id="mv-add" type="button" aria-label="添加参考图"><span aria-hidden="true">＋</span>参考图</button>
                 <button id="mv-add-more" type="button" aria-label="添加参考图" hidden>＋</button>
               </div></div>
@@ -335,6 +337,7 @@
           <button id="mv-back-to-shots" class="icon-button secondary" type="button" aria-label="返回分镜导航" title="返回分镜导航" hidden><svg aria-hidden="true"><use href="#i-up" /></svg></button>
         </section>
       </section>
+      <section id="detail-loading" class="state-panel" hidden><p role="status" class="state-message" id="detail-message"></p><button class="secondary" id="retry-detail" hidden>重试</button> <a href="#library">返回视频库</a></section>
       <section id="detail-view" hidden>
         <a href="#library" class="back-link icon-button" aria-label="返回视频库" title="返回视频库">
           <svg aria-hidden="true"><use href="#i-back" /></svg
@@ -348,7 +351,8 @@
             <svg aria-hidden="true"><use href="#i-plus" /></svg>新一轮分析
           </button>
         </div>
-        <div class="analysis-overview">
+        <button id="toggle-overview" class="secondary" aria-expanded="false" aria-controls="analysis-overview">展开预览与轮次</button>
+        <div class="analysis-overview" id="analysis-overview">
           <div class="video-player">
             <video id="detail-preview" playsinline preload="metadata" aria-label="分析视频预览"></video>
           </div>
@@ -447,6 +451,7 @@
                       <button class="icon-button danger" id="delete-story" aria-label="删除此故事" title="删除此故事"><svg aria-hidden="true"><use href="#i-trash" /></svg></button>
                     </details>
                   </div>
+                  <p id="story-loading" role="status" class="state-message" hidden>正在读取故事版本…</p>
                   <div id="story-workspace" hidden>
                     <div class="detail-tabs" role="group" aria-label="故事工作区">
                       <button id="story-text-tab" aria-pressed="true">正文</button>
@@ -456,6 +461,7 @@
                     <section id="story-text">
                       <div id="story-content"></div>
                       <div class="story-actions">
+                        <button type="button" class="secondary" id="return-story-version">返回故事版本</button>
                         <button class="secondary" id="open-assets">制作资产</button>
                         <button class="secondary" id="open-boards">规划分镜</button>
                       </div>
@@ -593,12 +599,14 @@
         </div>
         <form id="call-filter" class="call-filters">
           <label>关联范围 <select id="call-scope"><option value="job_id">任务或跟踪</option><option value="round_id">分析轮次</option><option value="mv_record_id">MV 制作记录</option></select></label>
-          <label>关联 ID <input id="call-owner" placeholder="留空查看全部" /></label>
+          <label>关联 ID <input id="call-owner" name="owner" autocomplete="off" spellcheck="false" placeholder="留空查看全部" /></label>
           <label>调用状态 <select id="call-status"><option value="">全部</option><option value="failed">失败</option><option value="running">处理中</option><option value="succeeded">已完成</option><option value="interrupted">已中断</option></select></label>
           <button type="submit" class="secondary">筛选</button>
           <label class="call-polls-toggle"><input type="checkbox" id="call-expand-polls" /> 展开重复轮询</label>
         </form>
+        <div id="calls-feedback" class="state-message" role="status" hidden></div>
         <div id="all-calls"></div>
+        <a id="clear-call-filter" href="#calls" hidden>清除筛选</a>
         <div class="pagination">
           <span id="call-info" class="muted"></span>
           <div>

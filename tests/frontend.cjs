@@ -15,19 +15,29 @@ const video = { id: 'video_test', name: '参考视频 reference.mp4', source: 'l
   duration: 2, width: 160, height: 120, size: 1000, round_count: 1, analysis_status: 'succeeded', busy: false };
 const analysis = { id: 'analysis_test', kind: 'analysis', parent_id: video.id, keyframes: [{ time: 1 }],
   result: { duration: 2, summary: '参考画面', audio_status: 'transcribed', timing_note: '时间来自 ASR', uncertainties: ['光线不确定'],
-    shots: [{ start: 0, end: 2, description: '画面描述', camera: '固定', visible_text: '你好' }],
+    shots: [{ start: 0, end: 2, description: '镜头从街口缓缓推向门前，雨滴沿着屋檐落下。柴犬听见远处传来的脚步声，抬头望向巷子深处，又慢慢把头靠回爪子上。', camera: '固定', visible_text: '你好' }],
     transcript: [{ start: 0, end: 1, text: '你好。', timing: 'asr_sentence' }] } };
 const round = { id: 'job_analysis', kind: 'analyze', status: 'succeeded', created_at: created, updated_at: created,
   round_number: 1, result_id: analysis.id, completed_roles: ['vision', 'asr'], analysis, progress: '已完成' };
 const job = { id: 'job_rewrite', status: 'succeeded', created_at: created, updated_at: created,
   result_id: 'storyboard_test', request: { instruction: '按原片生成' }, progress: '已完成' };
 const story = { id: 'story_test', parent_id: analysis.id, target_duration: 2,
-  result: { title: '故事版本', narrative: '狗在门口等主人', visual_style: '写实', assets: [{kind:'character',name:'柴犬',design:'卷尾'}] } };
+  result: { title: '故事版本', narrative: [
+    '傍晚的雨停了，柴犬仍趴在门槛上。巷子里每响起一串脚步，它就抬起头，等声音从门前经过，再把下巴搁回爪子上。',
+    '镜头沿着湿漉漉的石板路慢慢推进。修鞋摊收起了棚布，隔壁的灯亮了，门上的铜铃却一直没有响。',
+    '直到钥匙碰到门锁，它才站起来。门开了一条缝，主人蹲下，把伞放在一旁。柴犬安静地靠过去。'
+  ].concat([
+    '屋里的灯依次亮起来，照出门边那双还没有干的鞋。窗玻璃上映着桌角的台灯，远处的脚步和雨声渐渐消失，只剩下墙上挂钟的声音。',
+    '镜头停在门槛上。柴犬轻轻甩了甩耳朵，绕过主人走向垫子，回头看了一眼。主人收起雨伞，把门留开一道缝，让晚风吹进来。'
+  ]).join('\n\n'), visual_style: '写实', assets: [{kind:'character',name:'柴犬',design:'卷尾'}] } };
 const alien = {...story,id:'story_alien',result:{...story.result,title:'外星人',assets:[{kind:'scene',name:'外星人街道',design:'店门和路灯'}]}};
 job.request.story_id = story.id;
 const storyboard = { id: 'storyboard_test', parent_id: story.id, h3_prompts: ['An English prompt.'],
   instruction: '按原片生成', result: { title: '测试分镜', summary: '分镜摘要', target_duration: 2, audio_note: '音效建议', continuity: 'A room.',
     clips: [{ duration: 2, shots: [{ start: 0, end: 2, source_start: 0, source_end: 2, description: 'A room.' }] }] } };
+const earlierBoard = {...storyboard, id:'board_earlier', h3_prompts:['First prompt.', 'Second prompt.'],
+  result:{...storyboard.result, title:'雨后归家 · 初稿', target_duration:4,
+    clips:[...storyboard.result.clips, ...storyboard.result.clips]}};
 const call = { id: 'call_test', job_id: round.id, role: 'vision', model: 'test-model', attempt: 1, started_at: created,
   status: 'succeeded', elapsed_seconds: 1, http_status: 200, usage: { total_tokens: 12 }, url: 'https://mock.test', request: {}, response: {} };
 const requests = [];
@@ -194,7 +204,7 @@ async function main() {
         else if (url.pathname === `/api/records/${video.id}`) result = video;
         else if (url.pathname === `/api/videos/${video.id}/rounds`) result = [round];
         else if (url.pathname === `/api/rounds/${round.id}`) result = round;
-        else if (url.pathname === `/api/stories/${story.id}/workspace`) result = {boards:[{id:storyboard.id,job_id:job.id,title:storyboard.result.title,created_at:created,version_number:2,selected_images:{0:'first'}}],images,asset_jobs:assetJobs,board_jobs:[job],video_jobs:videoJobs,selected_images:selected,image_configured:true};
+        else if (url.pathname === `/api/stories/${story.id}/workspace`) result = {boards:[{id:storyboard.id,job_id:job.id,title:storyboard.result.title,created_at:created,version_number:2,selected_images:{0:'first'}},{id:earlierBoard.id,title:earlierBoard.result.title,version_number:1,created_at:created}],images,asset_jobs:assetJobs,board_jobs:[job],video_jobs:videoJobs,selected_images:selected,image_configured:true};
         else if (url.pathname === `/api/storyboards/${storyboard.id}/clips/0/videos` && req.method === 'POST') {
           result = {id:'clip_job',status:'queued',request:{storyboard_id:storyboard.id,clip_index:0},created_at:created};
           videoJobs.push(result);
@@ -235,12 +245,14 @@ async function main() {
           result = {...assetJobs[0], id:'asset_retry', status:'running', error:null};
           assetJobs.unshift(result);
         }
+        else if (url.pathname === `/api/records/${earlierBoard.id}`) result = earlierBoard;
         else if (url.pathname === `/api/records/${storyboard.id}`) result = storyboard;
         else if (url.pathname === `/api/rounds/${round.id}/calls`) result = {items:[{...call,job_id:'job_image',role:'image',status:'failed',http_status:404}],total:1,page:1,pages:1};
         else if (url.pathname === '/api/calls' && url.searchParams.get('job_id') === 'clip_job') {
           const items = ['first', 'second'].map(id => ({...call, id, role:'video', tag:'poll', job_id:'clip_job', status:'succeeded'}));
           result = {items:url.searchParams.get("fold_polls") === "true" ? [{...items[0], poll_count:2}] : items, total:2, page:1, pages:1};
         }
+        else if (url.pathname === '/api/calls' && url.searchParams.get('status') === 'interrupted') result = {items:[],total:0,page:1,pages:1};
         else if (url.pathname === '/api/calls') result = { items: [
           url.searchParams.get('status') === 'failed' ? {...call, status:'failed'} : call
         ], total: 1, page: 1, pages: 1 };
@@ -320,6 +332,12 @@ async function main() {
     }
     async function capture(name) {
       await sleep(200);
+      if (process.env.VR_SCREENSHOTS && /-(1440|375)$/.test(name)) {
+        const directory = path.resolve(process.env.VR_SCREENSHOTS);
+        await fs.mkdir(directory, { recursive: true });
+        const shot = await cdp('Page.captureScreenshot', {format:'png'});
+        await fs.writeFile(path.join(directory, name + '.png'), Buffer.from(shot.data, 'base64'));
+      }
       snapshots[name] = await evaluate(`(() => {
         const props = ['display','position','width','height','padding','margin','gap','grid-template-columns','flex-direction',
           'font-size','font-weight','line-height','color','background-color','border','border-radius','white-space','overflow-wrap'];
@@ -330,6 +348,10 @@ async function main() {
         });
       })()`);
       assert.ok(await evaluate('document.documentElement.scrollWidth <= innerWidth'), `${name}: horizontal overflow`);
+    }
+    async function captureReading(name, selector) {
+      await evaluate(`document.querySelector(${JSON.stringify(selector)}).scrollIntoView({block:'start'})`);
+      await capture(name);
     }
     for (const width of [1440, 820, 375]) {
       await cdp('Emulation.setEmulatedMedia', {features: [
@@ -397,6 +419,8 @@ async function main() {
           input.dispatchEvent(new Event('change'));
         })()`);
         await until("document.getElementById('mv-audio').duration === 1");
+        await click('mv-generate');
+        await until("document.activeElement.id === 'mv-add' && document.getElementById('mv-feedback').textContent.includes('至少一张参考图')");
         await evaluate("document.getElementById('mv-audio').muted = true; document.getElementById('mv-audio').play()", true);
         await until("document.getElementById('mv-audio').currentTime > 0");
       }
@@ -473,7 +497,7 @@ async function main() {
         await evaluate("const jumps=document.querySelector('#mv-jumps'); jumps.selectedIndex=0; jumps.dispatchEvent(new Event('change'))");
         assert.ok(await evaluate("document.querySelector('#mv-jump-prev').disabled"));
         await cdp('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
-        await evaluate("document.querySelector('#mv-jump-next').click()");
+        await evaluate("const pickerAfterResize=document.getElementById('mv-jumps'); pickerAfterResize.selectedIndex=0; pickerAfterResize.dispatchEvent(new Event('change')); document.getElementById('mv-jump-next').click()");
         assert.equal(await evaluate("document.activeElement.id"), "mv-shot-title-2");
         assert.equal(await evaluate("document.querySelector('#mv-output article:nth-child(2) [data-prompt-disclosure]').open"), false);
         await click('mv-jump-prev');
@@ -525,7 +549,18 @@ async function main() {
         assert.ok(await evaluate(details + ".innerText.includes('首张参考图')"));
         await cdp('Emulation.setDeviceMetricsOverride', {width:375, height:812, deviceScaleFactor:1, mobile:false});
         assert.ok(await evaluate(details + ".scrollWidth <= " + details + ".clientWidth"));
+        const savedClip = '#mv-output article:nth-child(2) [data-results]';
+        await evaluate("document.querySelector('#mv-output article:nth-child(2) [data-video-preview] summary').click()");
+        await captureReading('mv-saved-result-375', savedClip);
+        assert.ok(await evaluate(`(() => {
+          const panel = document.querySelector('${savedClip}');
+          const adopt = panel.querySelector('[data-adopt]');
+          return adopt.scrollWidth <= adopt.clientWidth && !panel.querySelector('[data-history]').textContent.includes('Invalid Date');
+        })()`));
+        assert.ok(await evaluate("document.querySelector('#mv-output article:nth-child(2) [data-video-preview]').open"));
+
         await cdp('Emulation.setDeviceMetricsOverride', {width:1440, height:900, deviceScaleFactor:1, mobile:false});
+        await captureReading('mv-saved-result-1440', savedClip);
         await evaluate("const historySelect = document.querySelector('#mv-output article:nth-child(2) [data-history]'); historySelect.value='mvvideo0'; historySelect.dispatchEvent(new Event('change'))");
         assert.ok(await evaluate(details + ".textContent.includes('分辨率')"));
         assert.ok(await evaluate("document.querySelector('#mv-output article:nth-child(2) [data-download]').href.endsWith('/mvvideo0/video')"));
@@ -551,6 +586,7 @@ async function main() {
       await moveTo('#mv-stack');
       await until("document.querySelector('#mv-images.expanded')");
       const opening = await evaluate('window.mvMotion');
+      if (width === 1440) await capture('mv-reference-images-1440');
       const centers = await evaluate(`[...document.querySelectorAll('.mv-photo')].map(card => {
         const {m41, m42} = new DOMMatrix(getComputedStyle(card).transform);
         return [m41, m42];
@@ -607,6 +643,20 @@ async function main() {
       assert.equal(await evaluate("document.querySelector('#mv-gallery img').alt"), 'second.png');
       await moveTo('#mv-shot-menu');
       await until("!document.querySelector('#mv-images.expanded')");
+      if (width === 375) {
+        await cdp('Emulation.setTouchEmulationEnabled', {enabled:true});
+        await click('mv-stack');
+        await captureReading('mv-reference-images-375', '#mv-images');
+        assert.ok(await evaluate(`(() => {
+          const cards = document.querySelectorAll('#mv-gallery .mv-photo');
+          const remove = cards[2].querySelector('.mv-photo-remove').getBoundingClientRect();
+          return cards[2].getBoundingClientRect().top >= cards[0].getBoundingClientRect().bottom &&
+            remove.height >= 44 && remove.width >= 44 && document.querySelector('#mv-close-images').offsetHeight >= 44;
+        })()`));
+        await click('mv-close-images');
+        assert.equal(await evaluate('document.activeElement.id'), 'mv-stack');
+        await cdp('Emulation.setTouchEmulationEnabled', {enabled:false});
+      }
       await click('mv-stack');
       await evaluate("document.querySelectorAll('#mv-gallery .mv-photo-remove').forEach(button => button.click())");
       assert.ok(await evaluate("document.getElementById('mv-stack').hidden && !document.getElementById('mv-add').hidden"));
@@ -704,8 +754,42 @@ async function main() {
         await until("document.getElementById('mv-version').value === '2'");
         assert.equal(mvVersions[0].images[0].name, 'first.png');
         assert.equal(mvVersions[1].images[0].name, 'v2.png');
+        await evaluate(`(() => {
+          const original = window.fetch;
+          window.fetch = (url, ...args) => {
+            if (!String(url).endsWith('/mv/records/mv_test?version=1')) return original(url,...args);
+            window.fetch = original;
+            return Promise.resolve(Response.json({detail:'测试读取失败'}, {status:503}));
+          };
+        })()`);
         await evaluate("const picker=document.getElementById('mv-version'); picker.value='1'; picker.dispatchEvent(new Event('change'))");
+        await until("!document.getElementById('mv-retry-load').hidden && document.getElementById('mv-load-message').textContent.includes('测试读取失败')");
+        await click('mv-retry-load');
         await until("document.getElementById('mv-prompt').value === '' && !document.getElementById('mv-result').hidden");
+        await until("document.activeElement.id === 'mv-version'");
+        for (const size of [375,1440]) {
+          await cdp('Emulation.setDeviceMetricsOverride', {width:size,height:900,deviceScaleFactor:1,mobile:false});
+          await captureReading('mv-version-picker-' + size, '#mv-version');
+          await cdp('Input.dispatchKeyEvent', {type:'keyDown', key:'Escape', code:'Escape', windowsVirtualKeyCode:27});
+          await cdp('Input.dispatchKeyEvent', {type:'keyUp', key:'Escape', code:'Escape', windowsVirtualKeyCode:27});
+          await captureReading('mv-song-preview-' + size, '.mv-song');
+          if (size === 375) {
+            await until("!document.querySelector('#mv-player [data-track-play]').disabled");
+            await evaluate("document.querySelector('#mv-player [data-track-play]').click()", true);
+            await until("!document.getElementById('mv-audio').paused");
+            await evaluate("document.querySelector('#mv-player [data-track-play]').click()", true);
+            await until("document.getElementById('mv-audio').paused");
+            await evaluate("const seek=document.querySelector('#mv-player [data-track-seek]'); seek.value=0.5; seek.dispatchEvent(new Event('input'))");
+            await until("Math.abs(document.getElementById('mv-audio').currentTime - 0.5) < 0.05");
+          }
+        }
+        await until("document.querySelector('#mv-player [data-track-play]').disabled === false");
+        await evaluate("document.getElementById('mv-audio').loop=true; document.getElementById('mv-audio').play()", true);
+        await click('nav-library');
+        await until("document.getElementById('mv-audio').paused");
+        await evaluate("location.hash='#mv/mv_test?version=1'");
+        await until("!document.getElementById('mv-result').hidden && document.getElementById('mv-version').value==='1'");
+
         await cdp('Page.reload');
         await until("document.getElementById('mv-title')?.textContent === '改名' && document.getElementById('mv-version').value === '1'");
         await click('mv-delete-version');
@@ -727,18 +811,60 @@ async function main() {
       await capture(`library-dark-${width}`);
       await click('theme-toggle');
       await click('view-grid'); await capture(`library-grid-${width}`);
-      await click('source-url'); await capture(`import-url-${width}`); await click('source-file');
+      if (await evaluate("document.getElementById('toggle-import').getAttribute('aria-expanded') === 'true'")) await click('toggle-import');
+      assert.equal(await evaluate("document.getElementById('library-import').offsetHeight"), 0);
+      await click('toggle-import');
+      assert.ok(await evaluate("document.getElementById('library-import').offsetHeight > 0"));
+      await click('source-url'); await capture(`import-url-${width}`);
+      await click('import-submit');
+      assert.ok(await evaluate("document.activeElement.id === 'video-url' && document.activeElement.getAttribute('aria-invalid') === 'true'"));
+      await click('source-file'); await click('toggle-import');
       await evaluate("location.hash='#video/video_test'");
       await until("document.querySelector('[data-seek]') !== null");
       await click('tab-result'); await capture(`analysis-${width}`);
+      await evaluate("document.querySelector('[data-jump=analysis-dialogue]').click()");
+      assert.equal(await evaluate('document.activeElement.id'), 'analysis-dialogue');
+      await evaluate("document.querySelector('[data-jump=analysis-start]').click()");
+      await captureReading(`analysis-reading-${width}`, '#analysis-start');
       await click('tab-storyboard'); await until("document.querySelector('[data-copy-prompt]') !== null");
-      await click('story-text-tab'); await capture(`story-text-${width}`);
+      if (width === 375) {
+        assert.equal(await evaluate("document.querySelector('.analysis-overview').offsetHeight"), 0);
+        await click('toggle-overview');
+        assert.ok(await evaluate("document.querySelector('.analysis-overview').offsetHeight > 0"));
+        await click('toggle-overview');
+      }
+      await click('story-text-tab'); await captureReading(`story-text-${width}`, '#story-content');
+      await click('return-story-version');
+      assert.equal(await evaluate('document.activeElement.id'), 'story-select');
       await click('story-assets-tab'); await capture(`assets-${width}`);
       await evaluate("document.querySelector('[data-gallery]').click()");
       await capture(`candidates-${width}`);
       assert.equal(await evaluate("getComputedStyle(document.querySelector('#candidate-grid')).gridTemplateColumns.split(' ').length"), width === 375 ? 2 : 3);
       await click('candidate-close');
-      await click('story-boards-tab'); await capture(`storyboard-${width}`);
+      await click('story-boards-tab');
+      const switchBoard = id => evaluate(`(() => { const picker = document.getElementById('storyboard-select'); picker.value=${JSON.stringify(id)}; picker.dispatchEvent(new Event('change')); })()`);
+      await evaluate(`(() => {
+        const original = window.fetch;
+        window.fetch = (url, ...args) => {
+          if (url !== '/api/records/board_earlier') return original(url, ...args);
+          window.fetch = original;
+          return new Promise(resolve => {window.releaseBoard = () => resolve(original(url, ...args));});
+        };
+      })()`);
+      await switchBoard('board_earlier');
+      await until("document.querySelector('#storyboard-result [role=status]')?.textContent.includes('正在读取分镜版本')");
+      await switchBoard('storyboard_test');
+      await evaluate("window.releaseBoard()");
+      await until("document.querySelector('#storyboard-result h2')?.textContent === '测试分镜'");
+      await switchBoard('board_earlier');
+      await until("!!document.getElementById('clip-jump')");
+      await captureReading(`storyboard-${width}`, '.storyboard-summary');
+      await evaluate("var jump=document.getElementById('clip-jump'); jump.value='1'; jump.dispatchEvent(new Event('change'))");
+      assert.equal(await evaluate('document.activeElement.id'), 'board-clip-1');
+      await evaluate("document.querySelector('[data-return-version]').click()");
+      assert.equal(await evaluate('document.activeElement.id'), 'storyboard-select');
+      await switchBoard('storyboard_test');
+      await until("document.querySelector('#storyboard-result h2')?.textContent === '测试分镜'");
       await evaluate("document.querySelectorAll('#storyboard-result .prompt-card details').forEach(d => d.open = true)");
       await assertFillsTextColumn('#storyboard-result .h3-prompt');
       await assertFillsTextColumn('.timeline-shot .preserve-text');
@@ -977,6 +1103,35 @@ async function main() {
     assert.equal(await evaluate("document.querySelectorAll('#all-calls [data-call]').length"), 1);
     await click('call-expand-polls');
     await until("document.querySelectorAll('#all-calls [data-call]').length === 2");
+    await evaluate(`(() => {
+      const original = window.fetch;
+      window.fetch = (url, ...args) => String(url).startsWith('/api/calls?')
+        ? Promise.resolve(Response.json({detail:'服务暂不可用'}, {status:503}))
+        : original(url, ...args);
+      window.restoreCalls = () => { window.fetch = original; };
+    })()`);
+    await click('refresh-calls');
+    await until("document.getElementById('calls-feedback').classList.contains('is-error')");
+    await evaluate("window.restoreCalls()");
+    await click('refresh-calls');
+    await until("document.getElementById('calls-feedback').hidden && !document.getElementById('all-calls').hidden");
+    await evaluate("location.hash='#calls?status=interrupted'");
+    await until("document.getElementById('all-calls').textContent.includes('当前条件下没有调用记录')");
+    await click('clear-call-filter');
+    await until("location.hash === '#calls' && document.querySelector('#all-calls [data-call]') !== null");
+    await evaluate("location.hash='#video/video_test'");
+    await until("!document.getElementById('detail-view').hidden");
+    await evaluate(`(() => {
+      const original = window.fetch;
+      window.fetch = (url, ...args) => url === '/api/records/held'
+        ? new Promise(resolve => { window.failDetail = () => { window.fetch = original; resolve(Response.json({detail:'测试失败'}, {status:404})); }; })
+        : original(url, ...args);
+      location.hash = '#video/held';
+    })()`);
+    await until("typeof window.failDetail === 'function'");
+    assert.ok(await evaluate("document.getElementById('detail-view').hidden && !state.video"));
+    await evaluate("window.failDetail()");
+    await until("!document.getElementById('retry-detail').hidden");
     // A failed storyboard script must not prevent the library from loading or retrying.
     omitStoryboard = true;
     libraryUnavailable = true;
@@ -985,6 +1140,11 @@ async function main() {
     libraryUnavailable = false;
     await click('refresh');
     await until("document.querySelector('[data-preview]') !== null");
+    await click('nav-mv');
+    await until("!document.getElementById('mv-view').hidden");
+    await cdp('Emulation.setTouchEmulationEnabled', {enabled:true});
+    assert.ok(await evaluate("(() => {const r=document.querySelector('#mv-strategy-info summary').getBoundingClientRect();return r.width >= 44 && r.height >= 44})()"));
+    await cdp('Emulation.setTouchEmulationEnabled', {enabled:false});
     assert.deepEqual(errors, [], 'Uncaught browser exceptions');
     if (baseline) {
       await fs.mkdir(path.dirname(snapshotPath), { recursive: true });

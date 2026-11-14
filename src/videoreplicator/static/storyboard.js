@@ -55,6 +55,9 @@ function setRewriteAnalysis(analysis) {
   rewrite.storyJob = null;
   $("story-history").open = false;
   $("story-history").hidden = true;
+  $("story-loading").textContent = "正在读取故事版本…";
+  $("story-loading").classList.remove("is-error");
+  $("story-loading").hidden = !analysis;
   $("story-content").replaceChildren();
   $("story-select").replaceChildren();
   $("story-select").disabled = true;
@@ -197,7 +200,7 @@ let originalId = "";
 let candidateGridScroll = 0;
 
 function pickButton(image, chosen) {
-  return `<button class="secondary" data-pick="${esc(image.id)}" data-index="${galleryIndex}" ${chosen ? "data-deselect" : ""}>${chosen ? "取消选用" : "选用此图"}</button>`;
+  return `<button class="secondary" aria-pressed="${chosen}" data-pick="${esc(image.id)}" data-index="${galleryIndex}" ${chosen ? "data-deselect" : ""}>${chosen ? "取消选用" : "选用此图"}</button>`;
 }
 function setCandidateMarkup(element, markup) {
   if (element.dataset.markup === markup) return;
@@ -421,12 +424,20 @@ $("story-select").onchange = () => {
   leaveAssetPage();
   rewrite.storyId = $("story-select").value;
   rewrite.pendingStory = null;
+  $("story-loading").textContent = "正在读取故事版本…";
+  $("story-loading").classList.remove("is-error");
+  $("story-loading").hidden = false;
   rewrite.story = null;
   $("story-workspace").hidden = true;
   rewrite.selection++;
   updateRewriteButtons();
   action(null,refreshStoryboards);
 };
+function focusReadingControl(control) {
+  control.focus({preventScroll:true});
+  control.scrollIntoView({block:"center"});
+}
+$("return-story-version").onclick = () => focusReadingControl($("story-select"));
 function setOptions(picker, markup, value) {
   if (picker.dataset.options !== markup || !picker.options.length) {
     picker.innerHTML = markup;
@@ -440,7 +451,19 @@ async function refreshStoryboards() {
   if (!analysis) return;
   const serial = ++rewrite.refresh;
   const current = () => rewrite.analysis?.id === analysis.id && serial === rewrite.refresh;
-  const data = await api("/analyses/" + analysis.id + "/stories");
+  const readVersion = async path => {
+    try {
+      return await api(path);
+    } catch (error) {
+      if (current() && $("story-workspace").hidden) {
+        $("story-loading").classList.add("is-error");
+        $("story-loading").hidden = false;
+        $("story-loading").textContent = "无法读取故事版本，正在等待重试。" + error.message;
+      }
+      throw error;
+    }
+  };
+  const data = await readVersion("/analyses/" + analysis.id + "/stories");
   if (!current()) return;
   rewrite.storyJob = data.jobs[0];
   renderTasks($("story-tasks"),data.jobs,"故事改写");
@@ -455,8 +478,8 @@ async function refreshStoryboards() {
   if (changed || !story) $("story-workspace").hidden = true;
   rewrite.story = story;
   updateRewriteButtons();
-  if (!story) { $("rewrite-brief").open = true; return; }
-  const workspace = await api("/stories/" + story.id + "/workspace");
+  if (!story) { $("story-loading").hidden = true; $("rewrite-brief").open = true; return; }
+  const workspace = await readVersion("/stories/" + story.id + "/workspace");
   if (!current() || rewrite.storyId !== story.id) return;
   if (changed || completed) {
     leaveAssetPage();
@@ -490,11 +513,13 @@ async function refreshStoryboards() {
   if (finished) rewrite.pendingBoard = null;
   const board = finished || workspace.boards.find(b => b.id === rewrite.selected) || workspace.boards[0];
   setOptions($("storyboard-select"),workspace.boards.map((b,i) => `<option value="${esc(b.id)}">v${b.version_number || workspace.boards.length-i} · ${esc(b.title)} · ${date(b.created_at)}</option>`).join("") || "<option>尚无分镜版本</option>",board?.id || "");
+  $("story-loading").hidden = true;
   $("story-workspace").hidden = false;
   showStoryTab(rewrite.tab || "text");
   await showBoard(board);
 }
 $("storyboard-select").onchange = () => action(null,() => showBoard(rewrite.boards.find(b => b.id === $("storyboard-select").value)));
+let loadingBoard;
 async function showBoard(board) {
   const seq = ++rewrite.selection;
   const story = rewrite.story;
@@ -505,6 +530,7 @@ async function showBoard(board) {
   if (rewrite.callJob) $("rewrite-calls-link").href = callsHref("job_id", rewrite.callJob);
   $("rewrite-call-details").hidden = !board;
   if (!board) {
+    loadingBoard = null;
     rewrite.signature = null;
     $("storyboard-result").innerHTML = empty("尚无分镜版本","根据当前故事生成第一版分镜。");
     return;
@@ -513,8 +539,21 @@ async function showBoard(board) {
     renderVideoJobs(board.id);
     return;
   }
-  $("storyboard-result").replaceChildren();
-  const record = await api("/records/" + board.id);
+  rewrite.signature = null;
+  if (loadingBoard?.id !== board.id) {
+    loadingBoard = {id:board.id, request:api("/records/" + board.id)};
+    $("storyboard-result").innerHTML = '<p role="status" class="state-message">正在读取分镜版本…</p>';
+  }
+  let record;
+  try {
+    record = await loadingBoard.request;
+  } catch (error) {
+    if (seq !== rewrite.selection || rewrite.storyId !== story.id) return;
+    $("storyboard-result").innerHTML = '<p role="status" class="state-message is-error">无法读取分镜版本，正在等待重试。' + esc(error.message) + '</p>';
+    return;
+  } finally {
+    if (seq === rewrite.selection) loadingBoard = null;
+  }
   if (seq !== rewrite.selection || rewrite.storyId !== story.id) return;
   if (record.parent_id !== story.id) throw Error("分镜与当前故事不匹配");
   renderStoryboard(record,story);
@@ -598,9 +637,10 @@ function renderStoryboard(record, story) {
     }).join("") + '</article>'
     ).join('');
   }
+  const clipPicker = r.clips.length > 1 ? `<label class="clip-picker">跳到片段<select id="clip-jump"><option value="">选择片段</option>${r.clips.map((clip, i) => `<option value="${i}">片段 ${i + 1} · ${clip.duration} 秒</option>`).join("")}</select></label>` : "";
   let elapsed = 0;
   $("storyboard-result").innerHTML =
-    `<section class="panel storyboard-summary"><div class="section-heading"><div><h2>${esc(r.title)}</h2></div>${prompts.length > 1 ? `<button id="copy-all-prompts" class="icon-button" aria-label="复制全部提示词" title="复制全部提示词">${icon("copy")}</button>` : ""}</div><p class="summary">${esc(r.summary)}</p><div class="analysis-stats"><span>${r.clips.length} 段独立提示词</span><span>共 ${r.target_duration} 秒</span></div><details><summary>查看本次改写要求与场景描述</summary><h3>改写要求</h3><p class="preserve-text">${esc(story.instruction || "")}</p><h3>角色与场景</h3><p class="preserve-text">${esc(r.continuity)}</p></details></section>` +
+    `<section class="panel storyboard-summary"><div class="section-heading"><div><h2>${esc(r.title)}</h2></div>${prompts.length > 1 ? `<button id="copy-all-prompts" class="icon-button" aria-label="复制全部提示词" title="复制全部提示词">${icon("copy")}</button>` : ""}</div><p class="summary">${esc(r.summary)}</p><div class="analysis-stats"><span>${r.clips.length} 段独立提示词</span><span>共 ${r.target_duration} 秒</span></div><details><summary>查看本次改写要求与场景描述</summary><h3>改写要求</h3><p class="preserve-text">${esc(story.instruction || "")}</p><h3>角色与场景</h3><p class="preserve-text">${esc(r.continuity)}</p></details>${clipPicker}</section>` +
     r.clips
       .map((clip, i) => {
         const start = elapsed;
@@ -608,7 +648,7 @@ function renderStoryboard(record, story) {
         const references = Object.keys(record.selected_images || {}).length;
         const output = Math.max(4, Math.ceil(clip.duration));
         return `<article class="panel prompt-card">
-          <h3>片段 ${i + 1}</h3>
+          <h3 id="board-clip-${i}" tabindex="-1">片段 ${i + 1}</h3>
           <p class="clip-meta muted">目标时间 ${stamp(start)}–${stamp(elapsed)} · ${clip.shots.length} 个镜头 · ${references ? references + " 张参考图" : "纯文本生成"}${output !== clip.duration ? " · 输出 " + output + " 秒" : ""}</p>
           <div class="clip-actions">
             <span class="muted" role="status" data-video-status></span>
@@ -626,7 +666,14 @@ function renderStoryboard(record, story) {
         </article>`;
       })
       .join("");
-  delegateClicks($("storyboard-result"), {
+  const result = $("storyboard-result");
+  result.insertAdjacentHTML("beforeend", '<button type="button" class="secondary" data-return-version>返回分镜版本</button>');
+  if ($("clip-jump")) $("clip-jump").onchange = event => {
+    if (event.target.value) focusReadingControl($("board-clip-" + event.target.value));
+    event.target.value = "";
+  };
+  delegateClicks(result, {
+    "[data-return-version]": () => focusReadingControl($("storyboard-select")),
     "[data-sequence]": b => showClipSequence(
       Array.from($("storyboard-result").querySelectorAll(".clip-actions [data-video-preview]"), item => item.dataset.videoPreview),
       Number(b.dataset.sequence), r.title),

@@ -69,6 +69,7 @@
     images.forEach((card, i) => {
       card.style.setProperty("--col", i);
       card.style.setProperty("--layer", 10 - i);
+      card.dataset.number = i + 1;
       card.title = "<Picture " + (i + 1) + "> " + card.firstChild.alt;
       card.querySelector(".mv-photo-change").setAttribute("aria-label", "替换参考图 " + (i + 1) + "：" + card.firstChild.alt);
       card.lastChild.setAttribute("aria-label", "移除参考图 " + (i + 1) + "：" + card.firstChild.alt);
@@ -140,7 +141,7 @@
       if (reader.readyState === FileReader.LOADING) reader.abort();
       layout();
       if (event.detail) images[index]?.classList.add("mv-replacement");
-      else (images[index]?.lastChild || add).focus();
+      else (images[index]?.lastChild || images.at(-1)?.lastChild || add).focus();
     };
     card.append(img, change, picker, remove);
     gallery.append(card);
@@ -149,6 +150,10 @@
     else reader.readAsDataURL(file);
   }
 
+  get("close-images").onclick = () => {
+    showImages(false);
+    stack.focus();
+  };
   stack.onclick = () => {
     showImages(true);
     gallery.querySelector("button")?.focus();
@@ -428,7 +433,12 @@
   });
 
   get("delete").onclick = () => removeRecord(currentRecord, get("title").textContent);
-  get("version").onchange = () => { location.hash = `mv/${currentRecord}?version=${get("version").value}`; };
+  let focusVersionHash = "";
+  get("version").onchange = () => {
+    focusVersionHash = `#mv/${currentRecord}?version=${get("version").value}`;
+    location.hash = focusVersionHash;
+  };
+  get("retry-load").onclick = () => window.openMVView(location.hash.slice(1));
 
   window.openMVView = async hash => {
     clearTimeout(operationTimer);
@@ -441,13 +451,18 @@
     const generation = ++viewGeneration;
     const [path, query] = hash.split("?");
     const id = path.split("/")[1] || null;
+    const restoreVersionFocus = focusVersionHash === "#" + hash || document.activeElement === get("retry-load");
+    focusVersionHash = "";
+    get("load-state").hidden = !id;
+    get("load-message").classList.remove("is-error");
+    get("retry-load").hidden = true;
     const composer = generate.closest(".mv-composer");
     if (currentRecord || id) resetForm();
     currentRecord = id;
     get("history").hidden = !!id;
     get("back").hidden = !id;
     get("detail-tools").hidden = true;
-    get("title").textContent = "MV制作";
+    get("title").textContent = "MV 制作";
     get("edit-name").hidden = true;
     get("name-editor").hidden = true;
     generate.textContent = id ? "生成新版本分镜" : "生成分镜";
@@ -460,8 +475,20 @@
       return refreshRecords();
     }
     const version = new URLSearchParams(query).get("version");
-    const record = await api("/mv/records/" + encodeURIComponent(id) + (version ? "?version=" + encodeURIComponent(version) : ""));
+    get("load-message").textContent = version ? "正在读取分镜 V" + version + "…" : "正在读取 MV 制作记录…";
+    let record;
+    try {
+      record = await api("/mv/records/" + encodeURIComponent(id) + (version ? "?version=" + encodeURIComponent(version) : ""));
+    } catch (error) {
+      if (generation !== viewGeneration || location.hash !== "#" + hash) return;
+      get("load-message").textContent = "无法读取此分镜版本。" + error.message;
+      get("load-message").classList.add("is-error");
+      get("retry-load").hidden = false;
+      if (restoreVersionFocus) get("retry-load").focus();
+      return;
+    }
     if (generation !== viewGeneration || location.hash !== "#" + hash) return;
+    get("load-state").hidden = true;
     const snapshot = record.snapshot;
     get("title").textContent = get("name").value = record.name;
     get("edit-name").hidden = false;
@@ -488,6 +515,10 @@
     displayBoard({...snapshot, record_id:id, number:record.number});
     get("result").hidden = get("detail-tools").hidden = composer.hidden = false;
     updateBackToShots();
+    if (restoreVersionFocus) {
+      get("version").focus({preventScroll:true});
+      get("version").scrollIntoView({block:"center"});
+    }
   };
 
   function setupFramePicker(card, board, index) {
@@ -1067,7 +1098,8 @@
           }
           if (videos.length && (select.dataset.latest !== videos[0].id || select.options.length !== videos.length)) {
             select.replaceChildren(...videos.map((job, i) => {
-              const option = new Option(`第 ${videos.length-i} 次成片 · ${date(job.created_at)}`, job.id);
+              const created = job.created_at && Number.isFinite(Date.parse(job.created_at)) ? " · " + date(job.created_at) : "";
+              const option = new Option(`第 ${videos.length-i} 次成片${created}`, job.id);
               option.dataset.label = option.text;
               return option;
             }));
@@ -1169,7 +1201,7 @@
               <div class="mv-history-actions">
                 <button class="secondary" data-adopt>选用成片</button>
                 <button class="secondary" type="button" data-sequence>连看</button>
-                <a class="icon-button" data-download download aria-label="下载 MP4" title="下载 MP4"><svg aria-hidden="true"><use href="#i-download" /></svg></a>
+                <a class="secondary mv-download" data-download download aria-label="下载 MP4" title="下载 MP4"><svg aria-hidden="true"><use href="#i-download" /></svg><span>下载</span></a>
                 <button type="button" class="icon-button danger" data-delete-video aria-label="删除此成片" title="删除此成片">${icon("trash")}</button>
               </div>
             </div>
@@ -1425,7 +1457,10 @@
   async function generateStoryboard() {
     if (!validate()) return;
     if ((!song && !savedSong) || !images.length) {
-      get("feedback").textContent = "请先添加参考图并选择歌曲。";
+      const missingSong = !song && !savedSong;
+      get("feedback").textContent = !images.length && missingSong ? "请先添加参考图并选择歌曲。" :
+        missingSong ? "请选择歌曲。" : "请添加至少一张参考图。";
+      get(images.length ? "audio-add" : "add").focus();
       return;
     }
     const composer = generate.closest(".mv-composer");
