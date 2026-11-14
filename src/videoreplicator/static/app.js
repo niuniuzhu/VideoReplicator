@@ -646,7 +646,7 @@ function renderAnalysis(analysis) {
       const player = $("detail-preview");
       player.currentTime = Number(b.dataset.seek);
       player.scrollIntoView({ block: "center" });
-      player.focus();
+      player.parentElement.querySelector("[data-track-play]").focus({preventScroll:true});
     },
   });
 }
@@ -845,6 +845,142 @@ $("confirm-delete").onclick = async () => {
   }
 };
 $("close-call").onclick = () => $("call-dialog").close();
+function formatClipTime(value) {
+  const centiseconds = Math.max(0, Math.round(Number(value) * 100));
+  const minutes = Math.floor(centiseconds / 6000);
+  const seconds = Math.floor(centiseconds / 100) % 60;
+  const fraction = centiseconds % 100;
+  const suffix = fraction ? "." + String(fraction).padStart(2, "0").replace(/0$/, "") : "";
+  return String(minutes).padStart(2, "0") + ":" + String(seconds).padStart(2, "0") + suffix;
+}
+function trackTime(seconds) {
+  return Math.floor(seconds / 60) + ":" + String(Math.floor(seconds % 60)).padStart(2, "0");
+}
+const mediaVolumeKey = "vr-media-volume";
+let mediaVolume = {level:1, muted:false};
+try {
+  const saved = JSON.parse(localStorage.getItem(mediaVolumeKey));
+  if (Number.isFinite(saved?.level) && saved.level > 0 && saved.level <= 1 && typeof saved.muted === "boolean")
+    mediaVolume = saved;
+} catch {}
+
+function applyMediaVolume(track) {
+  track.volume = mediaVolume.level;
+  track.muted = mediaVolume.muted;
+}
+
+function saveMediaVolume(level, muted) {
+  mediaVolume = {level, muted};
+  try { localStorage.setItem(mediaVolumeKey, JSON.stringify(mediaVolume)); } catch {}
+  document.querySelectorAll("[data-managed-volume]").forEach(track => {
+    if (!track.hidden) applyMediaVolume(track);
+  });
+}
+
+function attachTrackControls(media, start = 0, stop = Infinity) {
+  const controls = $("mv-track-template").content.firstElementChild.cloneNode(true);
+  const playTrack = controls.querySelector("[data-track-play]");
+  const seekTrack = controls.querySelector("[data-track-seek]");
+  const muteTrack = controls.querySelector("[data-track-mute]");
+  const volumePanel = controls.querySelector(".track-volume-panel");
+  const volumeSlider = controls.querySelector("[data-track-volume]");
+  const volumeValue = controls.querySelector("[data-volume-value]");
+  muteTrack.popoverTargetElement = volumePanel;
+  muteTrack.popoverTargetAction = "show";
+  let hideTimer;
+  function showVolume() {
+    clearTimeout(hideTimer);
+    volumePanel.showPopover({source:muteTrack});
+  }
+  function scheduleHide() {
+    clearTimeout(hideTimer);
+    hideTimer = setTimeout(() => {
+      if (!volumeSlider.matches(":focus-visible") && !muteTrack.matches(":focus-visible"))
+        volumePanel.hidePopover();
+    }, 180);
+  }
+  for (const element of [muteTrack, volumePanel]) {
+    element.addEventListener("pointerenter", event => {
+      if (event.pointerType === "mouse") showVolume();
+    });
+    element.addEventListener("pointerleave", event => {
+      if (event.pointerType === "mouse") scheduleHide();
+    });
+    element.addEventListener("focusout", scheduleHide);
+  }
+  muteTrack.addEventListener("focus", () => { if (muteTrack.matches(":focus-visible")) showVolume(); });
+  const timeLabel = controls.querySelector("[data-track-time]");
+  seekTrack.min = start;
+  const stage = media.closest(".video-player");
+  const tracks = stage ? Array.from(stage.querySelectorAll("video")) : [media];
+  const activeTrack = () => tracks.find(track => !track.hidden) || media;
+  tracks.at(-1).after(controls);
+  if (stage) {
+    seekTrack.setAttribute("aria-label", "视频播放进度");
+    const fullscreen = controls.querySelector("[data-fullscreen]");
+    fullscreen.hidden = !stage.requestFullscreen;
+    fullscreen.onclick = async () => {
+      try {
+        if (document.fullscreenElement === stage) await document.exitFullscreen();
+        else await stage.requestFullscreen();
+      } catch { notice("当前窗口无法切换全屏。", true); }
+    };
+    stage.addEventListener("fullscreenchange", () => {
+      const label = document.fullscreenElement === stage ? "退出全屏" : "全屏";
+      fullscreen.setAttribute("aria-label", label);
+      fullscreen.title = label;
+    });
+  }
+  function syncTrack() {
+    const track = activeTrack();
+    const duration = Number.isFinite(track.duration) ? track.duration : 0;
+    const end = Math.min(duration, stop);
+    const ready = end > start && !track.error;
+    const now = Math.min(end, Math.max(start, track.currentTime));
+    seekTrack.disabled = !ready;
+    playTrack.disabled = stage ? !!track.error : !ready;
+    seekTrack.max = end;
+    seekTrack.value = now;
+    const time = Number.isFinite(stop)
+      ? formatClipTime(Math.round(now * 10) / 10) + " / " + formatClipTime(end)
+      : trackTime(now) + " / " + trackTime(end);
+    timeLabel.textContent = time;
+    seekTrack.setAttribute("aria-valuetext", time);
+    const label = (track.paused ? "播放" : "暂停") + (stage ? "视频" : "歌曲");
+    playTrack.setAttribute("aria-label", label);
+    playTrack.title = label;
+    playTrack.querySelector("path").setAttribute("d", track.paused ? "M7 4v16l13-8z" : "M6 4h4v16H6zm8 0h4v16h-4z");
+    const level = track.muted ? 0 : Math.round(track.volume * 100);
+    volumeSlider.value = level;
+    volumeValue.textContent = level;
+    volumeSlider.setAttribute("aria-valuetext", level + "%");
+    muteTrack.setAttribute("aria-pressed", String(track.muted));
+  }
+  for (const track of tracks) {
+    track.dataset.managedVolume = "";
+    applyMediaVolume(track);
+    for (const event of ["emptied", "durationchange", "timeupdate", "play", "pause", "ended", "volumechange", "error"])
+      track.addEventListener(event, syncTrack);
+  }
+  playTrack.onclick = async () => {
+    const track = activeTrack();
+    if (!track.paused) return track.pause();
+    if (track.currentTime >= Math.min(track.duration, stop)) track.currentTime = start;
+    try { await track.play(); }
+    catch (error) { if (error.name !== "AbortError") notice(stage ? "无法播放这段视频。" : "无法播放这首歌曲，请重新选择。", true); }
+  };
+  seekTrack.oninput = () => { activeTrack().currentTime = Number(seekTrack.value); };
+  volumeSlider.oninput = () => {
+    const track = activeTrack();
+    const level = Number(volumeSlider.value);
+    saveMediaVolume(level > 0 ? level / 100 : track.volume, level === 0);
+    syncTrack();
+  };
+  muteTrack.onclick = () => saveMediaVolume(mediaVolume.level, !activeTrack().muted);
+  syncTrack();
+}
+attachTrackControls($("modal-video"));
+attachTrackControls($("detail-preview"));
 $("close-preview").onclick = () => $("preview-dialog").close();
 function showVideoPreview(title, url) {
   $("preview-title").textContent = title;
@@ -1027,7 +1163,7 @@ $("preview-dialog").addEventListener("close", () => {
     video.removeAttribute("src");
     video.load();
     video.hidden = video.id === "sequence-buffer";
-    video.muted = false;
+    applyMediaVolume(video);
   }
 });
 let polling = false;

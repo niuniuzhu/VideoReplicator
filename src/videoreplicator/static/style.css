@@ -677,6 +677,7 @@ footer {
   gap: var(--space-6);
   align-items: stretch;
 }
+.analysis-overview .video-player { align-content: start; }
 .analysis-overview video {
   background: var(--media-bg);
   width: 100%;

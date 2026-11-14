@@ -215,16 +215,18 @@
     event.target.value = "";
     if (!file) return;
     if (!/\.(mp3|wav|flac)$/i.test(file.name)) return notice("请选择 MP3、WAV 或 FLAC 歌曲。", true);
-    if (audio.src) URL.revokeObjectURL(audio.src);
+    if (audio.src.startsWith("blob:")) URL.revokeObjectURL(audio.src);
     get("analysis-options").hidden = true;
     song = file;
     savedSong = null;
     audio.src = URL.createObjectURL(file);
-    get("audio-change").textContent = file.name;
+    get("track-name").textContent = get("track-name").title = file.name;
+    if (currentRecord) notice("已更换歌曲，生成新版分镜后保存。");
     get("audio-add").hidden = true;
     get("player").hidden = false;
     validate();
   };
+  attachTrackControls(audio);
   audio.onloadedmetadata = validate;
   async function songPCM(file) {
     const rate = 16000;
@@ -468,8 +470,13 @@
     for (const picture of snapshot.images) appendPhoto(picture, picture.url);
     layout();
     savedSong = snapshot.song;
-    audio.src = savedSong.url;
-    get("audio-change").textContent = savedSong.name;
+    storedBlob(snapshot.song.url).then(file => {
+      if (viewGeneration === generation && savedSong === snapshot.song)
+        audio.src = URL.createObjectURL(file);
+    }).catch(error => {
+      if (viewGeneration === generation && savedSong === snapshot.song) notice(error.message, true);
+    });
+    get("track-name").textContent = get("track-name").title = savedSong.name;
     get("player").hidden = false;
     get("audio-add").hidden = true;
     restorePrompt(id + ":" + record.number, snapshot.instruction ?? "");
@@ -882,14 +889,7 @@
     }
     let requestedShot = null;
     let requestedShotTimer;
-    const formatClipTime = value => {
-      const centiseconds = Math.max(0, Math.round(Number(value) * 100));
-      const minutes = Math.floor(centiseconds / 6000);
-      const seconds = Math.floor(centiseconds / 100) % 60;
-      const fraction = centiseconds % 100;
-      const suffix = fraction ? "." + String(fraction).padStart(2, "0").replace(/0$/, "") : "";
-      return String(minutes).padStart(2, "0") + ":" + String(seconds).padStart(2, "0") + suffix;
-    };
+
     const lyrics = board.lyric_ranges;
     get("lyrics").hidden = !Array.isArray(lyrics);
     get("lyrics-text").textContent = lyrics?.map(row => {
@@ -1176,10 +1176,11 @@
           <details class="mv-metadata" data-result-details hidden><summary>成片详情</summary><div class="mv-metadata-groups"></div></details>
           <details class="mv-video-preview" data-video-preview>
             <summary>${icon("eye")}<span>预览成片</span></summary>
-            <div class="mv-frame-history"></div><video controls preload="none" aria-label="${heading}成片"></video>
+            <div class="mv-frame-history"></div><div class="video-player"><video playsinline preload="none" aria-label="${heading}成片"></video></div>
           </details>
           </section>
         </div>`;
+      attachTrackControls(card.querySelector(".video-player video"));
       const options = card.querySelector(".mv-output-options");
       const recovery = card.querySelector("[data-query-recovery]");
       function confirmCancel(jobId) {
@@ -1230,13 +1231,13 @@
         if (!board.song?.url) return notice("此版本缺少原曲", true);
         const dialog = document.createElement("dialog");
         dialog.className = "mv-frame-dialog";
-        dialog.innerHTML = '<form method="dialog" class="section-heading"><h3></h3><button class="secondary">关闭</button></form><audio controls></audio>';
+        dialog.innerHTML = '<form method="dialog" class="section-heading"><h3></h3><button class="secondary">关闭</button></form><audio preload="metadata"></audio>';
         dialog.querySelector("h3").textContent = heading + " · 原曲 " + formatClipTime(clip.start) + "–" + formatClipTime(clip.end);
         const player = dialog.querySelector("audio");
         let objectUrl;
         const start = Number(clip.start);
         const end = Number(clip.end);
-        player.hidden = true;
+        attachTrackControls(player, start, end);
         const loading = document.createElement("p");
         loading.setAttribute("role", "status");
         loading.textContent = "正在读取原曲…";
@@ -1248,7 +1249,6 @@
           }
           player.currentTime = start;
           loading.hidden = true;
-          player.hidden = false;
           player.play().catch(() => {});
         };
         player.onseeking = () => {
@@ -1491,5 +1491,5 @@
     generate.disabled = browserTasks.has("mv-new");
     generate.textContent = generate.disabled ? "正在生成分镜…" : "生成分镜";
   });
-  audio.onerror = () => { get("feedback").textContent = "无法预览这首歌曲，点击文件名可更换。"; };
+  audio.onerror = () => { get("feedback").textContent = "无法预览这首歌曲，请点击「更换歌曲」重新选择。"; };
 })();

@@ -235,8 +235,31 @@
               <input id="mv-audio-input" hidden type="file" accept=".mp3,.wav,.flac" />
               <button class="mv-slot" id="mv-audio-add" type="button" aria-label="选择歌曲"><span aria-hidden="true">＋</span>歌曲</button>
               <div id="mv-player" hidden>
-                <button class="text-button" id="mv-audio-change" type="button" title="更换歌曲"></button>
-                <audio id="mv-audio" controls preload="metadata"></audio>
+                <div class="mv-track-heading"><span id="mv-track-name"></span>
+                  <button class="text-button" id="mv-audio-change" type="button">更换歌曲</button>
+                </div>
+                <audio id="mv-audio" preload="metadata"></audio>
+                <template id="mv-track-template">
+                  <div class="mv-track-controls">
+                    <button class="icon-button" data-track-play type="button" aria-label="播放歌曲" title="播放歌曲" disabled>
+                      <svg aria-hidden="true" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M7 4v16l13-8z"/></svg>
+                    </button>
+                    <div class="mv-track-timeline">
+                      <span data-track-time>0:00 / 0:00</span>
+                      <input type="range" data-track-seek aria-label="歌曲播放进度" min="0" max="0" step="0.1" value="0" disabled>
+                    </div>
+                    <button class="icon-button" data-track-mute type="button" aria-label="静音" title="静音" aria-pressed="false">
+                      <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 9h4l5-4v14l-5-4H3z"/><path data-sound d="M16 8a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14"/><path data-muted d="m16 9 6 6m0-6-6 6"/></svg>
+                    </button>
+                    <div class="track-volume-panel" popover="auto">
+                      <span data-volume-value aria-hidden="true">100</span>
+                      <input data-track-volume type="range" aria-label="音量" aria-orientation="vertical" min="0" max="100" value="100">
+                    </div>
+                    <button class="icon-button" data-fullscreen hidden type="button" aria-label="全屏" title="全屏">
+                      <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/></svg>
+                    </button>
+                  </div>
+                </template>
               </div>
             </div>
             <div class="mv-prompt-field">
@@ -326,7 +349,9 @@
           </button>
         </div>
         <div class="analysis-overview">
-          <video id="detail-preview" controls preload="metadata"></video>
+          <div class="video-player">
+            <video id="detail-preview" playsinline preload="metadata" aria-label="分析视频预览"></video>
+          </div>
           <section class="panel round-panel">
             <label for="round-select">分析轮次</label
             ><select id="round-select"></select>
@@ -613,8 +638,10 @@
           <svg aria-hidden="true"><use href="#i-close" /></svg>
         </button>
       </div>
-      <video id="modal-video" controls preload="metadata"></video>
-      <video id="sequence-buffer" controls playsinline preload="auto" hidden></video>
+      <div class="video-player">
+        <video id="modal-video" playsinline preload="metadata"></video>
+        <video id="sequence-buffer" playsinline preload="auto" hidden></video>
+      </div>
       <section id="sequence-controls" hidden aria-label="连看范围">
         <p id="sequence-status" role="status"></p>
         <label>播至分镜 <select id="sequence-end"></select></label>
