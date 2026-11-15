@@ -164,7 +164,21 @@ MV 制作默认分析整首歌曲。超过 ASR 单次时长或文件大小上限
 
 网页提供视频库、分析轮次、分镜生成和复制、调用信息。结构化结果编辑及文件导出仍保留后端 API，接口说明见下文。命令行不再提供导入、分析、改写、查询、重试、编辑或导出操作。
 
+### MV 分镜和成片
+
+打开 MV 制作记录，选择分镜版本，再在对应镜头上查看或生成成片。在生成对话框中可以切换参数来源、改写提示词和替换参考图。「保存为本镜默认内容」会更新该镜头的默认输入。确认生成后，卡片显示任务进度。历史成片可预览、选用、下载，也可从更多操作查看该次调用。
+
+MV 分镜卡片中的「首尾帧」可分别设置。可上传 PNG、JPEG、WebP，或从同一制作记录任意分镜版本的成功成片中选择首帧或尾帧。预览使用配置的 FFmpeg 和 ffprobe，通过内存输出图片。提交任务时选定图片随任务入库，在同一记录内按内容去重，删除记录时一并清理。H3 的首尾帧不参与普通参考图编号。使用成片尾帧作为首帧时，默认勾选「延续上一镜运镜」。工作台提取来源视频最后一秒的无声 MP4（不足一秒则取整段），作为独立运镜参考随任务保存并提交。取消勾选即可仅使用尾帧。
+
 ## 数据与处理规则
+
+### 历史调用记录
+
+打开「模型调用」后，首次查询全部历史记录会在当前服务进程内建立索引。之后翻页、按状态筛选或折叠轮询时，服务核对磁盘上的文件版本，只重新解析发生变化的日志。其他进程写入、更新或删除记录后，下次查询即可反映变化。按任务、轮次或 MV 记录查看时直接读取对应目录。
+
+索引由服务自动维护，重启后在首次全局查询时重建。Windows 本地实测，10 万条日志的首次全局查询约 21 秒，后续首页查询中位数为 0.93 秒。实际耗时取决于文件系统和历史规模。[基准数据与复测命令](docs/REFACTORING.md#call-index-benchmark)
+
+### 工作区文件
 
 ```text
 config.toml
@@ -206,7 +220,7 @@ data/
 | `GET /api/rounds/{id}` | 轮次状态、保留的结果与完整分析 |
 | `POST /api/rounds/{id}/continue` | 继续失败或中断的原轮次 |
 | `DELETE /api/rounds/{id}`、`DELETE /api/videos/{id}` | 删除轮次或视频及关联数据 |
-| `GET /api/calls` | 分页摘要。可选 job_id（含 MV 请求响应头 X-Call-Trace）、round_id、mv_record_id 三选一，可叠加 status 筛选 |
+| `GET /api/calls` | 分页摘要，默认每页 20 条。可用 `job_id`（包括 `X-Call-Trace` 返回的跟踪 ID）、`round_id` 或 `mv_record_id` 限定范围，并按 `status` 筛选。`fold_polls=true` 按任务折叠成功的视频轮询。 |
 | `GET /api/rounds/{id}/calls?page=1` | 当前分析轮次的分析、故事改写、资产生图和分镜调用（含失败请求） |
 | `GET /api/jobs/{id}/calls/{call_id}` | 脱敏后的单次调用详情 |
 | `POST /api/stories` | 依据 analysis_id、instruction、target_duration 生成独立故事版本 |
@@ -241,6 +255,8 @@ python -m unittest discover -s tests -v
 
 当前已在 Windows + Python 3.12 上验证；代码采用跨平台路径、进程锁和子进程调用，macOS/Linux 的实机验证尚未执行。中转服务的实际视频/音频支持与模型输出质量，需要填写真实配置后验证。
 
+前端回归使用 Node.js 22、已安装的 Chrome 和本地模拟 API。运行 `node tests/frontend.cjs` 检查交互，已有布局基线时运行 `node tests/frontend.cjs --compare` 对照 70 组布局。基线位置、桌面和手机覆盖范围见[布局复查记录](docs/REFACTORING.md#layout-review-70)。
+
 模型协议参考：
 
 - [Qwen 视觉模型说明](https://www.alibabacloud.com/help/en/model-studio/qwen3-7-plus)
@@ -248,5 +264,9 @@ python -m unittest discover -s tests -v
 - [Qwen 非实时 ASR 原生协议](https://www.alibabacloud.com/help/en/model-studio/qwen-audio-asr-http-api)
 - [MiniMax H3 官方提示词指南](https://github.com/MiniMax-AI/MiniMax-H3/blob/main/skills/h3-prompt-writing/references/base-en.txt)
 
+## 项目文档
 
-MV 分镜卡片中的「首尾帧」可分别设置。可上传 PNG、JPEG、WebP，或从同一制作记录任意分镜版本的成功成片中选择首帧或尾帧。预览使用配置的 FFmpeg 和 ffprobe，通过内存输出图片。提交任务时选定图片随任务入库，在同一记录内按内容去重，删除记录时一并清理。H3 的首尾帧不参与普通参考图编号。使用成片尾帧作为首帧时，默认勾选「延续上一镜运镜」。工作台提取来源视频最后一秒的无声 MP4（不足一秒则取整段），作为独立运镜参考随任务保存并提交。取消勾选即可仅使用尾帧。
+- [架构、数据所有权与日志读取路径](docs/ARCHITECTURE-AUDIT.md)
+- [分阶段重构、回归测试与性能实测](docs/REFACTORING.md)
+- [工作台交互与响应式布局](docs/UI-UX-REDESIGN.md)
+- [排版与可读性审查](docs/TYPOGRAPHY-AUDIT.md)

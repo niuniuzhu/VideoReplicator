@@ -2,6 +2,8 @@
 
 2026-11-10 · Windows 桌面 Chrome · 视口宽度 375、820、1440 CSS px
 
+本文截图和测量值对应 11 月 10 日的排版审查。11 月 15 日的紧凑控件和卡片间距调整会改变换行、顶部标签位置与页面滚动距离。旧截图保留作历史对照，当前三种宽度的复核结果见[布局回归记录](REFACTORING.md#layout-review-70)。
+
 实际渲染了 **8 个业务视图、2 个 API 文档页、6 个原生 dialog**。业务视图均在三种宽度下分别切换浅色和深色；API 文档使用各自的默认主题。另访问了 OAuth 回调入口，其独立打开时没有可审查的正文。
 
 业务工作台在本次标准字号样本中的最低可计算文字对比度为 **4.87∶1**，来自浅色 MV 参数的青绿色数值。两个文档页中的最低值为 **4.53∶1**，来自 ReDoc 的成功响应编号。下列“通过”仅指表内已渲染的条件。完整逐次测量见 [采样清单](typography-audit/measurements.csv)，截图见 [业务视图](typography-audit/views.jpg)、[弹窗](typography-audit/dialogs.jpg)、[Swagger](typography-audit/swagger.jpg)、[ReDoc](typography-audit/redoc.jpg)。

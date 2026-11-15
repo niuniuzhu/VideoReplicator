@@ -8,3 +8,4 @@
 - Maintain responsive layouts.
 - Preserve existing business logic.
 - Validate UI changes with available tests.
+- For UI changes, inspect the rendered screen and its adjacent workflow states on desktop and narrow screens. Check hierarchy, labels, alignment, wrapping, empty space, and whether feedback obscures actions. Fix issues found within the workflow, then inspect the new screenshots. Distinguish fixture-based checks from checks on real records.

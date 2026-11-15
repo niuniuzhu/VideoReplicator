@@ -229,13 +229,24 @@ class VideoGenerationTest(unittest.TestCase):
             '[models.rewrite]\nbase_url = ""\nmodel = ""',
             '[models.rewrite]\nbase_url = "https://example.invalid"\nmodel = "test"')
         self.path.write_text(settings, encoding="utf-8")
-        from videoreplicator.mv import WrittenShot
+        from videoreplicator.mv import RewrittenShot
         with patch("videoreplicator.mv.ModelClient.chat_result",
-                   return_value=WrittenShot(number=1, prompt="3-second tilt <Picture 1>")) as model:
-            draft = self.api.post(clip + "/rewrite", json={"expected": 1, "images": edited["images"]})
+                   return_value=RewrittenShot(number=1, duration_seconds=3, prompt="### 1\n0–3s: ### 1\n时长3秒，tilt <Picture 1>")) as model:
+            draft = self.api.post(clip + "/rewrite", json={"expected": 1, "images": edited["images"],
+                                                          "prompt": "Edited in dialog <Picture 1>", "requirements": "steady camera"})
         self.assertEqual(draft.status_code, 200, draft.text)
-        self.assertEqual(draft.json()["prompt"], "3-second tilt <Picture 1>")
+        self.assertEqual(draft.json()["prompt"], "0–3s: tilt <Picture 1>")
         self.assertEqual(model.call_args.args[1][-1]["image_url"]["url"], edited["images"]["1"]["data"])
+        brief = json.loads(model.call_args.args[1][0]["text"])
+        self.assertEqual(brief["current_prompt"], "Edited in dialog <Picture 1>")
+        self.assertEqual(brief["rewrite_requirements"], "steady camera")
+        self.assertEqual(brief["number"], 1)
+        self.assertEqual([item["duration"] for item in brief["planned_shots"]], [3, 3])
+        for number, duration, prompt in [(2, 3, "close <Picture 1>"), (1, 4, "close <Picture 1>"),
+                                         (1, 3, "At 4 seconds: close <Picture 1>")]:
+            with patch("videoreplicator.mv.ModelClient.chat_result",
+                       return_value=RewrittenShot(number=number, duration_seconds=duration, prompt=prompt)):
+                self.assertEqual(self.api.post(clip + "/rewrite", json={"expected": 1}).status_code, 400)
         job = self.api.post(clip + "/videos", json={}).json()
         restore = {"expected": 1, "prompt": clips[0]["prompt"], "images": {"1": None}}
         self.assertEqual(self.api.put(clip, json=restore).status_code, 200)
@@ -243,11 +254,26 @@ class VideoGenerationTest(unittest.TestCase):
         self.assertEqual(payload["content"][0]["text"], edited["prompt"])
         self.assertEqual(payload["content"][1]["image_url"]["url"], edited["images"]["1"]["data"])
         self.assertEqual(job["request"]["clip_inputs"]["revision"], 2)
+        with self.store.connect() as con:
+            con.execute("UPDATE jobs SET status='succeeded' WHERE id=?", (job["id"],))
+        selection = clip + "/adopt/" + job["id"]
+        self.assertEqual(self.api.post(selection).json()["selected_video"], job["id"])
+        self.assertEqual(self.api.delete(selection + "-stale").status_code, 400)
+        self.assertEqual(self.api.delete(selection).json(), {"selected_video": None})
+        self.assertNotIn("selected_video", self.api.get(owner).json()["snapshot"]["clips"][0])
+        rerun = self.api.post(clip + "/videos", json={"source_job_id": job["id"], "resolution": "1080p"})
+        self.assertEqual(rerun.status_code, 202, rerun.text)
+        request = rerun.json()["request"]
+        self.assertEqual(request["clip_inputs"], job["request"]["clip_inputs"])
+        self.assertEqual(self.store.job(job["id"])["request"], job["request"])
+        generated = json.loads(build_mv_request(self.store, request, self.service.config.app))
+        self.assertEqual(generated, {**payload, "resolution": "1080p"})
+        self.assertEqual(self.api.get(owner).json()["snapshot"]["clips"][0]["revisions"][-1], restore["prompt"])
         self.assertNotIn("duration", payload)
         self.assertEqual(self.api.put(clip, json={**restore, "expected": 2, "duration": 4}).status_code, 422)
         self.assertEqual(self.api.put(clip, json={**restore, "expected": 2, "prompt":"4-second shot <Picture 1>"}).status_code, 400)
         with patch("videoreplicator.mv.ModelClient.chat_result",
-                   return_value=WrittenShot(number=1, prompt="4-second shot <Picture 1>")):
+                   return_value=RewrittenShot(number=1, duration_seconds=3, prompt="4-second shot <Picture 1>")):
             invalid = self.api.post(clip + "/rewrite", json={"expected": 2})
         self.assertEqual(invalid.status_code, 400)
         current = self.api.get(owner).json()["snapshot"]["clips"]
@@ -410,7 +436,7 @@ class VideoGenerationTest(unittest.TestCase):
             self.assertEqual([r.url.path for r in self.requests if r.method == "POST"], ["/v1/jobs/existing/cancel"])
             self.assertEqual(self.api.post(cancel).status_code, 400)
 
-    def test_mv_resume_old_job_and_pause_after_poll_disconnect(self):
+    def test_mv_resume_old_job_and_keep_polling_through_transient_errors(self):
         route = self.mv_video_route()
         job = self.api.post(route, json={}).json()
         request = dict(job["request"], remote_id="old-h3-id")
@@ -421,19 +447,37 @@ class VideoGenerationTest(unittest.TestCase):
         self.assertEqual(self.api.post(route).json()["id"], job["id"])
         self.assertEqual(self.api.post(route).status_code, 400)
 
-        self.transport = lambda r: httpx.Response(503)
+        def timeout(request):
+            raise httpx.ReadTimeout("timed out", request=request)
+        self.transport = timeout
         self.service.tick()
-        self.assertEqual(self.store.job(job["id"])["status"], "interrupted")
-        self.assertIsNone(self.store.next_job())
-        self.assertEqual(self.api.post(route).status_code, 202)
+        self.assertEqual(self.store.job(job["id"])["request"]["retry_delay"], 5)
+        self.transport = lambda r: httpx.Response(200, json={"status": "queued", "stage": "queued", "queue_ahead": 0})
+        self.poll_now(job)
+        self.assertEqual(self.store.job(job["id"])["request"]["remote_metadata"]["queue_ahead"], 0)
+        self.transport = lambda r: httpx.Response(200, json={"status": "running", "stage": "sampling",
+                                                             "current_step": 12, "total_steps": 20, "progress_percent": 60})
+        self.poll_now(job)
+        metadata = self.store.job(job["id"])["request"]["remote_metadata"]
+        self.assertIsNone(metadata["queue_ahead"])
+        self.assertEqual([metadata[k] for k in ("stage","current_step","total_steps","progress_percent")],
+                         ["sampling",12,20,60])
+        self.assertNotIn("retry_delay", self.store.job(job["id"])["request"])
+        self.transport = lambda r: httpx.Response(503)
+        for delay in (5, 10, 20, 40, 60, 60):
+            self.poll_now(job)
+            current = self.store.job(job["id"])
+            self.assertEqual(current["status"], "running")
+            self.assertEqual(current["request"]["retry_delay"], delay)
+            self.assertIsNone(self.store.next_job())
         self.transport = lambda r: (httpx.Response(200, content=b"test video") if r.url.path.endswith("/result")
                                     else httpx.Response(200, json={"status": "succeeded"}))
         with patch("videoreplicator.video_generation.media.probe"):
-            self.service.tick()
+            self.poll_now(job)
         self.assertEqual(self.store.job(job["id"])["status"], "succeeded")
         self.assertEqual(self.api.post(route).status_code, 400)
         self.assertEqual([(r.method, r.url.path) for r in self.requests],
-                         [("GET", "/v1/jobs/old-h3-id")] * 2 + [("GET", "/v1/jobs/old-h3-id/result")])
+                         [("GET", "/v1/jobs/old-h3-id")] * 10 + [("GET", "/v1/jobs/old-h3-id/result")])
 
     def test_exhausted_retries_can_continue_with_same_remote_id(self):
         self.transport = lambda r: (httpx.Response(202, json={"job_id": "remote-3"}) if r.method == "POST"

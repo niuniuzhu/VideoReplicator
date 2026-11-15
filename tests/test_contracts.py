@@ -1,5 +1,6 @@
 """Behavior contracts that must survive structural refactoring."""
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -145,6 +146,29 @@ class ContractTests(unittest.TestCase):
             self.assertTrue(acquired)
             self.assertEqual(self.store.calls('mvtrace_test', status='running')['total'], 1)
         self.assertEqual(self.store.calls(status='interrupted')['items'][0]['mv_record_id'], 'mv_test')
+
+    def test_call_pages_follow_summary_updates_legacy_files_and_deletions(self):
+        job = self.store.enqueue('analyze', {'video_id': 'video_test'})
+        owner = self.store.root / 'jobs' / job['id']
+        path = owner / 'calls/call_test.json'
+        summary = owner / 'call-summaries/call_test.json'
+        running = {'id': 'call_test', 'started_at': '2026-01-01', 'status': 'running'}
+        write_json(path, {**running, 'request': 'private', 'response': 'full'})
+        write_json(summary, {**running, 'usage': {'tokens': 7}})
+        page = self.store.calls(job['id'])
+        self.assertEqual(page['items'][0]['usage']['tokens'], 7)
+        page['items'][0]['usage']['tokens'] = 100
+        self.assertEqual(self.store.calls()['items'][0]['usage']['tokens'], 7)
+        self.store.update_job(job['id'], status='failed')
+        self.assertEqual(self.store.calls(status='interrupted')['total'], 1)
+        write_json(path, {**running, 'status': 'failed', 'response': 'full'})
+        os.utime(summary, (1, 1))
+        expected = {**running, 'status': 'failed', 'job_id': job['id']}
+        self.assertEqual(self.store.calls()['items'], [expected])
+        path.unlink()
+        self.assertEqual(self.store.calls(job['id'])['items'], [])
+        write_json(path.with_name('legacy.json'), {**running, 'status': 'succeeded', 'request': {}})
+        self.assertEqual(self.store.calls()['items'], [{**expected, 'status': 'succeeded'}])
 
     def test_model_logs_redact_secrets_preserve_response_and_validation_failure(self):
         self.config.models['vision'] = {'base_url': 'https://mock.test/v1', 'api_key': 'secret-key'}

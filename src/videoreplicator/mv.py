@@ -15,12 +15,14 @@ from .models import ModelClient
 from .storage import process_lock, read_json, write_json
 from .music_listening import analyze_song
 from .mv_reference import model_image_uri
-from .mv_records import clip_inputs, get_media, song_bytes, uploaded_frame, validate_prompt
+from .mv_clip import clip_inputs, validate_prompt
+from .mv_records import get_media, song_bytes, uploaded_frame
 from .schema import StrictModel
 from .transcripts import transcript_rows
 
 
 class MVInput(StrictModel):
+    _writer_model: str | None = PrivateAttr(default=None)
     _lyric_ranges: list[dict] | None = PrivateAttr(default=None)
     duration: float = Field(gt=0)
     strategy: Literal["classic", "planned", "vision_planned"] = "planned"
@@ -137,21 +139,31 @@ def write_clips(written, plan, image_count):
     return clips
 
 
+class RewrittenShot(WrittenShot):
+    duration_seconds: Decimal = Field(gt=0)
+
+
 def rewrite_one_clip(config, store, owner, board, index, body, folder):
     current = clip_inputs(board, index)
     clips = board["clips"]
     if clips[index].get("edit_number", 0) != body.expected:
         raise ValueError("此镜已更新，请重新打开")
-    brief = {"direction": board["instruction"], "previous_draft": current["prompt"],
-             "number": index + 1, "primary_picture": clips[index]["picture"],
-             "duration": round(current["end"] - current["start"], 6), "plan": clips[index].get("plan"),
-             "previous": clip_inputs(board, index-1)["prompt"] if index else None,
-             "next": clip_inputs(board, index+1)["prompt"] if index+1 < len(clips) else None,
-             "music_listening": (board.get("music_listening") or {}).get("text")}
-    if brief["plan"]:
-        plan = brief["plan"]
-        brief["plan"] = {**plan, "cues": [{"seconds": round(c["song_time"]-current["start"], 6), "action": c["action"]}
-                                         for c in plan["cues"]]}
+    plan = []
+    for number, shot in enumerate(clips, 1):
+        start = Decimal(str(shot["start"]))
+        duration = Decimal(str(shot["end"])) - start
+        item = {**(shot.get("plan") or {}), "number": number, "duration": float(duration), "picture": shot["picture"]}
+        if shot.get("plan"):
+            item["cues"] = [{"seconds": float(Decimal(str(c["song_time"])) - start), "action": c["action"]}
+                            for c in item.get("cues", [])]
+        else:
+            item["prompt"] = shot["prompt"]
+        plan.append(item)
+    locked = Decimal(str(current["end"])) - Decimal(str(current["start"]))
+    brief = {"direction": board["instruction"], "planned_shots": plan, "number": index + 1,
+             "duration_seconds": float(locked), "primary_picture": clips[index]["picture"],
+             "current_prompt": body.prompt if body.prompt is not None else current["prompt"],
+             "rewrite_requirements": body.requirements, "music_listening": (board.get("music_listening") or {}).get("text")}
     content = [{"type": "text", "text": json.dumps(brief, ensure_ascii=False)}]
     if any(slot < 1 or slot > len(current["images"]) for slot in body.images):
         raise ValueError("参考图编号无效")
@@ -172,19 +184,39 @@ def rewrite_one_clip(config, store, owner, board, index, body, folder):
                         {"type":"image_url", "image_url":{"url":model_image_uri(config.data, mime, data, name)}}])
     role = "vision" if board["strategy"] == "vision_planned" else "rewrite"
     settings = {**config.model(role), "retries": 0}
-    settings["system_prompt"] = config.prompts["mv-h3-prompt"] + (
-        "\nGenerate just the requested shot. The previous draft is optional context. "
-        "Prioritize the director's brief, locked plan and current references. "
-        "Return a single JSON object with number and prompt.")
+    if board.get("writer_model"):
+        settings["model"] = board["writer_model"]
+    settings["system_prompt"] = config.prompts["mv-shot-rewrite"]
     with tempfile.TemporaryDirectory() as tmp:
         client = ModelClient(config, role, tmp, settings=settings, call_folder=folder)
         try:
-            result = client.chat_result("mv-rewrite-clip", content, WrittenShot)
-            validate_prompt(result.prompt, clips[index], len(current["images"]))
+            result = client.chat_result("mv-rewrite-clip", content, RewrittenShot)
+            if result.number != index + 1 or result.duration_seconds != locked:
+                raise ValueError("改写返回的镜号或时长与当前分镜不一致")
+            prose = result.prompt.strip()
+            # Legacy prompts may put the shot heading before or after the duration.
+            while prose:
+                heading = re.match(r"^#{1,6}[^\S\n]*(?:分镜\s*)?\d+[ \t]*(?:\r?\n|$)", prose)
+                if heading:
+                    prose = prose[heading.end():].lstrip()
+                    continue
+                header = re.match(r"^(?:0(?:\.0+)?\s*[-–—]\s*|时长\s*)(\d+(?:\.\d+)?)\s*(?:s|秒)\s*[:：,，。]\s*", prose, re.I)
+                if not header:
+                    break
+                if Decimal(header[1]) != locked:
+                    raise ValueError("改写提示词的时长与本镜不一致")
+                prose = prose[header.end():]
+            for start, end in re.findall(r"(\d+(?:\.\d+)?)\s*[-–—]\s*(\d+(?:\.\d+)?)\s*(?:s\b|seconds?\b|秒)", prose, re.I):
+                if not Decimal(start) <= Decimal(end) <= locked:
+                    raise ValueError("改写提示词的时间范围无效")
+            for timestamp in re.findall(r"(?<![\d.])(\d+(?:\.\d+)?)\s*(?:s\b|seconds?\b|秒)", prose, re.I):
+                if Decimal(timestamp) > locked:
+                    raise ValueError("改写提示词的时间超出本镜时长")
+            validate_prompt(prose, clips[index], len(current["images"]))
         except ValueError as error:
             client.validation_failed(error)
             raise
-        return result.prompt
+        return f"0–{locked:f}s: {prose}"
 
 
 def cached_lyrics(config, pcm, asr, frames_per_call, folder):
@@ -292,6 +324,7 @@ def generate_from_brief(config, request, brief, folder, *, call_folder=None):
 
     def stage(tag, brief, schema, validate):
         settings = {**config.model(role), "retries": 0}
+        request._writer_model = settings["model"]
         settings["system_prompt"] = config.prompts[tag]
         client = ModelClient(config, role, folder, settings=settings, call_folder=call_folder)
         content = [{"type": "text", "text": json.dumps(brief, ensure_ascii=False)}, *images]

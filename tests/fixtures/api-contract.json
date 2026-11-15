@@ -631,6 +631,77 @@
             }
           }
         }
+      },
+      "delete": {
+        "operationId": "clear_mv_video_selection_api_mv_records__record_id__versions__version__clips__clip_index__adopt__job_id__delete",
+        "parameters": [
+          {
+            "name": "record_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Record Id"
+            }
+          },
+          {
+            "name": "version",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Version"
+            }
+          },
+          {
+            "name": "clip_index",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Clip Index"
+            }
+          },
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          },
+          {
+            "name": "x-videoreplicator",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "1",
+              "title": "X-Videoreplicator"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/mv/records/{record_id}/versions/{version}/clips/{clip_index}/rewrite": {
@@ -3631,6 +3702,12 @@
       },
       "ClipEdit": {
         "properties": {
+          "prompt": {
+            "type": "string",
+            "maxLength": 20000,
+            "minLength": 1,
+            "title": "Prompt"
+          },
           "expected": {
             "type": "integer",
             "minimum": 0.0,
@@ -3650,19 +3727,13 @@
             "type": "object",
             "maxProperties": 9,
             "title": "Images"
-          },
-          "prompt": {
-            "type": "string",
-            "maxLength": 20000,
-            "minLength": 1,
-            "title": "Prompt"
           }
         },
         "additionalProperties": false,
         "type": "object",
         "required": [
-          "expected",
-          "prompt"
+          "prompt",
+          "expected"
         ],
         "title": "ClipEdit"
       },
@@ -3690,6 +3761,18 @@
       },
       "ClipRewrite": {
         "properties": {
+          "prompt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 20000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prompt"
+          },
           "expected": {
             "type": "integer",
             "minimum": 0.0,
@@ -3709,6 +3792,12 @@
             "type": "object",
             "maxProperties": 9,
             "title": "Images"
+          },
+          "requirements": {
+            "type": "string",
+            "maxLength": 4000,
+            "title": "Requirements",
+            "default": ""
           }
         },
         "additionalProperties": false,
@@ -3839,6 +3928,43 @@
       },
       "MVVideoOptions": {
         "properties": {
+          "source_job_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Job Id"
+          },
+          "prompt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 20000,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prompt"
+          },
+          "images": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/UploadedFrame"
+            },
+            "type": "object",
+            "maxProperties": 9,
+            "title": "Images"
+          },
+          "random_seed": {
+            "type": "boolean",
+            "title": "Random Seed",
+            "default": false
+          },
           "edit_number": {
             "anyOf": [
               {

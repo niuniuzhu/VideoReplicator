@@ -48,6 +48,13 @@
   --radius: 12px;
   --radius-dialog: 16px;
   --target: 44px;
+  --card-padding: var(--space-3) var(--space-4);
+  --card-gap: var(--space-3);
+  --control-height: 36px;
+  --button-padding: var(--space-1) var(--space-2);
+  --action-gap: var(--space-2);
+  --select-option-height: 32px;
+  --select-arrow-space: 28px;
   --page-width: 1280px;
   --motion: 160ms;
   --motion-spread: 300ms;
@@ -75,4 +82,12 @@
   --on-danger: #351520;
   --scrim: #000a;
   --shadow: 0 16px 56px #0005;
+}
+
+@media (pointer: coarse) {
+  :root { --control-height: var(--target); --select-option-height: var(--target); }
+}
+
+@media (max-width: 35rem) {
+  :root { --action-gap: var(--space-1); --card-padding: var(--space-3); }
 }

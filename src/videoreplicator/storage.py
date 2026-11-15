@@ -8,6 +8,9 @@ import hashlib
 import sqlite3
 import uuid
 
+from .call_index import CallIndex, CallSummary
+from .mv_clip import clip_inputs, get_clip, validate_prompt
+
 
 def identifier(prefix):
     return f"{prefix}_{uuid.uuid4().hex}"
@@ -41,6 +44,14 @@ def merge_mv_metadata(request, payload):
     fields = ("workflow", "effective_params", "submitted_at", "completed_at", "total_seconds",
               "queue_seconds", "generation_seconds", "usage", "video", "error_code", "expires_at")
     metadata = dict(request.get("remote_metadata", {}))
+    progress_fields = ("stage", "queue_ahead", "current_step", "total_steps", "progress_percent")
+    if payload.get("status") in ("queued", "running"):
+        metadata["remote_status"] = payload["status"]
+        for key in progress_fields:
+            metadata[key] = payload.get(key)
+    elif payload.get("status") in ("failed", "succeeded"):
+        for key in ("remote_status", *progress_fields):
+            metadata.pop(key, None)
     metadata.pop("error_code", None)
     for field in fields:
         value = payload.get(field)
@@ -56,6 +67,35 @@ def merge_mv_metadata(request, payload):
 
 def read_json(path):
     return json.loads(path.read_text(encoding="utf-8"))
+
+
+def call_summaries(owner):
+    """Scan each sibling directory once. The full log determines row membership."""
+    summary_dir = owner / "call-summaries"
+    try:
+        with os.scandir(summary_dir) as files:
+            summaries = {os.path.normcase(f.name): f for f in files}
+    except (FileNotFoundError, NotADirectoryError):
+        summaries = {}
+    except PermissionError:
+        summaries = None  # A directory can allow lookup by name but disallow listing.
+    try:
+        files = os.scandir(owner / "calls")
+    except (FileNotFoundError, NotADirectoryError, PermissionError):
+        return
+    with files:
+        for full in files:
+            name = os.path.normcase(full.name)
+            if not name.endswith(".json"):
+                continue
+            try:
+                summary = summary_dir / full.name if summaries is None else summaries.get(name)
+                if summary and summary.is_file() and summary.stat().st_mtime_ns >= full.stat().st_mtime_ns:
+                    yield read_json(Path(summary))
+                else:
+                    yield {k: v for k, v in read_json(Path(full.path)).items() if k not in ("request", "response")}
+            except FileNotFoundError:
+                continue  # The writer or a concurrent delete removed the file.
 
 
 def write_json(path, value):
@@ -98,6 +138,7 @@ def process_lock(path):
 
 class Store:
     def __init__(self, root):
+        self._call_index = CallIndex()
         self.root = Path(root)
         self.root.mkdir(parents=True, exist_ok=True)
         self.db = self.root / "library.sqlite3"
@@ -314,7 +355,14 @@ class Store:
                 digest = hashlib.sha256(data).hexdigest()
                 owner = request["mv_record_id"]
                 con.execute("INSERT OR IGNORE INTO mv_media VALUES (?,?,?,?)", (owner, digest, mime, data))
-                request[role] = {"url": f"/api/mv/records/{owner}/media/{digest}", "name": name, **source}
+                asset = {"url": f"/api/mv/records/{owner}/media/{digest}", "name": name, **source}
+                if isinstance(role, int):
+                    pictures = request["clip_inputs"]["images"]
+                    if not 1 <= role <= len(pictures):
+                        raise ValueError("参考图编号无效")
+                    pictures[role - 1] = asset
+                else:
+                    request[role] = asset
             job_id = self._insert_job(con, kind, request, retry_of)
         return self.job(job_id)
 
@@ -325,13 +373,19 @@ class Store:
             row = con.execute("SELECT snapshot FROM mv_versions WHERE record_id=? AND number=?", owner).fetchone()
             if not row:
                 raise KeyError("MV 分镜版本不存在")
-            from .mv_records import clip_inputs, get_clip
             board = json.loads(row[0])
             clip = get_clip(board, request["clip_index"])
             if "clip_inputs" not in request:
                 if request.get("edit_number", clip.get("edit_number", 0)) != clip.get("edit_number", 0):
                     raise ValueError("本镜设置已更新，请刷新后生成")
                 request["clip_inputs"] = clip_inputs(board, request["clip_index"])
+            inputs = request["clip_inputs"]
+            inputs.setdefault("picture", clip.get("picture"))
+            request.setdefault("seed", board.get("seed"))
+            if "prompt_override" in request:
+                prompt = request.pop("prompt_override").strip()
+                validate_prompt(prompt, clip, len(inputs["images"]))
+                inputs["prompt"] = prompt
             lookup = "json_extract(request,'$.mv_record_id')=? AND json_extract(request,'$.version')=?"
         else:
             owner = (request["storyboard_id"],)
@@ -513,13 +567,17 @@ class Store:
             rows = con.execute("SELECT * FROM jobs ORDER BY created_at DESC LIMIT 100").fetchall()
         return [decode_job(row) for row in rows]
 
+    @staticmethod
+    def _video_job(con, job_id):
+        row = con.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+        if not row:
+            raise KeyError("找不到视频任务")
+        return decode_job(row)
+
     def resume_video_query(self, job_id):
         with self.connect() as con:
             con.execute("BEGIN IMMEDIATE")
-            row = con.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
-            if not row:
-                raise KeyError("找不到视频任务")
-            job = decode_job(row)
+            job = self._video_job(con, job_id)
             if not job.get("can_resume_query"):
                 raise ValueError("此任务没有可继续查询的 H3 任务")
             self._require_available_clip(con, job["request"])
@@ -530,15 +588,12 @@ class Store:
     def request_video_cancel(self, job_id):
         with self.connect() as con:
             con.execute("BEGIN IMMEDIATE")
-            row = con.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
-            if not row:
-                raise KeyError("找不到视频任务")
-            job = decode_job(row)
+            job = self._video_job(con, job_id)
             req = job["request"]
             if (job["kind"] == "video_generation" and req.get("mv_record_id") and not req.get("remote_id")
                     and job["status"] == "queued"):
                 con.execute("UPDATE jobs SET status='cancelled', progress='已取消', updated_at=? WHERE id=?", (now(), job_id))
-                return decode_job(con.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone())
+                return self._video_job(con, job_id)
             if (job["kind"] != "video_generation" or not req.get("mv_record_id") or not req.get("remote_id")
                     or job["status"] not in ("queued", "running") and not job.get("can_resume_query")):
                 raise ValueError("此任务没有可取消的 H3 生成")
@@ -688,53 +743,55 @@ class Store:
                     )
                     SELECT id FROM jobs WHERE id=? OR json_extract(request,'$.analysis_id') IN (SELECT id FROM analyses)
                         OR json_extract(request,'$.story_id') IN (SELECT id FROM stories)""", (round_id, round_id)).fetchall()
-            paths = (p for row in rows for p in (self.root / "jobs" / row["id"] / "calls").glob("*.json"))
+            owners = (self.root / "jobs" / row["id"] for row in rows)
         elif job_id:
-            paths = (self.call_folder(job_id) / "calls").glob("*.json")
+            owners = [self.call_folder(job_id)]
         elif mv_record_id:
             with self.connect() as con:
                 jobs = con.execute("""SELECT id FROM jobs WHERE kind='video_generation'
                                       AND json_extract(request,'$.mv_record_id')=?""", (mv_record_id,)).fetchall()
             traces = (p for p in (self.root / "mv-calls").glob("*") if p.name == mv_record_id)
-            paths = chain((p for job in jobs for p in (self.root / "jobs" / job["id"] / "calls").glob("*.json")),
-                          (p for trace in traces for p in trace.glob("*/calls/*.json")))
+            owners = chain((self.root / "jobs" / job["id"] for job in jobs),
+                           (calls.parent for trace in traces for calls in trace.glob("*/calls")))
         else:
-            paths = chain(self.root.glob("jobs/*/calls/*.json"), self.root.glob("mv-calls/*/*/calls/*.json"))
+            owners = (calls.parent for calls in chain(self.root.glob("jobs/*/calls"), self.root.glob("mv-calls/*/*/calls")))
+        if round_id or job_id or mv_record_id:
+            rows = (CallSummary.from_entry(owner, item) for owner in owners
+                    for item in call_summaries(owner) if "status" in item)
+        else:
+            rows = self._call_index.rows(owners, call_summaries)
         entries = []
-        for path in paths:
-            owner = path.parent.parent
-            try:
-                summary = owner / "call-summaries" / path.name
-                if summary.is_file() and summary.stat().st_mtime_ns >= path.stat().st_mtime_ns:
-                    item = read_json(summary)
-                else:
-                    item = {k: v for k, v in read_json(path).items() if k not in ("request", "response")}
-                self.call_state(owner, item)
-            except (FileNotFoundError, KeyError):
-                continue  # The owning record was deleted during pagination.
-            item["job_id"] = owner.name
-            if owner.name.startswith("mvtrace_"):
-                item["mv_record_id"] = owner.parent.name
-            if not status or item["status"] == status:
-                entries.append(item)
-        entries.sort(key=lambda x: x["started_at"], reverse=True)
+        for row in rows:
+            current = row.status
+            if current == "running":
+                try:
+                    current = self.call_state(row.owner, {"status": current})["status"]
+                except (FileNotFoundError, KeyError):
+                    continue
+            if not status or current == status:
+                entries.append((row, current))
+        entries.sort(key=lambda pair: pair[0].sort_time(), reverse=True)
         total = len(entries)
+        polls = {}
         if fold_polls:
-            rows = []
-            polls = {}
-            for item in entries:
-                if item.get("role") == "video" and item.get("tag") == "poll" and item["status"] == "succeeded":
-                    job_id = item["job_id"]
-                    if job_id in polls:
-                        polls[job_id]["poll_count"] += 1
+            visible = []
+            for row, current in entries:
+                if row.is_poll and current == "succeeded":
+                    owner = row.owner.name
+                    polls[owner] = polls.get(owner, 0) + 1
+                    if polls[owner] > 1:
                         continue
-                    item["poll_count"] = 1
-                    polls[job_id] = item
-                rows.append(item)
-            entries = rows
+                visible.append((row, current))
+            entries = visible
         pages = max(1, (len(entries) + page_size - 1) // page_size)
         page = min(page, pages)
-        return {"items": entries[(page - 1) * page_size:page * page_size], "total": total, "visible_total": len(entries), "page": page, "pages": pages}
+        items = []
+        for row, current in entries[(page - 1) * page_size:page * page_size]:
+            item = row.item(current)
+            if fold_polls and row.is_poll and current == "succeeded":
+                item["poll_count"] = polls[row.owner.name]
+            items.append(item)
+        return {"items": items, "total": total, "visible_total": len(entries), "page": page, "pages": pages}
 
     def resolve(self, relative):
         path = (self.root / relative).resolve()

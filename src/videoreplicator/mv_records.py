@@ -3,13 +3,12 @@ import base64
 import hashlib
 import io
 import json
-import re
-from decimal import Decimal
 from pathlib import Path
 import shutil
 import wave
 
 from . import media
+from .mv_clip import clip_inputs, get_clip, validate_prompt
 from .music_listening import saved_analysis, report_versions
 from .storage import decode_job, identifier, now, process_lock
 
@@ -62,6 +61,8 @@ def save_version(store, record_id, request, clips, max_upload_mb, *, create=Fals
         snapshot = {"strategy": request.strategy, "listening_version": request.listening_version, "song": song, "images": images, "instruction": request.instruction,
                     "duration": request.duration, "max_shot": request.max_shot, "seed": request.seed,
                     "clips": clips, "prompt": "\n".join(c["prompt"] for c in clips)}
+        if request._writer_model:
+            snapshot["writer_model"] = request._writer_model
         if request._lyric_ranges is not None:
             snapshot["lyric_ranges"] = request._lyric_ranges
         con.execute("INSERT INTO mv_versions VALUES (?,?,?,?)",
@@ -133,30 +134,6 @@ def read_board(con, owner, version):
     return json.loads(row[0])
 
 
-def get_clip(board, index):
-    if not 0 <= index < len(board["clips"]):
-        raise ValueError("分镜序号无效")
-    return board["clips"][index]
-
-
-def clip_inputs(board, index):
-    clip = get_clip(board, index)
-    revisions = clip.get("revisions", [])
-    overrides = clip.get("image_overrides", {})
-    return {"prompt": revisions[-1] if revisions else clip["prompt"], "revision": len(revisions) + 1,
-            "start": clip["start"], "end": clip["end"], "song": board["song"],
-            "images": [overrides.get(str(i), image) for i, image in enumerate(board["images"], 1)]}
-
-
-def validate_prompt(text, clip, count):
-    refs = [int(i) for i in re.findall(r"<Picture (\d+)>", text)]
-    if not text.strip() or clip["picture"] not in refs or any(not 1 <= i <= count for i in refs):
-        raise ValueError("请保留主参考图 <Picture N> 并使用有效的图片编号")
-    declared = re.match(r"\s*(\d+(?:\.\d+)?)\s*[- ]?seconds?\b", text, re.I)
-    if declared and Decimal(declared[1]) != Decimal(str(clip["end"])) - Decimal(str(clip["start"])):
-        raise ValueError("提示词开头的镜头时长与原曲区间不一致")
-
-
 def save_board(con, owner, version, board):
     con.execute("UPDATE mv_versions SET snapshot=? WHERE record_id=? AND number=?",
                 (json.dumps(board, ensure_ascii=False), owner, version))
@@ -194,11 +171,17 @@ def edit_clip(store, owner, version, index, body, limit):
         return clip
 
 
-def adopt_video(store, owner, version, index, job_id, *, expected=None):
+def adopt_video(store, owner, version, index, job_id, *, expected=None, clear=False):
     with store.connect() as con:
         con.execute("BEGIN IMMEDIATE")
         board = read_board(con, owner, version)
         clip = get_clip(board, index)
+        if clear:
+            if clip.get("selected_video") not in (None, job_id):
+                raise ValueError("其他页签已更换选用的成片，请核对后重试")
+            clip.pop("selected_video", None)
+            save_board(con, owner, version, board)
+            return {"selected_video": None}
         job = con.execute("SELECT request FROM jobs WHERE id=? AND kind='video_generation' AND status='succeeded'",
                           (job_id,)).fetchone()
         req = json.loads(job[0]) if job else {}

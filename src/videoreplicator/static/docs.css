@@ -1,5 +1,15 @@
 @import url("tokens.css");
 
+.swagger-ui .btn, .swagger-ui select {
+  box-sizing: border-box;
+  min-height: var(--control-height);
+  padding-block: var(--space-1);
+  border-radius: var(--radius-control);
+}
+
+.swagger-ui .btn { padding: var(--button-padding); margin: 0; }
+.swagger-ui .btn-group { display: flex; gap: var(--action-gap); }
+
 .swagger-ui .info hgroup a,
 .swagger-ui .info .url {
   color: var(--pending);

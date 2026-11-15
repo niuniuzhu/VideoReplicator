@@ -44,6 +44,10 @@ class ClipFrame(BaseModel):
 
 
 class MVVideoOptions(BaseModel):
+    source_job_id: str | None = None
+    prompt: str | None = Field(default=None, min_length=1, max_length=20000)
+    images: dict[int, UploadedFrame] = Field(default_factory=dict, max_length=9)
+    random_seed: bool = False
     edit_number: int | None = Field(default=None, ge=0)
     continue_motion: bool = False
     seed: str | None = Field(default=None, pattern=r"^\d{1,20}$")
@@ -54,12 +58,17 @@ class MVVideoOptions(BaseModel):
     ratio: Literal["adaptive", "16:9", "3:2", "4:3", "1:1", "3:4", "2:3", "9:16", "21:9"] = "adaptive"
 
 
-class ClipRewrite(BaseModel, extra="forbid"):
+class ClipInputs(BaseModel, extra="forbid"):
+    prompt: str | None = Field(default=None, max_length=20000)
     expected: int = Field(ge=0)
     images: dict[int, UploadedFrame | None] = Field(default_factory=dict, max_length=9)
 
 
-class ClipEdit(ClipRewrite):
+class ClipRewrite(ClipInputs):
+    requirements: str = Field(default="", max_length=4000)
+
+
+class ClipEdit(ClipInputs):
     prompt: str = Field(min_length=1, max_length=20000)
 
 
@@ -241,9 +250,25 @@ def create_app(config_path="config.toml", start_worker=True):
         settings = current.model("video")
         request = {"mv_record_id": record_id, "version": version, "clip_index": clip_index,
                    "base_url": settings["base_url"].rstrip("/"), "resolution": body.resolution, "ratio": body.ratio}
+        if body.source_job_id:
+            source = service.store.job(body.source_job_id)
+            previous = source["request"]
+            if (source["kind"] != "video_generation" or source["status"] != "succeeded"
+                    or any(previous.get(k) != request[k] for k in ("mv_record_id", "version", "clip_index"))):
+                raise ValueError("参数来源与当前分镜不匹配")
+            if previous.get("clip_inputs"):
+                request["clip_inputs"] = previous["clip_inputs"]
+            request["source_job_id"] = body.source_job_id
+        if body.prompt is not None:
+            request["prompt_override"] = body.prompt
+        if body.random_seed:
+            request["seed"] = None
         if body.edit_number is not None:
             request["edit_number"] = body.edit_number
         images = []
+        for slot, image in body.images.items():
+            mime, data = mv_records_store.uploaded_frame(image.data)
+            images.append((slot, image.name, mime, data, {}))
         if body.seed is not None:
             if int(body.seed) >= 2**64:
                 raise ValueError("种子超过无符号 64 位整数范围")
@@ -252,6 +277,13 @@ def create_app(config_path="config.toml", start_worker=True):
             raise ValueError("延续运镜需要使用来源成片的尾帧作为首帧")
         for role in ("first_frame", "last_frame"):
             frame = getattr(body, role)
+            saved = previous.get(role) if body.source_job_id else None
+            if isinstance(frame, ClipFrame) and saved and all(saved.get(k) == v for k, v in frame.model_dump().items()) and (
+                    role != "first_frame" or not body.continue_motion or previous.get("video_url")):
+                request[role] = saved
+                if role == "first_frame" and body.continue_motion:
+                    request["video_url"] = previous["video_url"]
+                continue
             if isinstance(frame, ClipFrame):
                 job, data = mv_records_store.extract_frame(service.store, current.app, record_id, frame.job_id, frame.edge)
                 edge = "首帧" if frame.edge == "first_frame" else "尾帧"
@@ -277,6 +309,10 @@ def create_app(config_path="config.toml", start_worker=True):
     def adopt_mv_video(record_id: str, version: int, clip_index: int, job_id: str, request: Request):
         return mv_records_store.adopt_video(service.store, record_id, version, clip_index, job_id,
                                             expected=request.headers.get("X-Previous-Video"))
+
+    @app.delete(clip_path + "/adopt/{job_id}")
+    def clear_mv_video_selection(record_id: str, version: int, clip_index: int, job_id: str):
+        return mv_records_store.adopt_video(service.store, record_id, version, clip_index, job_id, clear=True)
 
     @app.post(clip_path + "/rewrite")
     def rewrite_mv_clip(record_id: str, version: int, clip_index: int, body: ClipRewrite, request: Request):
@@ -648,6 +684,7 @@ def create_app(config_path="config.toml", start_worker=True):
     app.mount("/static", StaticFiles(directory=static), name="static")
 
     @app.get("/", include_in_schema=False)
+    @app.get("/mv-workspace", include_in_schema=False)
     def index():
         return FileResponse(static / "index.html")
 
