@@ -165,7 +165,9 @@ function showClipSequence(ids, start, title = "分镜", histories = [], storageK
   const download = $("sequence-download");
   const exportStatus = $("sequence-export-status");
   let exporting = false;
-  const exportKey = () => "export:" + ids.slice(start, end + 1).join(",");
+  const mediaId = i => histories[i]?.takes?.get(ids[i])?.request.sequence_video || ids[i];
+  const mediaRange = (first, last) => ids.slice(first, last + 1).map((_, offset) => mediaId(first + offset));
+  const exportKey = () => "export:" + mediaRange(start, end).join(",");
   const session = new AbortController();
   const events = {signal: session.signal};
   const dialog = $("preview-dialog");
@@ -294,7 +296,7 @@ function showClipSequence(ids, start, title = "分镜", histories = [], storageK
     }
     try {
       const response = await fetch("/api/videos/junction-preview", {method:"POST", signal:controller.signal,
-        headers:{"Content-Type":"application/json", "X-VideoReplicator":"1"}, body:JSON.stringify(ids.slice(i, i+2))});
+        headers:{"Content-Type":"application/json", "X-VideoReplicator":"1"}, body:JSON.stringify(mediaRange(i, i+1))});
       if (!response.ok) throw Error((await response.json()).detail || "接点预览失败");
       const blob = await response.blob();
       if (controller.signal.aborted) return;
@@ -319,7 +321,7 @@ function showClipSequence(ids, start, title = "分镜", histories = [], storageK
     else { update(); prepareNext(); }
   }, events);
   const replay = $("sequence-replay");
-  const url = i => "/api/jobs/" + encodeURIComponent(ids[i]) + "/video?preview=true";
+  const url = i => "/api/jobs/" + encodeURIComponent(mediaId(i)) + "/video?preview=true";
   function update() {
     $("preview-title").textContent = "分镜连看";
     $("sequence-status").textContent = "分镜 " + (current + 1) + " / " + ids.length + (player.ended && current === end ? " · 播放完毕" : "");
@@ -463,7 +465,7 @@ function showClipSequence(ids, start, title = "分镜", histories = [], storageK
   }
   replay.addEventListener("click", () => play(start), events);
   download.addEventListener("click", async () => {
-    const selected = ids.slice(start, end + 1);
+    const selected = mediaRange(start, end);
     const link = document.createElement("a");
     const number = i => String(i + 1).padStart(2, "0");
     link.download = title + "_片段" + number(start) + (end > start ? "-" + number(end) : "") + ".mp4";

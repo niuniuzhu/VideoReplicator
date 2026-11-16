@@ -345,7 +345,17 @@ class Store:
                     raise ValueError("此视频已有导入任务正在处理")
             elif kind == "video_generation":
                 con.execute("BEGIN IMMEDIATE")
-                self._require_available_clip(con, request)
+                if request.get("upscale_of"):
+                    self.mv_take(con, request["mv_record_id"], request["version"], request["clip_index"], request["upscale_of"])
+                    row = con.execute("""SELECT * FROM jobs WHERE json_extract(request,'$.upscale_of')=?
+                        AND json_extract(request,'$.scale')=? ORDER BY rowid DESC LIMIT 1""",
+                        (request["upscale_of"], request["scale"])).fetchone()
+                    if row:
+                        existing = decode_job(row)
+                        if existing["status"] in ("queued", "running", "succeeded") or existing.get("can_resume_query"):
+                            return existing
+                else:
+                    self._require_available_clip(con, request)
             elif kind in ("story", "rewrite", "asset"):
                 con.execute("BEGIN IMMEDIATE")
                 self._validate_story_job(con, kind, request)
@@ -365,6 +375,16 @@ class Store:
                     request[role] = asset
             job_id = self._insert_job(con, kind, request, retry_of)
         return self.job(job_id)
+
+    @staticmethod
+    def mv_take(con, owner, version, index, job_id):
+        row = con.execute("SELECT * FROM jobs WHERE id=? AND kind='video_generation' AND status='succeeded'",
+                          (job_id,)).fetchone()
+        request = json.loads(row["request"]) if row else {}
+        if request.get("upscale_of") or (request.get("mv_record_id"), request.get("version"),
+                request.get("clip_index")) != (owner, version, index):
+            raise KeyError("找不到此分镜的来源成片")
+        return request
 
     @staticmethod
     def _require_available_clip(con, request):
@@ -394,7 +414,7 @@ class Store:
                 raise KeyError("分镜版本不存在")
             lookup = "json_extract(request,'$.storyboard_id')=?"
         if con.execute(f"""SELECT 1 FROM jobs WHERE kind=? AND status IN ('queued','running')
-                AND {lookup} AND json_extract(request,'$.clip_index')=?""",
+                AND {lookup} AND json_extract(request,'$.clip_index')=? AND json_extract(request,'$.upscale_of') IS NULL""",
                 ("video_generation", *owner, request["clip_index"])).fetchone():
             raise ValueError("此片段已有视频生成任务正在处理")
 

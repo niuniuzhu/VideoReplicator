@@ -53,7 +53,7 @@ class MVVideoOptions(BaseModel):
     seed: str | None = Field(default=None, pattern=r"^\d{1,20}$")
     first_frame: ClipFrame | UploadedFrame | None = None
     last_frame: ClipFrame | UploadedFrame | None = None
-    resolution: Literal["360p", "416p", "480p", "540p", "640p", "720p",
+    resolution: Literal["240p", "360p", "416p", "480p", "540p", "640p", "720p",
                         "768p", "832p", "928p", "1024p", "1080p"] = "720p"
     ratio: Literal["adaptive", "16:9", "3:2", "4:3", "1:1", "3:4", "2:3", "9:16", "21:9"] = "adaptive"
 
@@ -253,7 +253,7 @@ def create_app(config_path="config.toml", start_worker=True):
         if body.source_job_id:
             source = service.store.job(body.source_job_id)
             previous = source["request"]
-            if (source["kind"] != "video_generation" or source["status"] != "succeeded"
+            if (source["kind"] != "video_generation" or source["status"] != "succeeded" or previous.get("upscale_of")
                     or any(previous.get(k) != request[k] for k in ("mv_record_id", "version", "clip_index"))):
                 raise ValueError("参数来源与当前分镜不匹配")
             if previous.get("clip_inputs"):
@@ -299,6 +299,24 @@ def create_app(config_path="config.toml", start_worker=True):
         return service.store.enqueue("video_generation", request, frame_images=images)
 
     clip_path = "/api/mv/records/{record_id}/versions/{version}/clips/{clip_index}"
+    take_path = clip_path + "/videos/{job_id}"
+
+    @app.get(take_path + "/upscale")
+    def preview_mv_upscale(record_id: str, version: int, clip_index: int, job_id: str,
+                           scale: float | None = Query(default=None, ge=0.5, le=8)):
+        return mv_records_store.upscale_spec(service.store, config.app, record_id, version, clip_index, job_id, scale)
+
+    @app.post(take_path + "/upscale", status_code=202)
+    def upscale_mv_take(record_id: str, version: int, clip_index: int, job_id: str,
+                        scale: float | None = Query(default=None, ge=0.5, le=8)):
+        current = Config(config.path)
+        spec = mv_records_store.upscale_spec(service.store, current.app, record_id, version, clip_index, job_id, scale)
+        return service.store.enqueue("video_generation", {"mv_record_id": record_id, "version": version,
+            "clip_index": clip_index, "upscale_of": job_id, "base_url": current.model("video")["base_url"].rstrip("/"), **spec})
+
+    @app.put(take_path + "/sequence-quality/{video_id}")
+    def set_mv_sequence_quality(record_id: str, version: int, clip_index: int, job_id: str, video_id: str):
+        return mv_records_store.set_sequence_video(service.store, record_id, version, clip_index, job_id, video_id)
 
     @app.put(clip_path)
     def edit_mv_clip(record_id: str, version: int, clip_index: int, body: ClipEdit):
@@ -677,7 +695,16 @@ def create_app(config_path="config.toml", start_worker=True):
     def download_generated_video(job_id: str, preview: bool = False):
         request, path = generated_video(job_id)
         clip = request["clip_index"] + 1
-        return FileResponse(path, media_type="video/mp4", filename=f"clip-{clip}-{job_id}.mp4",
+        filename = f"clip-{clip}-{job_id}.mp4"
+        if request.get("mv_record_id") and not preview:
+            jobs = mv_records_store.video_jobs(service.store, request["mv_record_id"], request["version"])
+            takes = [job for job in reversed(jobs) if job["request"]["clip_index"] == clip-1 and job["status"] == "succeeded"]
+            source = request.get("upscale_of", job_id)
+            take = next(i for i, job in enumerate(takes, 1) if job["id"] == source)
+            quality = (f"upscale-{min(request['target_width'], request['target_height'])}p" if request.get("upscale_of")
+                       else "original-" + request.get("resolution", "source"))
+            filename = f"board-{request['version']}-clip-{clip}-V{take}-{quality}.mp4"
+        return FileResponse(path, media_type="video/mp4", filename=filename,
                             content_disposition_type="inline" if preview else "attachment")
 
     static = Path(__file__).parent / "static"

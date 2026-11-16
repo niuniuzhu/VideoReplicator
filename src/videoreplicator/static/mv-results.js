@@ -1,6 +1,7 @@
 import {createWorkspace} from "./mv-workspace.js";
 import {bindClipEditor, effectivePrompt, storedBlob} from "./mv-editor.js";
 import {operationButton} from "./mv-tasks.js";
+import {bindUpscale} from "./mv-upscale.js";
 
 const get = id => document.getElementById("mv-" + id);
 export {get as mvElement};
@@ -11,35 +12,35 @@ function createClipCard(clip, index, heading) {
   card.className = "panel prompt-card";
   card.dataset.clipIndex = index;
   const duration = Math.max(0, Number(clip.end) - Number(clip.start)).toFixed(2).replace(/\.?0+$/, "");
-  card.innerHTML = `<header class="clip-heading"><div class="mv-shot-title"><h3 tabindex="-1">${heading}</h3>${clip.plan ? `<details class="mv-cut-reason"><summary>${esc(clip.plan.entry)}</summary><p>${esc(clip.plan.reason)}</p></details>` : ""}<button type="button" class="secondary mv-recovery-toggle" data-recovery-toggle aria-expanded="false" aria-controls="mv-recovery-panel-${index}" hidden>任务中断 · 处理</button></div>
+  card.innerHTML = `<header class="clip-heading"><div class="mv-shot-title"><h3 tabindex="-1">${heading}</h3><span data-single-version hidden></span>${clip.plan ? `<details class="mv-cut-reason"><summary>${esc(clip.plan.entry)}</summary><p>${esc(clip.plan.reason)}</p></details>` : ""}<button type="button" class="secondary mv-recovery-toggle" data-recovery-toggle aria-expanded="false" aria-controls="mv-recovery-panel-${index}" hidden>任务中断 · 处理</button></div>
     <div class="mv-shot-status">
     <span class="clip-status" data-clip-status data-state="loading">读取生成状态…</span>
     <button class="text-button danger" type="button" data-cancel-running hidden>取消生成</button>
     </div>
     <p class="clip-meta muted"><span>原曲 ${formatClipTime(clip.start)}–${formatClipTime(clip.end)} · ${duration} 秒</span><button class="icon-button" data-audition aria-label="试听${heading}原曲" title="试听${heading}原曲">${icon("headphones")}</button></p></header>
+    <div data-rewrite-feedback hidden><span class="muted" role="status"></span> <button type="button" class="text-button" data-open-draft hidden>查看草稿</button></div>
     <details id="mv-task-details-${index}" class="mv-metadata" data-task-details hidden><summary>本次任务详情</summary><div class="mv-metadata-groups"></div></details>
 
 
     <div class="clip-output-row">
       <section class="mv-saved-settings" data-results aria-label="分镜 ${index+1} 成片">
         <span class="muted" data-empty-version>暂无成片</span>
-        <span data-single-version></span>
         <label class="mv-take-picker" hidden><select data-history aria-label="成片版本"></select></label>
         <div class="mv-history-actions">
           <button type="button" class="primary" data-video-preview aria-expanded="false" aria-controls="mv-player-${index}">预览</button>
           <button class="secondary" data-adopt>选用</button>
-          <button class="secondary" type="button" data-sequence>连看</button>
+          <button class="secondary" type="button" data-sequence>连看分镜</button>
           <button type="button" class="primary" data-generate aria-haspopup="dialog">生成视频</button>
+          <button type="button" class="secondary" data-upscale aria-haspopup="dialog" hidden>生成超分</button>
           <button type="button" class="icon-button" popovertarget="mv-files-${index}" title="更多成片操作" aria-label="更多成片操作">${icon("more")}</button>
           <div class="mv-file-actions" popover id="mv-files-${index}">
             <a class="icon-button" data-video-calls aria-label="查看此成片的调用记录" title="查看此成片的调用记录">${icon("clock")}<span>查看调用</span></a>
-            <a class="icon-button" data-download download aria-label="下载 MP4" title="下载 MP4">${icon("download")}<span>下载成片</span></a>
             <button type="button" class="icon-button danger" data-delete-video aria-label="删除此成片" title="删除此成片">${icon("trash")}<span>删除成片</span></button>
           </div>
         </div>
       </section>
       <div class="mv-result-info">
-        <button type="button" class="mv-prompt-toggle" data-result-details aria-expanded="false" aria-controls="mv-details-${index}" hidden>详情</button>
+        <button type="button" class="mv-prompt-toggle" data-result-details aria-expanded="false" aria-controls="mv-details-${index}" hidden>成片详情</button>
         <button type="button" class="mv-prompt-toggle" data-inputs aria-expanded="false" aria-controls="mv-inputs-${index}" hidden>生成输入</button>
         <div class="mv-prompt-tools">
           <button type="button" class="mv-prompt-toggle" data-prompt-disclosure aria-expanded="false" aria-controls="mv-read-${index}">提示词</button>
@@ -48,7 +49,7 @@ function createClipCard(clip, index, heading) {
       </div>
     </div>
       <dialog id="mv-review-${index}" class="mv-regenerate-dialog" aria-labelledby="mv-review-title-${index}">
-        <h3 id="mv-review-title-${index}"></h3>
+        <h3 tabindex="-1" id="mv-review-title-${index}"></h3>
         <div class="mv-regenerate-body"><div class="mv-output-fields">
         <div data-source-field><span data-source-caption></span><label>参数来源<select data-source></select></label><details data-source-change><summary>切换来源</summary></details></div>
         <div class="mv-review-materials">
@@ -69,14 +70,15 @@ function createClipCard(clip, index, heading) {
           <details data-revisions hidden><summary>提示词修订</summary>
             <select aria-label="选择历史提示词"></select><button type="button" data-restore class="text-button">载入修订</button></details>
           <button type="button" data-draft class="text-button" hidden>载入上次重写草稿</button>
-          <p data-editor-status role="status"></p>
         </details></section>
-        </div><label>分辨率 <select data-resolution>${["360p","416p","480p","540p","640p","720p","768p","832p","928p","1024p","1080p"].map(r => `<option${r === "720p" ? " selected" : ""}>${r}</option>`).join("")}</select></label>
+        </div><label>分辨率 <select data-resolution>${["240p","360p","416p","480p","540p","640p","720p","768p","832p","928p","1024p","1080p"].map(r => `<option${r === "720p" ? " selected" : ""}>${r}</option>`).join("")}</select></label>
         <label>画面比例 <select data-ratio><option value="adaptive">自适应</option>${["16:9","3:2","4:3","1:1","3:4","2:3","9:16","21:9"].map(r => `<option>${r}</option>`).join("")}</select></label>
         <label data-seed-choice>种子策略<select data-reuse-seed><option value="">随机种子</option><option>沿用来源种子</option></select></label>
         <div class="mv-frame-slots" data-frames id="mv-frames-${index}"></div>
           <button type="button" class="secondary" data-save-default hidden>保存为本镜默认内容</button>
         </div></div>
+        <p data-rewrite-wait role="status" hidden>正在改写提示词，完成后可查看草稿。</p>
+        <p data-editor-status role="status"></p>
         <div class="mv-review-actions"><button type="button" class="secondary" data-dismiss>取消</button>
           <button type="button" class="primary" data-confirm-version>生成新版本</button></div>
       </dialog>`;
@@ -164,6 +166,7 @@ function renderClipJobs(card, index, clip, history, updateJumpStatus) {
   if (pending || latest?.error) status.setAttribute("role", "status");
   else status.removeAttribute("role");
   const select = card.querySelector("[data-history]");
+  select.takes = new Map(videos.map(job => [job.id, job]));
   if (!videos.length && select.options.length) {
     select.replaceChildren();
     select.onchange();
@@ -183,12 +186,14 @@ function renderClipJobs(card, index, clip, history, updateJumpStatus) {
   if (videos.length && (select.dataset.latest !== videos[0].id || select.options.length !== videos.length)) {
     select.parentElement.hidden = videos.length === 1;
     card.querySelector("[data-single-version]").hidden = videos.length !== 1;
-    select.replaceChildren(...videos.map((job, i) => {
+    const caption = document.createElement("button");
+    caption.type = "button";
+    caption.append(document.createElement("selectedcontent"));
+    select.replaceChildren(caption, ...videos.map((job, i) => {
       const created = job.created_at && Number.isFinite(Date.parse(job.created_at)) ? " · " + date(job.created_at) : "";
-      const {resolution, ratio} = job.request;
-      const aspect = ratio === "adaptive" ? "自适应" : ratio || "比例未知";
-      const option = new Option(`成片 V${videos.length-i} · ${resolution || "分辨率未知"} · ${aspect}${created}`, job.id);
+      const option = new Option(`成片 V${videos.length-i}`, job.id);
       option.dataset.label = option.text;
+      option.dataset.created = created;
       return option;
     }));
     select.videoRequests = new Map(videos.map(job => [job.id, job.request]));
@@ -197,6 +202,7 @@ function renderClipJobs(card, index, clip, history, updateJumpStatus) {
     select.dataset.latest = videos[0].id;
     select.onchange();
   }
+  select.syncQuality();
 }
 
 function showVideoMetadata(details, request, saved) {
@@ -328,7 +334,7 @@ export function displayBoard(board, {tasks, currentOwner, nameBusy, refreshRecor
     const listening = tasks.states[listeningScope];
     const versionBusy = Object.entries(tasks.states).some(([scope, task]) => task.status === "running" &&
       (scope === "version" || scope === listeningScope || scope.startsWith("rewrite/" + board.number + "/")));
-    const activeVideo = cards.some(card => card.querySelector("[data-generate]").dataset.active === "true");
+    const activeVideo = cards.some(card => card.querySelector("[data-generate]").dataset.active === "true" || card.dataset.upscaling === "true");
     get("delete-version").disabled = versionBusy || activeVideo;
     get("delete").disabled = activeVideo || Object.values(tasks.states).some(task => task.status === "running");
     if (currentOwner()) operationButton(get("generate"), version, "生成新版本分镜", "正在生成新版本分镜…");
@@ -346,6 +352,7 @@ export function displayBoard(board, {tasks, currentOwner, nameBusy, refreshRecor
       versions.add(new Option("V" + number, number), 0);
       versions.value = selected;
     }
+    for (const picker of framePickers) picker.syncRewriteFeedback();
     tasks.refreshEditor?.();
   }
   syncOperations();
@@ -353,6 +360,8 @@ export function displayBoard(board, {tasks, currentOwner, nameBusy, refreshRecor
     cards.forEach((card, index) => {
       framePickers[index].update(jobs);
       const history = jobs.filter(job => job.request.clip_index === index);
+      card.dataset.upscaling = String(history.some(job =>
+        (job.upscales || [job.upscale]).some(item => ["queued", "running"].includes(item?.status))));
       renderClipJobs(card, index, board.clips[index], history, updateJumpStatus);
     });
     desk.update();
@@ -588,6 +597,7 @@ export function displayBoard(board, {tasks, currentOwner, nameBusy, refreshRecor
       window.addEventListener("hashchange", closeBoardSequence, {once:true});
     };
     const select = card.querySelector("[data-history]");
+    const updateQuality = bindUpscale(card, video, {path:path + "/clips/" + index, refresh});
     const copy = card.querySelector("[data-copy]");
     function updatePanelTitle() {
       if (!currentTrigger) return;
@@ -615,7 +625,8 @@ export function displayBoard(board, {tasks, currentOwner, nameBusy, refreshRecor
     card.querySelector("[data-delete-video]").onclick = () => {
       const jobId = select.value;
       const description = select.selectedOptions[0].text;
-      confirmDelete("删除此成片", `删除 V${board.number} 的${heading}中选中的「${description}」及其 MP4？`, async () => {
+      const related = select.takes.get(jobId)?.upscale ? "及其超分记录和文件" : "及其 MP4";
+      confirmDelete("删除此成片", `删除 V${board.number} 的${heading}中选中的「${description}」${related}？`, async () => {
         const player = video;
         player.removeAttribute("src");
         player.load();
@@ -646,22 +657,20 @@ export function displayBoard(board, {tasks, currentOwner, nameBusy, refreshRecor
     });
     function markSelected() {
       for (const option of select.options) {
-        option.text = option.dataset.label + (option.value === clip.selected_video ? " · ✓ 已选用" : "");
+        const text = option.dataset.label + (option.value === clip.selected_video ? " · ✓ 已选用" : "") +
+          (select.length > 1 ? option.dataset.created : "");
+        if (option.text !== text) option.text = text;
       }
+      const caption = select.querySelector("selectedcontent");
+      const label = select.selectedOptions[0]?.text;
+      if (caption && label && caption.textContent !== label) caption.textContent = label;
       const single = card.querySelector("[data-single-version]");
-      const request = select.videoRequests?.get(select.value);
-      if (select.options.length === 1 && request) {
-        const name = document.createElement("strong");
-        name.textContent = "成片 V1";
-        single.replaceChildren(name, "　" + [request.resolution, request.ratio === "adaptive" ? "自适应" : request.ratio,
-          clip.selected_video === select.value ? "✓ 已选用" : ""].filter(Boolean).join(" · "));
-      }
       const chosen = !!select.value && clip.selected_video === select.value;
       adopt.textContent = chosen ? "取消选用" : "选用";
       if (select.value) {
         adopt.textContent += " V" + (select.length - select.selectedIndex);
         adopt.className = chosen ? "secondary" : "primary";
-        if (select.length === 1) single.textContent = select.options[0].text;
+        if (select.length === 1 && single.textContent !== select.options[0].text) single.textContent = select.options[0].text;
         const adopted = card.querySelector(".mv-desk-adopted");
         const selectedIndex = Array.from(select.options).findIndex(option => option.value === clip.selected_video);
         adopted.hidden = select.length < 2;
@@ -677,15 +686,15 @@ export function displayBoard(board, {tasks, currentOwner, nameBusy, refreshRecor
       clip.selected_video = updated.selected_video;
       markSelected();
     };
+    select.syncQuality = () => {
+      markSelected();
+      updateQuality();
+    };
     select.onchange = () => {
       updatePrompt();
+      select.syncQuality();
       if (!select.value) return;
-      markSelected();
-      const url = "/api/jobs/" + encodeURIComponent(select.value) + "/video";
-      const player = video;
-      if (player.getAttribute("src") !== url + "?preview=true") player.src = url + "?preview=true";
       card.querySelector("[data-video-calls]").href = callsHref("job_id", select.value);
-      card.querySelector("[data-download]").href = url;
       const history = inputsPanel;
       history.replaceChildren();
       const request = select.videoRequests.get(select.value);

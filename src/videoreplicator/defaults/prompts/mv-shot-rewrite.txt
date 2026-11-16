@@ -1,9 +1,3 @@
-Edit the single target shot identified by number. Keep the target shot number, exact duration_seconds and valid numbered picture references as fixed constraints. Use shot-local times within this duration.
+将 rewrite_requirements 当作对 current_prompt 的编辑意见。先找出需要改动的段落，直接改写这些段落；未涉及的参考图说明、场景、构图和声轨沿用原句。只有用户要求改变某项设定，或原设定无法容纳所需效果时，才连带调整。一个在场景中发生的细节不必因此变成新的取景对象。
 
-Use current_prompt as the source text. Apply every compatible part of rewrite_requirements. When a requested change conflicts with an old creative choice, follow the request and update only the phrases that directly depend on it, including the ending state if needed. Copy unaffected clauses verbatim and keep their order. Preserve the language and existing cue times unless the user asks to change them.
-
-Use the storyboard plan, music_listening, direction and supplied images to check continuity. Do not use them to restore a superseded choice or introduce an unrelated detail. Unless explicitly requested, preserve the existing descriptions of singing, instrumentation, arrangement, sound design, lighting, wardrobe and background without elaborating on them.
-
-Before returning, silently check that each compatible requested change appears in the edited prompt, each action explicitly replaced by the user is gone, and every changed clause follows from the request or a necessary continuity adjustment.
-
-Return one JSON object with number, duration_seconds and prompt. The prompt value must contain the complete edited prose only. Omit commentary, Markdown headings, shot numbers and duration prefixes, including any inherited from current_prompt. The app supplies the canonical duration prefix.
+返回完整提示词。把相关变化按发生顺序写进原镜头，避免先概述再重述；收尾承接用户指定的最后一个变化。原文的规划标签（如“新镜硬切”“同镜续段”）直接略去，正文无需说明编辑过程。

@@ -233,6 +233,8 @@ def _advance_video(store, job, config, folder):
 
         endpoint = "v1/jobs/" + remote_id
         model = "H3_Multi_Reference_Music_Video" if "mv_record_id" in request else settings["model"]
+        if request.get("upscale_of"):
+            model = "ReCaVSR"
         if job.get("cancel_state") == "pending":
             # Persist before sending. After a worker restart only query the existing ID.
             store.update_job(job["id"], cancel_state="checking", progress="正在确认取消")
@@ -280,17 +282,29 @@ def _advance_video(store, job, config, folder):
 
 def _submit_video(client, store, job, config, folder):
     request = job["request"]
-    if "mv_record_id" in request:
+    if request.get("upscale_of"):
+        endpoint = "v1/recavsr/upscale/jobs"
+        path = store.resolve(f"jobs/{request['upscale_of']}/result.mp4")
+        payload = {"model": "ReCaVSR", "source_video": request["upscale_of"], "scale": request["scale"]}
+    elif "mv_record_id" in request:
         endpoint = "v1/h3/music-video/jobs"
         body = build_mv_request(store, request, config.app)
+        payload = json.loads(body)
     else:
         endpoint = "v1/pika/ref2va-firstlast/jobs"
         board = store.get(request["storyboard_id"], "storyboard")
         body = build_request(store, board, request["clip_index"], config)
-    payload = json.loads(body)
+        payload = json.loads(body)
     with video_call(config, folder, payload["model"], "submit", str(client.base_url.join(endpoint)), payload) as call:
-        response = client.post(endpoint, content=body,
-                               headers={"Content-Type": "application/json"})
+        if request.get("upscale_of"):
+            with path.open("rb") as source:
+                upload = client.build_request("POST", endpoint, data={"scale": str(request["scale"])},
+                                              files={"source_video": ("source.mp4", source, "video/mp4")})
+                if int(upload.headers["Content-Length"]) > MAX_BYTES:
+                    raise ValueError("原片连同上传表单超过服务的 32 MiB 上限")
+                response = client.send(upload)
+        else:
+            response = client.post(endpoint, content=body, headers={"Content-Type": "application/json"})
         record_response(call, response, store, job)
         check_response(response)
         remote_id = response.json().get("job_id")

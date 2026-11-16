@@ -64,7 +64,7 @@ async function main() {
   let selectedScene = 'groupA';
   let failMVGeneration = false;
   const clipPath = path.join(profile, 'sequence-test.mp4');
-  execFileSync('ffmpeg', ['-v','error','-f','lavfi','-i','color=s=64x64:d=2','-c:v','libx264',clipPath]);
+  execFileSync('ffmpeg', ['-v','error','-f','lavfi','-i','testsrc2=s=160x90:d=2','-c:v','libx264',clipPath]);
   const clipBytes = await fs.readFile(clipPath);
   const demoMedia = process.env.VR_DEMO_MEDIA;
   const referencePng = demoMedia ? await Promise.all(['first.png','second.png'].map(async name =>
@@ -94,15 +94,14 @@ async function main() {
           res.end(clipBytes);
           return;
         }
-        if (/^\/api\/jobs\/mvvideo[01]\/video$/.test(url.pathname)) {
-          const bytes = mvClips[url.pathname.includes('mvvideo1') ? 1 : 0];
-          res.writeHead(200, {'Content-Type':'video/mp4','Content-Length':bytes.length});
-          res.end(bytes);
-          return;
-        }
-        if (/^\/api\/jobs\/(clip_job|second|third)\/video$/.test(url.pathname)) {
-          res.writeHead(200, {'Content-Type':'video/mp4', 'Content-Length':clipBytes.length});
-          res.end(clipBytes);
+        if (/^\/api\/jobs\/(mvvideo[01]|clip_job|second|third|upscaled)\/video$/.test(url.pathname)) {
+          const bytes = url.pathname.includes('mvvideo') ? mvClips[url.pathname.includes('mvvideo1') ? 1 : 0] : clipBytes;
+          const range = req.headers.range?.match(/^bytes=(\d+)-(\d*)$/);
+          const start = range ? Number(range[1]) : 0;
+          const end = range?.[2] ? Math.min(Number(range[2]), bytes.length-1) : bytes.length-1;
+          res.writeHead(range ? 206 : 200, {'Content-Type':'video/mp4','Accept-Ranges':'bytes',
+            'Content-Length':end-start+1, ...(range ? {'Content-Range':`bytes ${start}-${end}/${bytes.length}`} : {})});
+          res.end(bytes.subarray(start,end+1));
           return;
         }
         if (failMVGeneration && url.pathname === '/api/mv/storyboard') {
@@ -210,6 +209,17 @@ async function main() {
           const selected = req.method === 'DELETE' ? null : url.pathname.split('/').pop();
           mvVersions[0].clips[1].selected_video = selected;
           result = {selected_video:selected};
+        }
+        else if (url.pathname.endsWith('/videos/mvvideo0/upscale')) {
+          const scale = Number(url.searchParams.get('scale') || 1.5);
+          const spec = {width:1280,height:720,target_width:1280*scale,target_height:720*scale,scale};
+          result = req.method === 'GET' ? spec : (mvVideos.find(job=>job.id==='mvvideo0').upscale =
+            {id:'upscaled',status:'running',request:{...spec,remote_metadata:{progress_percent:36}}});
+        }
+        else if (url.pathname.includes('/videos/mvvideo0/sequence-quality/')) {
+          const take = mvVideos.find(job=>job.id==='mvvideo0');
+          take.request.sequence_video = url.pathname.split('/').pop();
+          result = {sequence_video:take.request.sequence_video};
         }
         else if (url.pathname === '/api/mv/records/mv_test/versions/1/videos') result = mvVideos;
         else if (req.method === 'POST' && url.pathname === '/api/jobs/recovery-test/resume-query') {
@@ -651,7 +661,7 @@ async function main() {
         assert.ok(await evaluate("document.querySelector('#mv-output article [data-frames] [data-frame-caption]').textContent.includes('分镜 2')"));
         await evaluate("document.querySelector('#mv-output article [data-dismiss]').click()");
         assert.equal(await evaluate("document.querySelector('#mv-output article:nth-of-type(2) [data-video-preview]').getAttribute('aria-expanded') === 'true'"), false);
-        assert.equal(await evaluate("document.querySelector('#mv-output article:nth-of-type(2) [data-download]').getAttribute('aria-label')"), '下载 MP4');
+        assert.equal(await evaluate("document.querySelector('#mv-output article:nth-of-type(2) [data-download]').getAttribute('aria-label')"), '下载原片');
         assert.equal(await evaluate("document.querySelector('#mv-output article:nth-of-type(2) [data-delete-video]').getAttribute('aria-label')"), '删除此成片');
         assert.ok(await evaluate("(() => {const link=document.querySelector('#mv-output article:nth-of-type(2) [data-video-calls]');return !link.hidden && link.hash.endsWith('job_id=mvvideo0')})()"));
         await evaluate("document.documentElement.dataset.theme='dark'");
@@ -702,6 +712,9 @@ async function main() {
             return document.querySelector('#mv-output .mv-shot-title .mv-cut-reason') &&
               card.querySelector('[data-inputs] + .mv-prompt-tools') &&
               r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight &&
+              card.querySelectorAll('[data-download]').length === 1 &&
+              card.querySelector('.mv-track-controls [data-track-mute] ~ [data-playback-quality] + a[data-download][download] + [data-fullscreen]')?.offsetWidth > 0 &&
+              !card.querySelector('[data-download]').textContent.trim() &&
               [...menu.querySelectorAll('a,button')].every(el => el.innerText.trim() && el.offsetWidth > 0);
           })()`));
           await evaluate(`document.querySelector('${menuTrigger}').click()`);
@@ -741,23 +754,23 @@ async function main() {
           assert.equal(videoPosts(), beforeReview);
         }
         await evaluate("document.documentElement.dataset.theme='light'");
-        await until("document.querySelector('#mv-output article:nth-of-type(2) [data-clip-status]').dataset.state === 'succeeded' && document.querySelector('#mv-output article:nth-of-type(2) [data-single-version]').textContent.includes('720p') && !document.querySelector('#mv-output article:nth-of-type(2) [data-clip-status]').textContent");
+        await until("document.querySelector('#mv-output article:nth-of-type(2) [data-clip-status]').dataset.state === 'succeeded' && document.querySelector('#mv-output article:nth-of-type(2) [data-single-version]').textContent === '成片 V1' && !document.querySelector('#mv-output article:nth-of-type(2) [data-clip-status]').textContent");
         await evaluate(`document.querySelector('${entry}').click();
-          document.querySelector('${review} [data-resolution]').value='832p';
+          document.querySelector('${review} [data-resolution]').value='240p';
           document.querySelector('${review} [data-ratio]').value='3:2';
           document.querySelector('${review} [data-frames] [data-remove]').click();
           const confirmVersion=document.querySelector('${review} [data-confirm-version]');
           confirmVersion.click(); confirmVersion.click()`);
         await until("document.querySelector('#mv-output article:nth-of-type(2) [data-history]').value === 'mvvideo1'");
         assert.equal(videoPosts(), beforeReview + 1);
-        assert.equal(mvVideos[0].request.resolution, '832p');
+        assert.equal(mvVideos[0].request.resolution, '240p');
         assert.equal(mvVideos[0].request.seed, '8486851881558870193');
         assert.equal(mvVideos[0].request.ratio, '3:2');
         const clipResult = "#mv-output article:nth-of-type(2) [data-results]";
         const countBeforeSwitch = videoPosts();
         for (const [id, resolution, ratio, first, last] of [
           ['mvvideo0','720p','adaptive','开场.png','未设置'],
-          ['mvvideo1','832p','3:2','未设置','取自分镜 2 · V1 的尾帧'],
+          ['mvvideo1','240p','3:2','未设置','取自分镜 2 · V1 的尾帧'],
           ['mvvideo0','720p','adaptive','开场.png','未设置']
         ]) {
           await evaluate(`(() => {
@@ -797,10 +810,41 @@ async function main() {
             try { sourceField.value='mvvideo0'; sourceField.dispatchEvent(new Event('change')); }
             finally { window.confirm=originalConfirm; }`);
           assert.equal(await evaluate(`document.querySelector('${review} [data-run-prompt]').value`),originalSnapshot.clip_inputs.prompt);
-          heldOperation = {path:'/versions/1/clips/1/rewrite', scope:'rewrite/1/1',response:{prompt:'0–5s: Close-up <Picture 2>'},wait:Promise.resolve()};
+          let finishRewrite;
+          heldOperation = {path:'/versions/1/clips/1/rewrite', scope:'rewrite/1/1',response:{prompt:'0–5s: Close-up <Picture 2>'},wait:new Promise(resolve=>{finishRewrite=resolve;})};
           await evaluate(`document.querySelector('${review} [data-requirements]').value='保持时长，改为近景';
             document.querySelector('${review} [data-rewrite]').click()`);
+          try {
+            assert.ok(await evaluate(`(() => {
+              const panel = document.querySelector('${review}');
+              return panel.querySelector('[data-rewrite-wait]').offsetHeight > 0 &&
+                panel.querySelector('[data-run-prompt]').readOnly && panel.querySelector('[data-requirements]').readOnly &&
+                [...panel.querySelectorAll('[data-rewrite],[data-source],[data-confirm-version],[data-save-default],[data-restore],[data-draft],.mv-photo-change')].every(el=>el.disabled) &&
+                !panel.querySelector('[data-dismiss]').disabled && !panel.querySelector('[data-resolution]').disabled;
+            })()`));
+            await evaluate(`document.querySelector('${review} [data-rewrite]').click(); document.querySelector('${review} [data-confirm-version]').click()`);
+            await capture('rewrite-wait-'+width);
+            await evaluate(`document.querySelector('${review} [data-dismiss]').click()`);
+            await until(`document.querySelector('${compareCard} [data-rewrite-feedback]').innerText.includes('正在改写')`);
+            await capture('rewrite-card-wait-'+width);
+            if (width === 375) {
+              await evaluate(`document.querySelector('${entry}').click()`);
+              await until(`document.querySelector('${review}[open] [data-run-prompt]').readOnly`);
+            }
+          } finally { finishRewrite(); }
+          if (width === 375) {
+            await until(`promptField.value === '0–5s: Close-up <Picture 2>' && !promptField.readOnly`);
+            await evaluate(`document.querySelector('${review} [data-dismiss]').click()`);
+          }
+          await until(`document.querySelector('${compareCard} [data-open-draft]').offsetHeight > 0`);
+          await capture('rewrite-card-ready-'+width);
+          await evaluate(`document.querySelector('${width === 375 ? entry : compareCard+" [data-open-draft]"}').click()`);
           await until(`promptField.value === '0–5s: Close-up <Picture 2>'`);
+          await evaluate(`document.querySelector('${review} [data-dismiss]').click();
+            document.querySelector('${entry}').click()`);
+          assert.equal(await evaluate('promptField.value'), '0–5s: Close-up <Picture 2>');
+          assert.equal(await evaluate('sourceField.value'), 'mvvideo0');
+          await capture('rewrite-reopened-'+width);
           assert.equal(mvVersions[0].clips[1].revisions.at(-1),defaultPrompt);
           assert.deepEqual(mvVideos[1].request,originalSnapshot);
           await evaluate(`document.querySelector('${review} [data-undo-rewrite]').click()`);
@@ -843,7 +887,7 @@ async function main() {
         workspaceFixture = structuredClone({board:mvVersions[0],videos:mvVideos});
         const detailButton = "document.querySelector('#mv-output article:nth-of-type(2) [data-result-details]')";
         const details = "document.querySelector('#mv-details-1')";
-        assert.equal(await evaluate(detailButton + ".textContent"), '详情');
+        assert.equal(await evaluate(detailButton + ".textContent"), '成片详情');
         await evaluate(detailButton + ".click()");
         assert.ok(await evaluate(details + ".innerText.includes('aac · 2 声道 · 48000 Hz')"));
         assert.ok(await evaluate(details + ".innerText.includes('首张参考图')"));
@@ -862,8 +906,8 @@ async function main() {
         await cdp('Emulation.setDeviceMetricsOverride', {width:1440, height:900, deviceScaleFactor:1, mobile:false});
         await captureReading('mv-saved-result-1440', savedClip);
         await evaluate("const historySelect = document.querySelector('#mv-output article:nth-of-type(2) [data-history]'); historySelect.value='mvvideo0'; historySelect.dispatchEvent(new Event('change'))");
-        assert.ok(await evaluate("historySelect.closest('article').querySelector('[data-video-calls]').hash.endsWith('job_id=mvvideo0') && historySelect.selectedOptions[0].text.includes('720p · 自适应')"));
-        assert.ok(await evaluate(details + ".textContent.includes('分辨率')"));
+        assert.ok(await evaluate("historySelect.closest('article').querySelector('[data-video-calls]').hash.endsWith('job_id=mvvideo0') && historySelect.selectedOptions[0].text.startsWith('成片 V1 · ')"));
+        assert.ok(await evaluate(details + ".textContent.includes('分辨率720p')"));
         assert.ok(await evaluate("document.querySelector('#mv-output article:nth-of-type(2) [data-download]').href.endsWith('/mvvideo0/video')"));
         await evaluate("document.querySelector('#mv-output article:nth-of-type(2) [data-delete-video]').click()");
         await click('confirm-delete');
@@ -1596,6 +1640,137 @@ async function main() {
       assert.equal(await evaluate(activeCard+".dataset.clipIndex"),"2");
       await click('mv-jump-prev');
       assert.equal(await evaluate(activeCard+".querySelector('[data-history]').value"),"mvvideo0");
+      const button = key => activeCard + ".querySelector('[data-" + key + "]')";
+      const take = mvVideos.find(job=>job.id==='mvvideo0');
+      const player = "document.querySelector('#mv-player-1 video')";
+      await evaluate(button('upscale')+".click()");
+      await until("document.querySelector('dialog[open] [data-spec]')?.textContent.includes('1920 × 1080')");
+      const scaleChoice = "document.querySelector('dialog[open] [data-scale]')";
+      const customScale = "document.querySelector('dialog[open] [data-custom]')";
+      await evaluate(scaleChoice+".value='custom';"+scaleChoice+".onchange()");
+      await evaluate(customScale+".value=9;"+customScale+".oninput()");
+      assert.ok(await evaluate("document.querySelector('dialog[open] [data-submit]').disabled"));
+      await evaluate(customScale+".value=2.5;"+customScale+".oninput()");
+      await until("document.querySelector('dialog[open] [data-spec]').textContent.includes('3200 × 1800')");
+      await capture('upscale-confirm-'+width);
+      await evaluate("document.querySelector('dialog[open] [data-submit]').click()");
+      await until(button('upscale')+".textContent.includes('36%')");
+      assert.equal(take.upscale.request.scale,2.5);
+      await evaluate(button('upscale')+".scrollIntoView({block:'center'})");
+      await capture('upscale-progress-'+width);
+      await evaluate(`{const sel=${button('history')};sel.value='mvvideo1';sel.onchange()}`);
+      take.upscale.status = 'failed';
+      take.upscale.error = '服务显存不足';
+      await evaluate("window.dispatchEvent(new Event('focus'))");
+      assert.equal(await evaluate(button('upscale')+".textContent"),'生成超分');
+      await evaluate(`{const sel=${button('history')};sel.value='mvvideo0';sel.onchange()}`);
+      await until(button('upscale')+".textContent==='重试超分'");
+      await evaluate(button('upscale')+".click()");
+      await until("document.querySelector('dialog[open] [role=status]').textContent.includes('显存不足')");
+      await capture('upscale-retry-'+width);
+      await evaluate("document.querySelector('dialog[open] [data-submit]').click()");
+      await until(button('upscale')+".textContent.includes('36%')");
+      take.upscale.status = 'succeeded';
+      await evaluate("window.dispatchEvent(new Event('focus'))");
+      const picker = button('playback-quality');
+      const switchQuality = id => evaluate(picker+".value="+JSON.stringify(id)+";"+picker+".dispatchEvent(new Event('change'))");
+      const qualityStatus = activeCard+".querySelector('.mv-sequence-quality [role=status]').textContent";
+      await until(button('upscale')+".textContent==='生成超分' && "+qualityStatus+"==='连看使用：原片 720p'");
+      await until(player+".readyState>=2");
+      await evaluate(player+".currentTime=0.6");
+      await until("!"+player+".seeking && Math.abs("+player+".currentTime-0.6)<0.05");
+      await switchQuality('upscaled');
+      await until(player+".readyState>=2 && Math.abs("+player+".currentTime-0.6)<0.05");
+      assert.ok(await evaluate(player+".paused"));
+      assert.ok(await evaluate(button('download')+".href.endsWith('/upscaled/video')"));
+      assert.equal(await evaluate(qualityStatus),'连看使用：原片 720p');
+      assert.equal(await evaluate(button('prefer')+".textContent"),'连看改用超分 1800p');
+      await evaluate(button('prefer')+".click()");
+      await until(button('prefer')+".hidden && "+qualityStatus+"==='连看使用：超分 1800p'");
+      await evaluate("document.querySelector('#mv-player-1').scrollIntoView({block:'center'})");
+      await capture('upscale-compare-'+width);
+      if (width === 1440) {
+        await cdp('Page.bringToFront');
+        const fullButton = "document.querySelector('#mv-player-1 [data-fullscreen]')";
+        await evaluate(fullButton+".scrollIntoView({block:'center'})");
+        const point = await evaluate("(()=>{const r="+fullButton+".getBoundingClientRect(); return {x:r.x+r.width/2,y:r.y+r.height/2}})()");
+        await cdp('Input.dispatchMouseEvent',{type:'mousePressed',button:'left',clickCount:1,...point});
+        await cdp('Input.dispatchMouseEvent',{type:'mouseReleased',button:'left',clickCount:1,...point});
+        await until("document.fullscreenElement?.contains("+picker+")");
+        await switchQuality('mvvideo0');
+        await until(player+".readyState>=2 && Math.abs("+player+".currentTime-0.6)<0.05");
+        await switchQuality('upscaled');
+        await until(player+".readyState>=2 && "+player+".src.includes('upscaled') && Math.abs("+player+".currentTime-0.6)<0.05");
+        await evaluate("document.exitFullscreen()");
+      }
+      await evaluate(player+".play()",true);
+      await switchQuality('mvvideo0');
+      await until("!"+player+".paused && "+player+".currentTime>0.5 && "+player+".src.includes('mvvideo0')");
+      await evaluate(player+".pause()");
+      assert.equal(take.request.sequence_video,'upscaled');
+      await evaluate(button('sequence')+".click()",true);
+      await until("document.querySelector('#mv-sequence-1 #modal-video')?.src.includes('upscaled')");
+      await evaluate("document.querySelector('#mv-sequence-1').closest('.mv-shot-tray').querySelector('header button').click()");
+      await evaluate(button('prefer')+".click()");
+      await until(button('prefer')+".hidden && "+qualityStatus+"==='连看使用：原片 720p'");
+      const oldVariant = take.upscale;
+      const secondVariant = {id:"third",status:"succeeded", request:{...oldVariant.request, scale:2, target_width:2560, target_height:1440}};
+      take.upscales = [secondVariant, oldVariant];
+      take.upscale = secondVariant;
+      await evaluate("window.dispatchEvent(new Event('focus'))");
+      await until(picker+".options.length===3");
+      assert.equal(await evaluate(picker+".value"),"mvvideo0");
+      assert.deepEqual(await evaluate("[..."+picker+".options].map(o=>o.text)"),['720p 原片','1440p 超分','1800p 超分']);
+      await switchQuality('third');
+      assert.ok(await evaluate(button('download')+".href.endsWith('/third/video')"));
+      await evaluate(button('upscale')+".click()");
+      assert.equal(await evaluate(scaleChoice+".value"),"");
+      await evaluate(scaleChoice+".value='2';"+scaleChoice+".onchange()");
+      await until("document.querySelector('dialog[open] [data-submit]')?.textContent==='预览已有结果'");
+      const submitted = requests.filter(r=>r.method==='POST' && r.path.includes('/upscale')).length;
+      await evaluate("document.querySelector('dialog[open] [data-submit]').click()");
+      assert.equal(requests.filter(r=>r.method==='POST' && r.path.includes('/upscale')).length,submitted);
+      delete take.upscales;
+      delete take.upscale;
+      await evaluate("window.dispatchEvent(new Event('focus'))");
+      await until(picker+".disabled && "+picker+".options.length===1");
+    }
+    // A directory row summarizes every take and scale, independently of the preview selection.
+    const fixtures = [
+      ['running',{remote_status:'queued'}], ['running',{progress_percent:36}],
+      ['failed',{}], ['interrupted',{}], ['succeeded',{}], ['cancelled',{}], ['running',{}]
+    ].map(([status,remote_metadata], i) => {
+      const job = {id:'variant-'+i, status, request:{scale:2,width:1280,height:720,target_width:2560,target_height:1440,remote_metadata}};
+      return {id:'take-'+i, status:'succeeded', created_at:created, request:{...videos[0].request,clip_index:6+i}, upscale:job};
+    });
+    const mixed = fixtures[1];
+    mixed.upscales = [mixed.upscale, {...mixed.upscale,id:'alternate',status:'failed',request:{...mixed.upscale.request,scale:4}}];
+    mvVideos.unshift(...fixtures);
+    await evaluate("window.dispatchEvent(new Event('focus'))");
+    const directoryRows = "document.querySelectorAll('.mv-directory nav button')";
+    await until(directoryRows+"[7].title.includes('36%')");
+    assert.ok(await evaluate(directoryRows+"[7].ariaLabel.includes('4× 超分失败')"));
+    assert.deepEqual(await evaluate(`[...${directoryRows}].slice(6,13).map(row=>row.querySelector('[data-mark=upscale]').dataset.upscaleState)`),
+      ['queued','running','failed','interrupted','succeeded','cancelled','running']);
+    for (const width of [1440,375]) {
+      await cdp('Emulation.setDeviceMetricsOverride',{width,height:920,deviceScaleFactor:1,mobile:false});
+      if (width===375) await click('mv-directory-toggle');
+      await evaluate(directoryRows+"[7].scrollIntoView({block:'center'})");
+      await capture('upscale-directory-'+width);
+      assert.ok(await evaluate(`(() => {
+        const rows=${directoryRows}, row=rows[7], status=row.querySelector('small'), icon=status.lastElementChild;
+        return row.offsetHeight===rows[0].offsetHeight && status.firstElementChild.dataset.mark==='ready'
+          && icon.dataset.upscaleState==='running' && !icon.textContent && !rows[0].querySelector('[data-mark=upscale]')
+          && icon.getBoundingClientRect().right<=row.getBoundingClientRect().right;
+      })()`));
+      await evaluate(directoryRows+"[7].click()");
+      if (width===375) assert.ok(await evaluate("document.querySelector('#mv-directory-toggle [data-upscale-state=running]') !== null"));
+      mixed.upscale.status='succeeded';
+      await evaluate("window.dispatchEvent(new Event('focus'))");
+      await until(directoryRows+"[7].querySelector('[data-upscale-state=failed]')");
+      mixed.upscale.status='running';
+      await evaluate("window.dispatchEvent(new Event('focus'))");
+      await until(directoryRows+"[7].querySelector('[data-upscale-state=running]')");
     }
     assert.deepEqual(errors, [], 'Workspace browser exceptions');
     if (baseline) {

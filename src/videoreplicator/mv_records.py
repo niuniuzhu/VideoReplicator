@@ -185,7 +185,7 @@ def adopt_video(store, owner, version, index, job_id, *, expected=None, clear=Fa
         job = con.execute("SELECT request FROM jobs WHERE id=? AND kind='video_generation' AND status='succeeded'",
                           (job_id,)).fetchone()
         req = json.loads(job[0]) if job else {}
-        if (req.get("mv_record_id"), req.get("version"), req.get("clip_index")) != (owner, version, index):
+        if req.get("upscale_of") or (req.get("mv_record_id"), req.get("version"), req.get("clip_index")) != (owner, version, index):
             raise ValueError("请选择本镜已成功的成片")
         if expected is not None and (clip.get("selected_video") or "") not in (expected, job_id):
             raise ValueError("其他页签已选用另一条成片，请核对后再选用")
@@ -205,37 +205,98 @@ def video_jobs(store, record_id, version):
         rows = con.execute("""SELECT * FROM jobs WHERE kind='video_generation'
             AND json_extract(request,'$.mv_record_id')=? AND json_extract(request,'$.version')=?
             ORDER BY created_at DESC, rowid DESC""", (record_id, version))
-        return [decode_job(row) for row in rows]
+        takes, upscales = [], {}
+        for row in rows:
+            job = decode_job(row)
+            source = job["request"].get("upscale_of")
+            if source:
+                upscales.setdefault(source, {}).setdefault(job["request"]["scale"], job)
+            else:
+                takes.append(job)
+        for take in takes:
+            if take["id"] in upscales:
+                variants = list(upscales[take["id"]].values())
+                take["upscale"] = variants[0]
+                if len(variants) > 1:
+                    take["upscales"] = variants
+        return takes
+
+
+def upscale_spec(store, app, record_id, version, clip_index, job_id, scale=None):
+    with store.connect() as con:
+        store.mv_take(con, record_id, version, clip_index, job_id)
+    path = store.resolve(f"jobs/{job_id}/result.mp4")
+    if not path.is_file():
+        raise KeyError("来源成片文件不存在")
+    if path.stat().st_size >= 32 * 1024**2:
+        raise ValueError("来源成片超过超分服务的 32 MiB 上传上限")
+    info = media.probe(path, app)
+    width, height = info["width"], info["height"]
+    if scale is None:
+        short, long = sorted((width, height))
+        target = 1080 if short < 1080 else 2160
+        scale = min(8, target / short) if short < target else 2
+        pixels = long * scale
+        if round(pixels) % 2:
+            odd = round(pixels)
+            # Cross the closer rounding boundary while keeping the short edge at its target.
+            scale = (odd + (0.500001 if pixels >= odd else -0.500001)) / long
+    target_width, target_height = round(width * scale), round(height * scale)
+    if min(target_width, target_height) < 2 or target_width % 2 or target_height % 2:
+        raise ValueError(f"目标尺寸 {target_width} × {target_height} 无法编码。宽高须为正偶数，请调整倍率。")
+    return {"width": width, "height": height, "target_width": target_width,
+            "target_height": target_height, "scale": scale}
+
+
+def set_sequence_video(store, record_id, version, clip_index, job_id, video_id):
+    with store.connect() as con:
+        con.execute("BEGIN IMMEDIATE")
+        request = store.mv_take(con, record_id, version, clip_index, job_id)
+        if video_id == job_id:
+            request.pop("sequence_video", None)
+        else:
+            if not con.execute("""SELECT 1 FROM jobs WHERE id=? AND status='succeeded'
+                AND json_extract(request,'$.upscale_of')=?""", (video_id, job_id)).fetchone():
+                raise ValueError("请选择此成片已完成的超分版")
+            request["sequence_video"] = video_id
+        con.execute("UPDATE jobs SET request=? WHERE id=?", (json.dumps(request, ensure_ascii=False), job_id))
+        return {"sequence_video": video_id}
 
 
 def delete_clip_video(store, record_id, version, clip_index, job_id):
     trash = store.root / ".trash" / identifier("delete")
-    folder = store.resolve("jobs/" + job_id)
-    if folder.parent != (store.root / "jobs").resolve():
-        raise ValueError("成片目录无效")
     with store.connect() as con:
         con.execute("BEGIN IMMEDIATE")
-        removed = con.execute("""DELETE FROM jobs WHERE id=? AND kind='video_generation' AND status='succeeded'
-            AND json_extract(request,'$.mv_record_id')=? AND json_extract(request,'$.version')=?
-            AND json_extract(request,'$.clip_index')=?""", (job_id, record_id, version, clip_index))
-        if not removed.rowcount:
-            raise KeyError("找不到此分镜的指定成片")
+        store.mv_take(con, record_id, version, clip_index, job_id)
+        children = con.execute("SELECT id,status FROM jobs WHERE json_extract(request,'$.upscale_of')=?",
+                               (job_id,)).fetchall()
+        if any(row["status"] in ("queued", "running") for row in children):
+            raise ValueError("此成片正在超分，请等待任务完成后再删除")
+        ids = [job_id, *(row["id"] for row in children)]
+        folders = [store.resolve("jobs/" + item) for item in ids]
+        if any(folder.parent != (store.root / "jobs").resolve() for folder in folders):
+            raise ValueError("成片目录无效")
+        con.executemany("DELETE FROM jobs WHERE id=?", [(item,) for item in ids])
         board = read_board(con, record_id, version)
         clip = get_clip(board, clip_index)
         if clip.get("selected_video") == job_id:
             del clip["selected_video"]
             save_board(con, record_id, version, board)
-        if folder.exists():
-            trash.parent.mkdir(exist_ok=True)
-            try:
-                folder.rename(trash)
-            except OSError as exc:
-                raise ValueError("成片文件正被占用，请关闭播放或下载后重试") from exc
+        moved = []
         try:
+            for folder in folders:
+                if folder.exists():
+                    trash.mkdir(parents=True, exist_ok=True)
+                    folder.rename(trash / folder.name)
+                    moved.append(folder)
             con.commit()
-        except BaseException:
-            if trash.exists():
-                trash.rename(folder)
+        except BaseException as exc:
+            for folder in reversed(moved):
+                (trash / folder.name).rename(folder)
+            if trash.is_dir():
+                trash.rmdir()
+            if isinstance(exc, OSError):
+                raise ValueError("成片文件正被占用，请关闭播放或下载后重试") from exc
             raise
     if trash.exists():
         try:
@@ -331,12 +392,13 @@ def frame_sources(store, record_id):
         return [dict(row) for row in con.execute("""SELECT id, created_at,
             json_extract(request,'$.version') AS version, json_extract(request,'$.clip_index') AS clip_index
             FROM jobs WHERE kind='video_generation' AND status='succeeded'
+            AND json_extract(request,'$.upscale_of') IS NULL
             AND json_extract(request,'$.mv_record_id')=? ORDER BY created_at DESC,rowid DESC""", (record_id,))]
 
 
 def extract_frame(store, app, owner, job_id, edge):
     job = store.job(job_id)
-    if job["status"] != "succeeded" or job["request"].get("mv_record_id") != owner:
+    if job["status"] != "succeeded" or job["request"].get("upscale_of") or job["request"].get("mv_record_id") != owner:
         raise KeyError("找不到该记录的来源成片")
     path = store.resolve(f"jobs/{job_id}/result.mp4")
     args = media.ffmpeg_input(path, app)

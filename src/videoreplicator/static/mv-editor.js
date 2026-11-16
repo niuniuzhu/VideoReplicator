@@ -1,4 +1,3 @@
-import {operationButton} from "./mv-tasks.js";
 
 export function positionPhoto(card,i) {
   card.style.setProperty("--col", i);
@@ -200,52 +199,107 @@ function setupFramePicker(card, board, index) {
       } catch (error) { status.textContent = error.message; }
     };
     library.onclick = async () => {
-      const dialog = document.createElement("dialog");
-      dialog.className = "mv-frame-dialog";
-      dialog.setAttribute("aria-label", "选择" + label);
-      dialog.innerHTML = `<form method="dialog" class="section-heading"><h3>选择${label}</h3><button class="secondary">关闭</button></form>
-        <label>分镜版本<select data-version></select></label>
-        <label>画面来源<select data-edge><option value="first_frame">取成片首帧</option><option value="last_frame">取成片尾帧</option></select></label>
-        <div class="mv-frame-slots" data-previews></div><p role="status">读取成片中…</p>`;
-      document.body.append(dialog);
-      dialog.onclose = () => { dialog.remove(); library.focus(); };
-      dialog.showModal();
-      const feedback = dialog.querySelector("[role=status]");
-      const versions = dialog.querySelector("[data-version]");
-      const edges = dialog.querySelector("[data-edge]");
-      edges.value = preferred;
-      try {
-        const sources = await api(base);
-        if (!dialog.open) return;
-        const numbers = [...new Set([board.number,...sources.map(job => job.version)])].sort((a,b) => b-a);
-        versions.replaceChildren(...numbers.map(n => new Option("V" + n + " · " + sources.filter(job => job.version === n).length + " 个成片", n)));
-        versions.value = sources.some(job => job.version === board.number) ? board.number
-          : numbers.find(n => sources.some(job => job.version === n)) ?? board.number;
-        function render() {
-          const previews = dialog.querySelector("[data-previews]");
-          const matches = sources.filter(job => job.version === Number(versions.value));
-          feedback.textContent = matches.length ? "" : "此版本暂无成片";
-          previews.replaceChildren();
-          const edge = edges.value;
-          for (const job of matches) {
-            const img = thumbnail(job, edge);
-            const button = document.createElement("button");
-            button.type = "button"; button.className = "secondary";
-            button.disabled = true;
-            img.onload = () => { button.disabled = false; };
-            img.onerror = () => { feedback.textContent = "部分画面读取失败，请重新打开选择器。"; };
-            const description = sourceName(job, edge);
-            button.append(img, description);
-            button.onclick = () => {
-              select({job_id:job.id,edge}, img, description);
-              dialog.close();
-            };
-            previews.append(button);
-          }
+      const dialog = library.closest("dialog");
+      const scroll = window.scrollY;
+      const body = dialog.querySelector(".mv-regenerate-body");
+      const bodyScroll = body.scrollTop;
+      const page = document.createElement("section");
+      page.className = "mv-frame-picker";
+      page.innerHTML = `<header><button type="button" class="secondary" data-back>返回</button>
+        <strong>为分镜 ${index+1} 选择${label}</strong></header>
+        <div class="mv-picker-list"><label>分镜版本<select></select></label>
+        <p role="status">读取成片中…</p><div data-groups></div></div>`;
+      dialog.append(page);
+      dialog.classList.add("picking-frame");
+      const back = page.querySelector("[data-back]");
+      const leave = () => {
+        dialog.classList.remove("picking-frame");
+        dialog.removeEventListener("close",leave);
+        dialog.removeEventListener("keydown",escape);
+        page.remove();
+        if (dialog.open) {
+          body.scrollTop = bodyScroll;
+          library.focus({preventScroll:true});
+          window.scrollTo({top:scroll,behavior:"instant"});
         }
-        versions.onchange = edges.onchange = render;
-        render();
-      } catch (error) { feedback.textContent = error.message; }
+      };
+      const escape = event => {
+        if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); leave(); }
+      };
+      back.onclick = leave;
+      dialog.addEventListener("keydown",escape);
+      dialog.addEventListener("close",leave);
+      back.focus();
+      const versions = page.querySelector("select");
+      const feedback = page.querySelector("[role=status]");
+      const groups = page.querySelector("[data-groups]");
+      async function load() {
+        feedback.textContent = "读取成片中…";
+        try {
+          const sources = await api(base);
+          if (!page.isConnected) return;
+          const numbers = [...new Set([board.number,...sources.map(job => job.version)])].sort((a,b) => b-a);
+          versions.replaceChildren(...numbers.map(n => new Option("V"+n,n)));
+          versions.value = sources.find(job => job.version === board.number)?.version ?? sources[0]?.version ?? board.number;
+          versions.parentElement.hidden = numbers.length === 1;
+          function render() {
+            groups.replaceChildren();
+            const byShot = new Map();
+            for (const job of sources.filter(j => j.version === Number(versions.value))) {
+              if (!byShot.has(job.clip_index)) byShot.set(job.clip_index,[]);
+              byShot.get(job.clip_index).push(job);
+            }
+            const adjacent = Number(versions.value) === board.number ? neighbor : -1;
+            const order = [...byShot.keys()].sort((a,b) => Number(b===adjacent)-Number(a===adjacent) || a-b);
+            feedback.textContent = order.length ? "" : "此版本暂无成片";
+            for (const shot of order) {
+              const group = document.createElement("details");
+              const summary = document.createElement("summary");
+              const takes = byShot.get(shot);
+              summary.textContent = "分镜 " + (shot+1) + (shot===adjacent ? (first ? " · 上一镜" : " · 下一镜") : "");
+              group.append(summary);
+              group.open = shot === order[0];
+              takes.forEach((job,i) => {
+                const row = document.createElement("div");
+                row.className = "mv-frame-pair";
+                const take = "成片 V"+(takes.length-i);
+                const adopted = job.version===board.number && board.clips[shot]?.selected_video===job.id;
+                const title = document.createElement("strong");
+                title.textContent = take + (adopted ? " · 已选用" : "");
+                row.append(title);
+                for (const edge of Object.keys(roles)) {
+                  const img = thumbnail(job,edge);
+                  const pick = document.createElement("button");
+                  pick.type = "button"; pick.className = "secondary";
+                  const caption = document.createElement("span");
+                  caption.textContent = "读取"+roles[edge]+"…";
+                  pick.disabled = true;
+                  img.onload = () => { pick.disabled = false; caption.textContent = "取"+roles[edge]; };
+                  img.onerror = () => { pick.disabled = false; caption.textContent = "重试读取"+roles[edge]; };
+                  pick.append(img,caption);
+                  pick.onclick = () => {
+                    if (!img.naturalWidth) {
+                      pick.disabled = true; caption.textContent = "读取"+roles[edge]+"…"; img.src = img.src; return;
+                    }
+                    select({job_id:job.id,edge},img,`分镜 ${shot+1} · ${take} · ${roles[edge]}（分镜版 V${job.version}）`);
+                    leave();
+                  };
+                  row.append(pick);
+                }
+                group.append(row);
+              });
+              groups.append(group);
+            }
+          }
+          versions.onchange = render;
+          render();
+        } catch (error) {
+          feedback.textContent = error.message;
+          const retry = document.createElement("button");
+          retry.type = "button"; retry.textContent = "重试"; retry.onclick = load; feedback.append(retry);
+        }
+      }
+      await load();
     };
   }
   return {updateSummary,
@@ -308,16 +362,51 @@ export function bindClipEditor(card, board, index, {path, refresh, updateJumpSta
     applyText(value);
     undoRewrite.hidden = false;
   }
-  undoRewrite.onclick = () => { applyText(previousPrompt); undoRewrite.hidden = true; };
+  undoRewrite.onclick = () => { applyText(previousPrompt); undoRewrite.hidden = true; draftEntry = null; };
   let drafting = false;
+  // The selected take and the chosen parameter source can differ. Retain the
+  // editor for the take that started this rewrite across repeated opens.
+  let draftEntry = null;
+  let waitingTrace = null;
+  let rewriteError = "";
+  const feedback = card.querySelector("[data-rewrite-feedback]");
+  const feedbackText = feedback.querySelector("[role=status]");
+  const openDraft = feedback.querySelector("button");
+  function syncRewriteFeedback() {
+    const task = tasks.states[scope];
+    const busy = drafting || task?.status === "running";
+    const ready = draftEntry !== null && !busy && !rewriteError;
+    const message = busy ? "正在改写" : ready ? "草稿已就绪" : rewriteError;
+    if (message !== feedbackText.textContent) feedbackText.textContent = message;
+    feedback.hidden = !message;
+    openDraft.hidden = !ready;
+  }
   function syncEditor() {
     const task = tasks.states[scope];
-    operationButton(rewrite, task, "改写", "正在改写…");
-    if (drafting) { rewrite.disabled = true; rewrite.textContent = "正在改写…"; }
+    if (waitingTrace && task?.trace === waitingTrace && task.status !== "running") {
+      waitingTrace = null;
+      if (task.result?.prompt && !dirty) {
+        draftEntry = select.value;
+        loadRewrite(task.result.prompt);
+        editorStatus.textContent = "已载入新草稿。";
+      }
+    }
+    syncRewriteFeedback();
+    const busy = drafting || task?.status === "running";
+    const stale = expectedEdit !== (clip.edit_number || 0);
+    rewrite.disabled = busy || stale;
+    rewrite.textContent = busy ? "正在改写…" : "改写";
+    review.querySelector("[data-rewrite-wait]").hidden = !busy;
+    editorStatus.hidden = busy;
+    prompt.readOnly = requirements.readOnly = busy;
+    source.disabled = history.disabled = undoRewrite.disabled = draft.disabled = confirmVersion.disabled = busy;
+    for (const control of review.querySelectorAll("[data-restore], .mv-photo-change, .mv-photo-remove, [data-run-images] input")) {
+      control.disabled = busy;
+    }
+    dismiss.textContent = busy ? "关闭" : "取消";
     draft.hidden = !task?.result?.prompt;
-    saveDefault.disabled = expectedEdit !== (clip.edit_number || 0);
-    if (saveDefault.disabled) {
-      rewrite.disabled = true;
+    saveDefault.disabled = stale || busy;
+    if (stale) {
       editorStatus.textContent = "本镜默认内容已更新。请重新打开后再保存。";
     } else if (task?.error) editorStatus.textContent = task.error;
   }
@@ -326,33 +415,38 @@ export function bindClipEditor(card, board, index, {path, refresh, updateJumpSta
     prompt.dispatchEvent(new Event("input", {bubbles:true}));
     if (promptEditor.open) prompt.focus();
   }
-  draft.onclick = () => loadRewrite(tasks.states[scope].result.prompt);
+  draft.onclick = () => {
+    draftEntry = select.value;
+    loadRewrite(tasks.states[scope].result.prompt);
+  };
   revisions.querySelector("[data-restore]").onclick = () => applyText([clip.prompt,...(clip.revisions || [])][history.selectedIndex]);
   rewrite.onclick = async () => {
-    if (drafting) return;
+    if (rewrite.disabled || drafting) return;
     if (!requirements.value.trim()) { requirements.focus(); editorStatus.textContent = "请填写改写要求。"; return; }
     promptEditor.open = true;
-    const session = replacements;
     const initialPrompt = prompt.value;
+    draftEntry = select.value;
+    rewriteError = "";
     drafting = true;
     syncEditor();
     try {
       const result = await tasks.submit(path + "/clips/" + index + "/rewrite", {
         expected:expectedEdit, prompt:initialPrompt, requirements:requirements.value.trim(), images:await imageChanges(true)
       }, tasks.states[scope]?.trace || "");
-      if (!review.open || replacements !== session) return;
       if (prompt.value === initialPrompt) {
         loadRewrite(result.prompt);
         editorStatus.textContent = "已载入新草稿。";
       } else editorStatus.textContent = "草稿已就绪，可载入替换当前文字。";
     } catch (error) {
-      if (review.open && replacements === session) editorStatus.textContent = error.message;
+      draftEntry = null;
+      editorStatus.textContent = error.message;
+      if (!review.open) rewriteError = "改写失败：" + error.message;
     } finally {
       drafting = false;
       syncEditor();
     }
   };
-  review.addEventListener("close",() => { if (tasks.refreshEditor === syncEditor) tasks.refreshEditor = null; });
+  review.addEventListener("close",() => { if (!review.open && tasks.refreshEditor === syncEditor) tasks.refreshEditor = null; });
   const resetters = [];
   for (const [key,label] of [["resolution","分辨率"],["ratio","画面比例"]]) {
     const field = review.querySelector("[data-"+key+"]");
@@ -423,7 +517,6 @@ export function bindClipEditor(card, board, index, {path, refresh, updateJumpSta
       baseline.images.every((img,i) => img.url === defaults[i].url);
     editorStatus.textContent = "";
     updateRevisions();
-    syncEditor();
     const images = review.querySelector("[data-run-images]");
     images.replaceChildren();
     baseline.images.forEach((image,i) => {
@@ -492,6 +585,7 @@ export function bindClipEditor(card, board, index, {path, refresh, updateJumpSta
     picker.restore(request);
     dirty = false;
     resetters.forEach(button => {button.hidden = true;});
+    syncEditor();
   }
   async function imageChanges(includeBaseline) {
     const images = {};
@@ -517,6 +611,7 @@ export function bindClipEditor(card, board, index, {path, refresh, updateJumpSta
       const edited = await api(path + "/clips/" + index, {method:"PUT", headers:{"Content-Type":"application/json"},
         body:JSON.stringify({expected:expectedEdit,prompt:prompt.value,images:await imageChanges(true)})});
       Object.assign(clip,edited); expectedEdit = edited.edit_number; updatePrompt(); updateRevisions(); syncEditor();
+      draftEntry = null;
       saveDefault.hidden = true; notice("已保存为本镜默认内容。");
     } catch (error) { notice(error.message,true); }
     finally { review.inert = false; }
@@ -532,12 +627,13 @@ export function bindClipEditor(card, board, index, {path, refresh, updateJumpSta
     ];
     if (source.value && !request?.clip_inputs) lines.push("该版本未记录提示词和参考图，这两项将使用当前分镜的默认内容。");
     if (dirty) lines.push("继续切换会覆盖本次尚未保存的修改。");
-    if (window.confirm(lines.join("\n\n"))) loadSource();
+    if (window.confirm(lines.join("\n\n"))) { draftEntry = null; loadSource(); }
     else source.value = activeSource;
   };
-  button.onclick = () => {
-    if (review.open || button.disabled || card.inert) return;
-    const anchor = button.getBoundingClientRect();
+  button.onclick = openDraft.onclick = event => {
+    if (review.open || event.currentTarget.disabled || card.inert) return;
+    const resume = drafting || (draftEntry !== null &&
+      (event.currentTarget === openDraft || select.value === draftEntry));
     const hasVideo = select.options.length > 0;
     review.querySelector("h3").textContent = hasVideo ? "生成" + heading + " 的新版本" : "生成" + heading + " 的视频";
     confirmVersion.textContent = hasVideo ? "生成新版本" : "确认生成";
@@ -545,7 +641,7 @@ export function bindClipEditor(card, board, index, {path, refresh, updateJumpSta
       const parts = (o.dataset.label || o.text).split(" · ");
       return new Option([parts[0], ...parts.filter(p => p.includes(":"))].join(" · "),o.value);
     }));
-    source.value = select.value;
+    source.value = resume ? activeSource : select.value;
     const sourceField = source.closest("[data-source-field]");
     const changeSource = sourceField.querySelector("details");
     changeSource.open = false;
@@ -553,26 +649,44 @@ export function bindClipEditor(card, board, index, {path, refresh, updateJumpSta
     (changeSource.hidden ? sourceField : changeSource).append(source.parentElement);
     sourceField.hidden = !hasVideo;
     sourceField.querySelector("[data-source-caption]").hidden = changeSource.hidden;
-    loadSource();
+    if (!resume) {
+      draftEntry = null;
+      loadSource();
+      const task = tasks.states[scope];
+      waitingTrace = task?.status === "running" ? task.trace : null;
+    }
+    rewriteError = "";
+    syncEditor();
     tasks.refreshEditor = syncEditor;
 
     card.append(review);
+    document.documentElement.style.setProperty("--mv-scrollbar-gap", (innerWidth - document.documentElement.clientWidth) + "px");
     review.showModal();
-    if (!matchMedia("(max-width: 600px)").matches) {
-      const left = Math.max(8, Math.min(innerWidth - review.offsetWidth - 8, anchor.left));
-      const top = anchor.top >= review.offsetHeight + 8 ? anchor.top - review.offsetHeight - 8 :
-        Math.min(innerHeight - review.offsetHeight - 8, anchor.bottom + 8);
-      review.style.setProperty("--review-left", left + "px");
-      review.style.setProperty("--review-top", Math.max(8, top) + "px");
+    const viewport = window.visualViewport;
+    function sizeViewport() {
+      if (!viewport) return;
+      review.style.setProperty("--visible-height", viewport.height + "px");
+      review.style.setProperty("--visible-top", viewport.offsetTop + "px");
     }
-    review.classList.remove("reverse-confirm");
-    const target = confirmVersion.getBoundingClientRect();
-    if (target.left < anchor.right && target.right > anchor.left &&
-        target.top < anchor.bottom && target.bottom > anchor.top) review.classList.add("reverse-confirm");
-    review.querySelector("[data-resolution]").focus({preventScroll:true});
+    sizeViewport();
+    viewport?.addEventListener("resize",sizeViewport);
+    viewport?.addEventListener("scroll",sizeViewport);
+    review.addEventListener("close",() => {
+      if (!review.open) document.documentElement.style.removeProperty("--mv-scrollbar-gap");
+      viewport?.removeEventListener("resize",sizeViewport);
+      viewport?.removeEventListener("scroll",sizeViewport);
+      if (!review.open && !document.querySelector("dialog:modal")) button.focus({preventScroll:true});
+    },{once:true});
+    if (event.currentTarget === openDraft) {
+      promptEditor.open = true;
+      prompt.focus();
+    } else {
+      review.querySelector(".mv-regenerate-body").scrollTop = 0;
+      review.querySelector("h3").focus({preventScroll:true});
+    }
   };
   confirmVersion.onclick = event => {
-    if (!review.open || event.detail > 1 || button.disabled) return;
+    if (!review.open || confirmVersion.disabled || event.detail > 1 || button.disabled) return;
     review.close();
     void submitVideo();
   };
@@ -592,6 +706,7 @@ export function bindClipEditor(card, board, index, {path, refresh, updateJumpSta
         ...await picker.submission(), edit_number:expectedEdit, resolution:review.querySelector("[data-resolution]").value, ratio:review.querySelector("[data-ratio]").value
       });
       delete card.dataset.submitting;
+      draftEntry = null;
       tasks.notify(board.record_id);
       await refresh();
     } catch (error) {
@@ -604,5 +719,5 @@ export function bindClipEditor(card, board, index, {path, refresh, updateJumpSta
       if (error.message.includes("已有视频生成任务")) await refresh();
     }
   }
-  return picker;
+  return {...picker, syncRewriteFeedback};
 }

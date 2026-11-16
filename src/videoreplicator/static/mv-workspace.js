@@ -9,6 +9,45 @@ function mark(kind, text = "") {
   return `<i data-mark="${kind}"><svg aria-hidden="true" viewBox="0 0 24 24">${marks[kind]}</svg>${text}</i>`;
 }
 
+const upscaleStates = ["running","queued","failed","interrupted","succeeded","cancelled"];
+const upscaleLabels = {running:"处理中",queued:"排队中",failed:"失败",interrupted:"查询中断",succeeded:"已完成",cancelled:"已取消"};
+function upscaleStatus(takes) {
+  const details = [];
+  let state, percent, running = 0;
+  for (const [index, option] of Array.from(takes.options).entries()) {
+    const take = takes.takes?.get(option.value);
+    for (const job of take?.upscales || (take?.upscale ? [take.upscale] : [])) {
+      const meta = job.request.remote_metadata;
+      let kind = job.status;
+      if (job.can_resume_query) kind = "interrupted";
+      else if (kind === "running" && (meta?.remote_status === "queued" || job.progress === "远端排队中")) kind = "queued";
+      if (!upscaleStates.includes(kind)) continue;
+      const progress = meta?.progress_percent;
+      let label = upscaleLabels[kind];
+      if (kind === "running") {
+        running++;
+        percent = Number.isFinite(progress) ? Math.max(0, Math.min(100, Math.round(progress))) : null;
+        if (percent != null) label += " " + percent + "%";
+      }
+      details.push(`V${takes.length-index} · ${Number(job.request.scale.toFixed(4))}× 超分${label}`);
+      if (!state || upscaleStates.indexOf(kind) < upscaleStates.indexOf(state)) state = kind;
+    }
+  }
+  if (!state) return {icon:"", details:""};
+  let badge = "";
+  if (state === "running") {
+    const known = running === 1 && percent != null;
+    const arc = known ? percent + " 100" : "12 21.333";
+    badge = `<circle class="upscale-ring-track" cx="18.5" cy="17.5" r="4.5"/><circle cx="18.5" cy="17.5" r="4.5" fill="none" pathLength="100" stroke-dasharray="${arc}" transform="rotate(-90 18.5 17.5)"/>`;
+  } else if (state !== "succeeded") {
+    const glyph = {queued:"M18.5 14.5v3l2 1",failed:"M18.5 14.5v3.5m0 2v.1",
+      interrupted:"M17 15.5v4m3-4v4",cancelled:"M16.5 17.5h4"}[state];
+    badge = `<circle class="upscale-badge" cx="18.5" cy="17.5" r="5"/><path d="${glyph}"/>`;
+  }
+  return {icon:`<i data-mark="upscale" data-upscale-state="${state}"><svg aria-hidden="true" viewBox="0 0 24 24"><use href="#i-upscale"/>${badge}</svg></i>`,
+    details:details.join("\n")};
+}
+
 export function createWorkspace(board, cards) {
   const output = get("output");
   get("title").parentElement.append(get("materials"));
@@ -29,6 +68,18 @@ export function createWorkspace(board, cards) {
   const labels = {idle:"待生成",queued:"排队中",running:"生成中",ready:"已有成片",failed:"失败",interrupted:"任务中断",cancelled:"已取消"};
   for (const [value,label] of Object.entries({all:"全部",...labels})) filter.add(new Option(label,value));
   const list = rail.querySelector("nav");
+  const tip = document.createElement("div");
+  tip.className = "mv-directory-tip";
+  tip.popover = "manual";
+  tip.setAttribute("aria-hidden","true"); // The row's accessible name already includes this detail.
+  rail.append(tip);
+  function showFocusTip(row) {
+    if (!row.querySelector("[data-mark=upscale]") || !row.matches(":focus-visible")) return tip.hidePopover();
+    tip.textContent = row.title;
+    tip.showPopover({source:row});
+  }
+  list.addEventListener("focusin", event => showFocusTip(event.target));
+  list.addEventListener("focusout", () => tip.hidePopover());
   rail.id = "mv-shot-directory";
   let toggle = get("directory-toggle");
   if (!toggle) {
@@ -51,6 +102,7 @@ export function createWorkspace(board, cards) {
     }
   };
   rail.onkeydown = event => {
+    if (event.key === "Escape") tip.hidePopover();
     if (event.key === "Escape" && rail.hasAttribute("data-open")) { expand(false); toggle.focus(); }
   };
   const rows = [];
@@ -91,10 +143,12 @@ export function createWorkspace(board, cards) {
         : recover ? "interrupted" : ({failed:"failed",error:"failed",cancelled:"cancelled",loading:"running"})[state] || (hasVideo ? null : "idle");
       const label = labels[kind];
       const status = row.lastElementChild;
-      const icons = (hasVideo ? mark("ready",takes.length > 1 ? takes.length : "") : "") + (kind ? mark(kind,kind === "running" ? feedback.dataset.percent || "" : "") : "");
+      const upscale = upscaleStatus(takes);
+      const icons = (hasVideo ? mark("ready",takes.length > 1 ? takes.length : "") : "") + (kind ? mark(kind,kind === "running" ? feedback.dataset.percent || "" : "") : "") + upscale.icon;
       if (status.dataset.icons !== icons) { status.innerHTML = icons; status.dataset.icons = icons; }
-      row.title = [hasVideo && takes.length+" 版成片", kind && (feedback.textContent || label)].filter(Boolean).join(" · ");
+      row.title = [hasVideo && takes.length+" 版成片", kind && (feedback.textContent || label), upscale.details].filter(Boolean).join(" · ");
       row.ariaLabel = "分镜 " + (index+1) + "，" + row.children[1].textContent + "，" + row.title;
+      if (row === document.activeElement && tip.matches(":popover-open")) showFocusTip(row);
       row.hidden = filter.value !== "all" && !(filter.value === "ready" && hasVideo)
         && !(filter.value === kind && state !== "loading");
       ready += Number(hasVideo);
@@ -149,9 +203,6 @@ export function createWorkspace(board, cards) {
       adopted.className = "mv-desk-adopted muted";
       adopted.hidden = true;
       card.querySelector(".mv-take-picker").append(adopted);
-      const download = actions.querySelector("[data-download]");
-      download.querySelector("span").remove();
-      actions.querySelector("[popovertarget]").before(download);
       actions.before(player);
       const excerpt = document.createElement("p");
       excerpt.className = "mv-desk-excerpt";

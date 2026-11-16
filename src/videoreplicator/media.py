@@ -102,12 +102,12 @@ def join_clips(paths, folder, app):
         streams.append(info["streams"])
 
     output = folder / "sequence.mp4"
-    def concatenate(files):
+    def concatenate(files, video_options=()):
         manifest = folder / "clips.txt"
         manifest.write_text("".join(f"file '{file.name}'\n" for file in files), encoding="ascii")
         run([app.ffmpeg, "-v", "error", "-nostdin", "-y", "-f", "concat", "-safe", "1",
              "-i", str(manifest), "-map", "0:v:0", "-map", "0:a:0?", "-c", "copy",
-             "-movflags", "+faststart", str(output)], timeout=900)
+             *video_options, "-movflags", "+faststart", str(output)], timeout=900)
 
     fields = ("codec_type", "codec_name", "profile", "level", "extradata_hash", "width", "height",
               "pix_fmt", "sample_aspect_ratio", "avg_frame_rate", "time_base", "sample_rate",
@@ -120,6 +120,29 @@ def join_clips(paths, folder, app):
             return output
         except ValueError:
             pass  # Retry with uniform tracks when the MP4 muxer rejects stream copy.
+
+    # H.264 can carry each shot's parameter sets in-band (avc3). Its nominal
+    # frame rate may vary between shots. The concat demuxer still requires
+    # matching stream time bases, so rescale timestamps before joining.
+    def remux_signature(track):
+        ignored = {"extradata_hash", "avg_frame_rate", "time_base"} if track["codec_type"] == "video" else set()
+        return tuple(track.get(k) for k in fields if k not in ignored)
+
+    layout = [remux_signature(t) for t in streams[0]]
+    if ([t["codec_type"] for t in streams[0]] in (["video"], ["video", "audio"])
+            and streams[0][0]["codec_name"] == "h264"
+            and all([remux_signature(t) for t in tracks] == layout for tracks in streams)):
+        remuxed = []
+        try:
+            for i, source in enumerate(inputs):
+                dest = folder / f"remux-{i}.mp4"
+                run(ffmpeg_input(source, app) + ["-map", "0:v:0", "-map", "0:a:0?", "-c", "copy",
+                    "-video_track_timescale", "90000", str(dest)], timeout=900)
+                remuxed.append(dest)
+            concatenate(remuxed, ("-tag:v", "avc3"))
+            return output
+        except ValueError:
+            pass  # Fall back to encoding for inputs the muxer cannot represent.
 
     first = next(track for track in streams[0] if track["codec_type"] == "video")
     width, height = (first[k] + first[k] % 2 for k in ("width", "height"))
@@ -138,7 +161,7 @@ def join_clips(paths, folder, app):
         dest = folder / f"uniform-{i}.mp4"
         run(command + ["-t", str(duration), "-map", "0:v:0", "-vf",
             f"scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30",
-            "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", str(dest)], timeout=900)
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "17", "-pix_fmt", "yuv420p", str(dest)], timeout=900)
         normalized.append(dest)
     concatenate(normalized)
     return output

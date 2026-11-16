@@ -92,6 +92,25 @@ class VideoGenerationTest(unittest.TestCase):
             self.assertEqual(render.call_count, 3)
         self.assertEqual(self.api.post(route, json=ids[::2]).status_code, 400)
 
+    def test_join_preserves_frames_across_h264_frame_rates(self):
+        from videoreplicator.media import join_clips
+        folder = self.store.root
+        paths = []
+        for rate in (24, 25):
+            path = folder / f"shot-{rate}.mp4"
+            subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+                            f"testsrc2=size=96x64:rate={rate}:duration=1",
+                            "-c:v", "libx264", str(path)], check=True)
+            paths.append(path)
+
+        def frame_hashes(path):
+            data = subprocess.check_output(["ffmpeg", "-v", "error", "-xerror", "-i", str(path),
+                                            "-map", "0:v:0", "-fps_mode", "passthrough", "-f", "framemd5", "-"])
+            return [line.rsplit(b",", 1)[1] for line in data.splitlines() if not line.startswith(b"#")]
+
+        output = join_clips(paths, folder, self.service.config.app)
+        self.assertEqual(frame_hashes(output), frame_hashes(paths[0]) + frame_hashes(paths[1]))
+
     def test_submit_resume_and_download_without_key(self):
         movie = self.store.root / "mock.mp4"
         subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=red:s=64x64:d=1",
@@ -151,7 +170,7 @@ class VideoGenerationTest(unittest.TestCase):
         subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=blue:s=64x64:d=1",
                         "-c:v", "libx264", str(movie)], check=True)
         ids = []
-        for resolution, ratio in (("480p", "2:3"), ("832p", "3:2")):
+        for resolution, ratio in (("480p", "2:3"), ("832p", "3:2"), ("240p", "16:9")):
             params = {"resolution": resolution, "ratio_source": "explicit", "start": 2.5}
             output = {"width": 64, "height": 64, "duration_seconds": 1, "audio_tracks": []}
             responses = iter([httpx.Response(202, json={"job_id":"mv-test", "seed":"42",
@@ -204,7 +223,7 @@ class VideoGenerationTest(unittest.TestCase):
         self.assertEqual(self.api.get(owner + "/versions/2/videos").json(), [])
         self.assertEqual(self.api.delete(version + "/clips/1/videos/" + ids[1]).status_code, 404)
         self.assertEqual(self.api.delete(route + "/" + ids[1]).status_code, 200)
-        self.assertEqual([job["id"] for job in self.api.get(version + "/videos").json()], ids[:1])
+        self.assertEqual([job["id"] for job in self.api.get(version + "/videos").json()], [ids[0], ids[2]])
         self.assertEqual(self.api.get("/api/jobs/" + ids[1] + "/video").status_code, 404)
         self.assertEqual(self.api.get(history[0]["request"]["first_frame"]["url"]).content, preview.content)
         self.assertEqual(self.api.delete(owner).status_code, 200)
@@ -416,6 +435,7 @@ class VideoGenerationTest(unittest.TestCase):
         route = self.mv_video_route()
         job = self.api.post(route, json={}).json()
         self.assertEqual(self.api.post("/api/jobs/" + job["id"] + "/cancel").json()["status"], "cancelled")
+
         self.service.tick()
         self.assertEqual(self.requests, [])
         for cancelled in (True, False):
@@ -435,6 +455,63 @@ class VideoGenerationTest(unittest.TestCase):
             self.assertEqual(self.store.job(job["id"])["status"], "cancelled" if cancelled else "succeeded")
             self.assertEqual([r.url.path for r in self.requests if r.method == "POST"], ["/v1/jobs/existing/cancel"])
             self.assertEqual(self.api.post(cancel).status_code, 400)
+
+    def test_mv_upscale_stays_with_source_and_sequence_preference(self):
+        route = self.mv_video_route()
+        version = route.split("/clips/")[0]
+        source = self.api.post(route, json={}).json()["id"]
+        folder = self.store.root / "jobs" / source
+        folder.mkdir(parents=True, exist_ok=True)
+        file = folder / "result.mp4"
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=s=320x180:d=0.2",
+                        "-c:v", "libx264", str(file)], check=True)
+        self.store.update_job(source, status="succeeded")
+        take = route + "/" + source
+        endpoint = take + "/upscale"
+        self.assertEqual(self.api.get(endpoint).json(), {"width":320, "height":180, "scale":6,
+                         "target_width":1920, "target_height":1080})
+        self.assertEqual(self.api.get(endpoint.replace("/clips/0/", "/clips/1/")).status_code, 404)
+        job = self.api.post(endpoint).json()
+        self.assertEqual(self.api.post(endpoint).json()["id"], job["id"])
+        self.assertEqual(self.api.delete(take).status_code, 400)
+        self.assertEqual(self.api.put(take + "/sequence-quality/" + job["id"]).status_code, 400)
+        def remote(request):
+            if request.method == "POST":
+                self.assertTrue(request.url.path.endswith("/v1/recavsr/upscale/jobs"))
+                self.assertIn(b'name="source_video"', request.content)
+                self.assertIn(file.read_bytes(), request.content)
+                return httpx.Response(202, json={"job_id":"upscale-remote"})
+            if request.url.path.endswith("/result"):
+                return httpx.Response(200, content=file.read_bytes())
+            return httpx.Response(200, json={"status":"succeeded"})
+        self.transport = remote
+        self.poll_now(job)
+        self.poll_now(job)
+        saved, = self.api.get(version + "/videos").json()
+        self.assertEqual((saved["id"], saved["upscale"]["status"]), (source, "succeeded"))
+        self.assertEqual(self.api.post(endpoint).json()["id"], job["id"])
+        self.assertEqual(self.api.put(take + "/sequence-quality/" + job["id"]).status_code, 200)
+        self.assertEqual(self.store.job(source)["request"]["sequence_video"], job["id"])
+        self.assertIn("V1-upscale-1080p", self.api.get("/api/jobs/" + job["id"] + "/video").headers["Content-Disposition"])
+        sources = self.api.get(version.split("/versions/")[0] + "/frame-sources").json()
+        self.assertEqual([row["id"] for row in sources], [source])
+        self.assertEqual(self.api.put(take + "/sequence-quality/" + source).status_code, 200)
+        self.assertNotIn("sequence_video", self.store.job(source)["request"])
+        for bad in ("0.4", "8.1", "nan"):
+            self.assertEqual(self.api.post(endpoint, params={"scale":bad}).status_code, 422)
+        self.assertEqual(self.api.post(endpoint, params={"scale":1.25}).status_code, 400)  # 400 x 225
+        second = self.api.post(endpoint, params={"scale":2.5}).json()
+        self.assertEqual((second["request"]["target_width"], second["request"]["target_height"]), (800, 450))
+        self.assertNotEqual(second["id"], job["id"])
+        self.assertEqual(self.api.post(endpoint, params={"scale":2.5}).json()["id"], second["id"])
+        variants = self.api.get(version + "/videos").json()[0]["upscales"]
+        self.assertEqual([item["id"] for item in variants], [second["id"], job["id"]])
+        self.poll_now(second)
+        self.assertIn(b'\r\n\r\n2.5\r\n', self.requests[-1].content)
+        self.poll_now(second)
+        self.assertEqual(self.api.delete(take).status_code, 200)
+        self.assertFalse((self.store.root / "jobs" / job["id"]).exists())
+        self.assertEqual(self.api.get(version + "/videos").json(), [])
 
     def test_mv_resume_old_job_and_keep_polling_through_transient_errors(self):
         route = self.mv_video_route()
