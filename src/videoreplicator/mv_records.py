@@ -396,17 +396,24 @@ def frame_sources(store, record_id):
             AND json_extract(request,'$.mv_record_id')=? ORDER BY created_at DESC,rowid DESC""", (record_id,))]
 
 
-def extract_frame(store, app, owner, job_id, edge):
+def extract_frame(store, app, owner, job_id, edge, *, thumbnail=False):
     job = store.job(job_id)
     if job["status"] != "succeeded" or job["request"].get("upscale_of") or job["request"].get("mv_record_id") != owner:
         raise KeyError("找不到该记录的来源成片")
     path = store.resolve(f"jobs/{job_id}/result.mp4")
     args = media.ffmpeg_input(path, app)
+    filters = []
     if edge == "last_frame":
         count = media.run([app.ffprobe, "-v", "error", "-select_streams", "v:0", "-count_frames",
                            "-show_entries", "stream=nb_read_frames", "-of", "csv=p=0", str(path)])
-        args += ["-vf", f"select=eq(n\\,{int(count.strip()) - 1})"]
-    data = media.run(args + ["-map", "0:v:0", "-frames:v", "1", "-c:v", "png", "-f", "image2pipe", "pipe:1"])
+        filters.append(f"select=eq(n\\,{int(count.strip()) - 1})")
+    if thumbnail:
+        filters.append("scale=320:180:force_original_aspect_ratio=decrease")
+        args += ["-q:v", "4"]
+    if filters:
+        args += ["-vf", ",".join(filters)]
+    data = media.run(args + ["-map", "0:v:0", "-frames:v", "1", "-c:v", "mjpeg" if thumbnail else "png",
+                             "-f", "image2pipe", "pipe:1"])
     if not data:
         raise ValueError("无法读取成片画面")
     return job, data

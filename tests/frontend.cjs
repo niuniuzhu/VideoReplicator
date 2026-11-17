@@ -71,7 +71,7 @@ async function main() {
     (await fs.readFile(path.join(demoMedia,name))).toString('base64'))) : [];
   const mvClips = demoMedia ? await Promise.all(['v1.mp4','v2.mp4'].map(name =>
     fs.readFile(path.join(demoMedia,name)))) : [clipBytes,clipBytes];
-  let exportedIds;
+  let exportedIds, junctionIds;
   const server = http.createServer(async (req, res) => {
     try {
       const url = new URL(req.url, 'http://localhost');
@@ -81,7 +81,8 @@ async function main() {
           const chunks = [];
           for await (const chunk of req) chunks.push(chunk);
           const pair = JSON.parse(Buffer.concat(chunks));
-          assert.deepEqual(pair, [pair[0] === 'mvvideo0' ? 'mvvideo0' : 'clip_job','second']);
+          junctionIds = pair;
+          assert.ok(['mvvideo0','clip_job','third'].includes(pair[0]) && pair[1] === 'second');
           res.writeHead(200, {'Content-Type':'video/mp4','X-Junction-Gap-Ms':'150.000'});
           res.end(clipBytes);
           return;
@@ -1269,6 +1270,8 @@ async function main() {
     await evaluate("document.querySelector('.clip-history > summary').click()");
     await evaluate("document.querySelector('.clip-actions [data-sequence]').click()");
     await until("document.getElementById('preview-dialog').open && !document.getElementById('sequence-controls').hidden");
+    await until("document.getElementById('modal-video').readyState >= 2");
+    assert.ok(await evaluate("document.getElementById('modal-video').paused && document.getElementById('modal-video').currentTime === 0"));
     await click('close-preview');
     await until("document.getElementById('sequence-controls').hidden");
     await evaluate(`const takes = document.createElement('select');
@@ -1559,6 +1562,7 @@ async function main() {
     videos.forEach(job => {job.request.clip_inputs.prompt = "成片快照 " + job.id;});
     mvName = '雨夜街口';
     board.clips = Array.from({length:18}, (_,i) => structuredClone(board.clips[i % 2]));
+    board.clips[0].plan.opening = "主唱侧面近景，舞台灯光渐亮。";
     mvVersions.splice(0,mvVersions.length,board);
     mvVideos.splice(0,mvVideos.length,...videos,
       {id:'second',status:'succeeded',created_at:created,request:{...videos[0].request,clip_index:2}});
@@ -1569,6 +1573,10 @@ async function main() {
     ].map(([index,status,remote_metadata])=>({id:'status-'+index,status,created_at:created,request:{clip_index:index,remote_metadata}})));
     await cdp('Page.navigate',{url:`http://127.0.0.1:${server.address().port}/static/index.html?workspace=mv#mv/mv_test`});
     await until("document.querySelectorAll('.mv-directory nav button').length === 18");
+    await until("document.querySelectorAll('.mv-directory nav button')[1].querySelector('img').dataset.source.includes('/first_frame?thumbnail=true')");
+    assert.ok(await evaluate("document.querySelector('.mv-directory nav button').ariaLabel.includes('主唱侧面近景')"));
+    assert.ok(await evaluate("document.querySelector('.mv-directory nav button').hasAttribute('data-reference')"));
+    assert.equal(await evaluate("document.querySelector('.mv-directory nav time').textContent"), "00:00");
     await evaluate("document.documentElement.dataset.theme='dark';document.querySelectorAll('.mv-directory nav button')[1].click()");
     await until("document.querySelector('#mv-player-1 video')?.getAttribute('src')");
     const activeCard = "document.querySelector('#mv-output article:not([hidden])')";
@@ -1620,7 +1628,24 @@ async function main() {
       await evaluate(`${activeCard}.querySelector('[data-generate]').click()`);
       assert.ok(await evaluate("document.querySelector('#mv-review-1').matches(':modal')"));
       await evaluate("document.querySelector('#mv-review-1 [data-dismiss]').click()");
+      await evaluate("window.scrollTo(0,0)");
+      if (width === 375) {
+        assert.ok(await evaluate(`['[data-sequence]','[data-adopt]'].every(selector => {
+          const rect = ${activeCard}.querySelector(selector).getBoundingClientRect();
+          return rect.height > 0 && rect.top >= 0 && rect.bottom <= innerHeight;
+        })`), "Review actions fit in the first mobile viewport");
+      }
+      const stageTop = await evaluate("document.querySelector('#mv-player-1 video').getBoundingClientRect().top");
       await evaluate(`${activeCard}.querySelector('[data-sequence]').click()`,true);
+      assert.equal(await evaluate("document.querySelector('#mv-sequence-1 #modal-video').getBoundingClientRect().top"), stageTop);
+      const controlTops = await evaluate("['sequence-prev','sequence-end','junction-pair','junction-preview','sequence-download'].map(id => document.getElementById(id).getBoundingClientRect().top)");
+      assert.equal(controlTops[1], controlTops[2], 'Both sequence selectors align');
+      assert.equal(controlTops[3], controlTops[4], 'Both sequence actions align');
+      if (width === 1440) assert.equal(new Set(controlTops).size, 1, 'Desktop sequence controls share a row');
+
+      await until("document.querySelector('#mv-sequence-1 #modal-video')?.readyState >= 2");
+      assert.ok(await evaluate("document.querySelector('#modal-video').paused && document.querySelector('#modal-video').currentTime === 0"));
+      await evaluate("document.querySelector('#mv-sequence-1 [data-track-play]').click()",true);
       await until("document.querySelector('#mv-sequence-1 #modal-video')?.currentTime > 0");
       await evaluate("document.querySelector('#mv-sequence-1 .video-player').scrollIntoView({block:'start',behavior:'instant'})");
       const stageBox = "document.querySelector('#mv-sequence-1 .video-player video:not([hidden])').getBoundingClientRect().toJSON()";
@@ -1635,7 +1660,7 @@ async function main() {
       assert.ok(await evaluate("document.querySelector('#modal-video').paused && !document.querySelector('#modal-video').hidden"));
       assert.equal(await evaluate("document.querySelector('#modal-video').currentTime"),stoppedAt);
       assert.deepEqual(await evaluate(stageBox),originalBox);
-      await evaluate("document.querySelector('#mv-sequence-1').closest('section.mv-shot-tray').querySelector('header button').click()");
+      await evaluate("document.querySelector('#mv-output article[data-sequencing] [data-single-mode]').click()");
       await click('mv-jump-next');
       assert.equal(await evaluate(activeCard+".dataset.clipIndex"),"2");
       await click('mv-jump-prev');
@@ -1675,7 +1700,7 @@ async function main() {
       const picker = button('playback-quality');
       const switchQuality = id => evaluate(picker+".value="+JSON.stringify(id)+";"+picker+".dispatchEvent(new Event('change'))");
       const qualityStatus = activeCard+".querySelector('.mv-sequence-quality [role=status]').textContent";
-      await until(button('upscale')+".textContent==='生成超分' && "+qualityStatus+"==='连看使用：原片 720p'");
+      await until(button('upscale')+".textContent==='生成超分' && "+qualityStatus+"==='从本镜连看 V1 · 原片 720p'");
       await until(player+".readyState>=2");
       await evaluate(player+".currentTime=0.6");
       await until("!"+player+".seeking && Math.abs("+player+".currentTime-0.6)<0.05");
@@ -1683,10 +1708,10 @@ async function main() {
       await until(player+".readyState>=2 && Math.abs("+player+".currentTime-0.6)<0.05");
       assert.ok(await evaluate(player+".paused"));
       assert.ok(await evaluate(button('download')+".href.endsWith('/upscaled/video')"));
-      assert.equal(await evaluate(qualityStatus),'连看使用：原片 720p');
+      assert.equal(await evaluate(qualityStatus),'从本镜连看 V1 · 原片 720p');
       assert.equal(await evaluate(button('prefer')+".textContent"),'连看改用超分 1800p');
       await evaluate(button('prefer')+".click()");
-      await until(button('prefer')+".hidden && "+qualityStatus+"==='连看使用：超分 1800p'");
+      await until(button('prefer')+".hidden && "+qualityStatus+"==='从本镜连看 V1 · 超分 1800p'");
       await evaluate("document.querySelector('#mv-player-1').scrollIntoView({block:'center'})");
       await capture('upscale-compare-'+width);
       if (width === 1440) {
@@ -1710,9 +1735,9 @@ async function main() {
       assert.equal(take.request.sequence_video,'upscaled');
       await evaluate(button('sequence')+".click()",true);
       await until("document.querySelector('#mv-sequence-1 #modal-video')?.src.includes('upscaled')");
-      await evaluate("document.querySelector('#mv-sequence-1').closest('.mv-shot-tray').querySelector('header button').click()");
+      await evaluate("document.querySelector('#mv-output article[data-sequencing] [data-single-mode]').click()");
       await evaluate(button('prefer')+".click()");
-      await until(button('prefer')+".hidden && "+qualityStatus+"==='连看使用：原片 720p'");
+      await until(button('prefer')+".hidden && "+qualityStatus+"==='从本镜连看 V1 · 原片 720p'");
       const oldVariant = take.upscale;
       const secondVariant = {id:"third",status:"succeeded", request:{...oldVariant.request, scale:2, target_width:2560, target_height:1440}};
       take.upscales = [secondVariant, oldVariant];
@@ -1730,6 +1755,31 @@ async function main() {
       const submitted = requests.filter(r=>r.method==='POST' && r.path.includes('/upscale')).length;
       await evaluate("document.querySelector('dialog[open] [data-submit]').click()");
       assert.equal(requests.filter(r=>r.method==='POST' && r.path.includes('/upscale')).length,submitted);
+      await evaluate(button('sequence')+".click()",true);
+      const movie = "document.querySelector('#mv-sequence-1 #modal-video')";
+      await until(movie+".readyState>=2");
+      await evaluate(movie+".pause(); document.querySelector('#sequence-strip .sequence-choice-trigger').click()");
+      const menu = "document.querySelector('.sequence-choice-menu:popover-open')";
+      await until(menu+"?.querySelector('[aria-label=\"V1 超分 1440p\"]')");
+      await capture('sequence-version-quality-'+width);
+      await evaluate(menu+".querySelector('[aria-label^=\"V2 原片\"]').click()");
+      await until(movie+".src.includes('/mvvideo1/video') && "+movie+".paused");
+      await evaluate("document.querySelector('#sequence-strip .sequence-choice-trigger').click()");
+      await evaluate(menu+".querySelector('[aria-label=\"V1 超分 1440p\"]').click()");
+      await until(movie+".src.includes('/third/video') && "+movie+".paused");
+      await click('junction-preview');
+      await until("document.querySelector('.mv-desk-junction') && document.querySelector('#sequence-buffer').currentTime > 0");
+      assert.deepEqual(junctionIds,['third','second']);
+      await evaluate("document.querySelector('.mv-desk-junction form button').click()");
+      await click('sequence-download');
+      await until("!document.querySelector('#sequence-download').disabled");
+      assert.deepEqual(exportedIds,['third','second']);
+      assert.ok(!['third','upscaled'].includes(take.request.sequence_video));
+      await evaluate("document.querySelector('#mv-output article[data-sequencing] [data-single-mode]').click()");
+      await evaluate(button('sequence')+".click()",true);
+      await until(movie+".src.includes('/third/video')");
+      await evaluate("document.querySelector('#mv-output article[data-sequencing] [data-single-mode]').click()");
+      assert.equal(await evaluate(qualityStatus), "从本镜连看 V1 · 超分 1440p");
       delete take.upscales;
       delete take.upscale;
       await evaluate("window.dispatchEvent(new Event('focus'))");

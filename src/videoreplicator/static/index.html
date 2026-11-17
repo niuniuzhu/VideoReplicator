@@ -223,12 +223,28 @@
           <div id="mv-name-editor" hidden><input id="mv-name" maxlength="255" aria-label="记录名称" autocomplete="off" /></div>
           <div id="mv-detail-tools" class="mv-title-tools" hidden>
             <button id="mv-edit-name" class="icon-button" type="button" aria-label="编辑记录名称" title="编辑记录名称" hidden><svg aria-hidden="true"><use href="#i-edit" /></svg></button>
-            <button id="mv-delete" class="icon-button danger" type="button" aria-label="删除整条记录" title="删除整条记录"><svg aria-hidden="true"><use href="#i-trash" /></svg></button>
+            <button type="button" class="icon-button" popovertarget="mv-project-menu" aria-label="更多项目操作" title="更多项目操作"><svg aria-hidden="true"><use href="#i-more" /></svg></button>
+            <div id="mv-project-menu" class="mv-file-actions" popover>
+              <button id="mv-delete" class="icon-button danger" type="button" aria-label="删除整条记录" title="删除整条记录"><svg aria-hidden="true"><use href="#i-trash" /></svg>删除项目</button>
+            </div>
           </div>
         </div>
         <div id="mv-load-state" hidden><p class="state-message" role="status" id="mv-load-message"></p><button type="button" class="secondary" id="mv-retry-load" hidden>重新读取</button></div>
-        <button class="secondary" type="button" id="mv-materials" aria-controls="mv-composer" aria-expanded="false" hidden>素材与参数</button>
+        <div class="section-heading mv-result-heading">
+          <label id="mv-version-label" for="mv-version">分镜方案</label>
+          <select id="mv-version"></select>
+          <button class="secondary" type="button" id="mv-materials" aria-controls="mv-composer" aria-expanded="false" hidden>素材与设置</button>
+          <button type="button" class="icon-button" popovertarget="mv-version-menu" aria-label="更多方案操作" title="更多方案操作"><svg aria-hidden="true"><use href="#i-more" /></svg></button>
+          <div id="mv-version-menu" class="mv-file-actions" popover>
+            <button id="mv-delete-version" class="icon-button danger" type="button" aria-label="删除当前分镜版本" title="删除当前分镜版本"><svg aria-hidden="true"><use href="#i-trash" /></svg>删除方案</button>
+            <a id="mv-calls-link" class="icon-button" href="#calls" aria-label="查看此 MV 的调用记录" title="查看此 MV 的调用记录"><svg aria-hidden="true"><use href="#i-clock" /></svg>查看调用</a>
+          </div>
+        </div>
         <div id="mv-composer" class="panel mv-composer">
+          <div class="mv-version-context">
+            <details id="mv-listening" hidden><summary>听感</summary><pre class="h3-prompt" id="mv-listening-text"></pre></details>
+            <details id="mv-lyrics" hidden><summary>识别歌词 · 原曲时间</summary><pre class="h3-prompt" id="mv-lyrics-text"></pre></details>
+          </div>
           <div class="mv-row">
             <div class="mv-media-field mv-reference-field">
               <span class="mv-field-label">参考画面 <span id="mv-image-count" aria-live="polite">0 / 9</span></span>
@@ -330,16 +346,6 @@
           <div id="mv-list"></div>
         </section>
         <section id="mv-result" aria-labelledby="mv-version-label" hidden>
-          <div class="section-heading mv-result-heading">
-            <label id="mv-version-label" for="mv-version">分镜方案</label>
-            <select id="mv-version"></select>
-            <button id="mv-delete-version" class="icon-button danger" type="button" aria-label="删除当前分镜版本" title="删除当前分镜版本"><svg aria-hidden="true"><use href="#i-trash" /></svg></button>
-            <a id="mv-calls-link" class="icon-button" href="#calls" aria-label="查看此 MV 的调用记录" title="查看此 MV 的调用记录"><svg aria-hidden="true"><use href="#i-clock" /></svg></a>
-          </div>
-          <div class="mv-version-context">
-            <details id="mv-listening" hidden><summary>听感</summary><pre class="h3-prompt" id="mv-listening-text"></pre></details>
-            <details id="mv-lyrics" hidden><summary>识别歌词 · 原曲时间</summary><pre class="h3-prompt" id="mv-lyrics-text"></pre></details>
-          </div>
           <nav id="mv-shot-nav" aria-label="分镜导航">
             <button class="secondary" type="button" id="mv-jump-prev" aria-label="上一镜"><svg aria-hidden="true"><use href="#i-back" /></svg><span>上一镜</span></button>
             <select id="mv-jumps" aria-label="选择分镜"><button type="button"><selectedcontent></selectedcontent></button></select>
@@ -664,9 +670,11 @@
       </div>
       <section id="sequence-controls" hidden aria-label="连看范围">
         <div class="sequence-nav">
-          <button id="sequence-prev" class="secondary" aria-label="上一镜">‹</button>
-          <span id="sequence-status" role="status"></span>
-          <button id="sequence-next" class="secondary" aria-label="下一镜">›</button>
+          <div class="sequence-position">
+            <button id="sequence-prev" class="secondary" aria-label="上一镜">‹</button>
+            <span id="sequence-status" role="status"></span>
+            <button id="sequence-next" class="secondary" aria-label="下一镜">›</button>
+          </div>
           <span id="sequence-range-slot"><label>播至 <select id="sequence-end"></select></label></span>
           <button id="sequence-options" class="secondary" aria-haspopup="dialog">预览接点…</button>
         </div>

@@ -1241,6 +1241,16 @@
             }
           },
           {
+            "name": "thumbnail",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Thumbnail"
+            }
+          },
+          {
             "name": "x-videoreplicator",
             "in": "header",
             "required": false,

@@ -358,16 +358,18 @@ document.addEventListener("pointerdown", event => {
   if (nameEditing && !get("name-editor").contains(event.target)) void commitNameEdit();
 });
 
-function materialsSummary() {
-  return "素材与参数 · " + get("track-name").textContent + " · " + images.length + " 张参考图";
-}
 get("materials").onclick = () => {
   const open = get("composer").hidden;
   get("composer").hidden = !open;
   get("materials").setAttribute("aria-expanded", String(open));
-  get("materials").textContent = open ? "素材与参数" : materialsSummary();
+
   if (!open) audio.pause();
 };
+for (const menu of [get("version-menu"), get("project-menu")]) {
+  menu.addEventListener("click", event => {
+    if (event.target.closest("button,a")) menu.hidePopover();
+  });
+}
 get("delete").onclick = () => removeRecord(currentRecord, get("title").textContent);
 let focusVersionHash = "";
 get("version").onchange = () => {
@@ -425,7 +427,16 @@ window.openMVView = async hash => {
   const snapshot = record.snapshot;
   get("title").textContent = get("name").value = record.name;
   get("edit-name").hidden = false;
-  get("version").replaceChildren(...record.versions.map(v => new Option("V" + v.number + " · " + date(v.created_at), v.number)));
+  const caption = document.createElement("button");
+  caption.type = "button";
+  caption.append(document.createElement("selectedcontent"));
+  get("version").replaceChildren(caption, ...record.versions.map(v => {
+    const option = new Option("V" + v.number, v.number);
+    const timestamp = document.createElement("span");
+    timestamp.textContent = " · " + date(v.created_at);
+    option.append(timestamp);
+    return option;
+  }));
   get("version").value = record.number;
   for (const picture of snapshot.images) appendPhoto(picture, picture.url);
   layout();
@@ -449,7 +460,7 @@ window.openMVView = async hash => {
     tasks, currentOwner:() => currentRecord, nameBusy:() => nameEditing || nameSaving, refreshRecords
   });
   get("result").hidden = get("detail-tools").hidden = get("materials").hidden = false;
-  get("materials").textContent = materialsSummary();
+
   if (restoreVersionFocus) {
     get("version").focus({preventScroll:true});
     get("version").scrollIntoView({block:"center"});

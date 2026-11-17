@@ -12,11 +12,15 @@ function createClipCard(clip, index, heading) {
   card.className = "panel prompt-card";
   card.dataset.clipIndex = index;
   const duration = Math.max(0, Number(clip.end) - Number(clip.start)).toFixed(2).replace(/\.?0+$/, "");
-  card.innerHTML = `<header class="clip-heading"><div class="mv-shot-title"><h3 tabindex="-1">${heading}</h3><span data-single-version hidden></span>${clip.plan ? `<details class="mv-cut-reason"><summary>${esc(clip.plan.entry)}</summary><p>${esc(clip.plan.reason)}</p></details>` : ""}<button type="button" class="secondary mv-recovery-toggle" data-recovery-toggle aria-expanded="false" aria-controls="mv-recovery-panel-${index}" hidden>任务中断 · 处理</button></div>
+  card.innerHTML = `<header class="clip-heading"><div class="mv-shot-title"><h3 tabindex="-1">${heading}</h3>${clip.plan ? `<details class="mv-cut-reason"><summary><span></span></summary><p>${esc([clip.plan.opening, clip.plan.entry, clip.plan.reason].filter(Boolean).join(" · "))}</p></details>` : ""}<button type="button" class="secondary mv-recovery-toggle" data-recovery-toggle aria-expanded="false" aria-controls="mv-recovery-panel-${index}" hidden>任务中断 · 处理</button></div>
     <div class="mv-shot-status">
     <span class="clip-status" data-clip-status data-state="loading">读取生成状态…</span>
     <button class="text-button danger" type="button" data-cancel-running hidden>取消生成</button>
     </div>
+        <div class="mv-view-modes" role="group" aria-label="审片模式">
+          <button class="secondary" type="button" data-single-mode aria-pressed="true">单镜</button>
+          <button class="secondary" type="button" data-sequence aria-pressed="false">连看分镜</button>
+        </div>
     <p class="clip-meta muted"><span>原曲 ${formatClipTime(clip.start)}–${formatClipTime(clip.end)} · ${duration} 秒</span><button class="icon-button" data-audition aria-label="试听${heading}原曲" title="试听${heading}原曲">${icon("headphones")}</button></p></header>
     <div data-rewrite-feedback hidden><span class="muted" role="status"></span> <button type="button" class="text-button" data-open-draft hidden>查看草稿</button></div>
     <details id="mv-task-details-${index}" class="mv-metadata" data-task-details hidden><summary>本次任务详情</summary><div class="mv-metadata-groups"></div></details>
@@ -25,11 +29,15 @@ function createClipCard(clip, index, heading) {
     <div class="clip-output-row">
       <section class="mv-saved-settings" data-results aria-label="分镜 ${index+1} 成片">
         <span class="muted" data-empty-version>暂无成片</span>
-        <label class="mv-take-picker" hidden><select data-history aria-label="成片版本"></select></label>
+        <div id="mv-sequence-${index}" class="mv-inline-sequence" hidden></div>
+        <div class="mv-preview-version">
+          <label class="mv-take-picker" hidden>正在预览<select data-history aria-label="正在预览的成片版本"></select></label>
+          <span data-single-version hidden></span>
+          <button class="secondary" data-adopt>选用</button>
+          <span class="mv-desk-adopted muted" title="从前镜连看时，依次使用上次连看的选择、已选用版或最新版。"></span>
+        </div>
         <div class="mv-history-actions">
           <button type="button" class="primary" data-video-preview aria-expanded="false" aria-controls="mv-player-${index}">预览</button>
-          <button class="secondary" data-adopt>选用</button>
-          <button class="secondary" type="button" data-sequence>连看分镜</button>
           <button type="button" class="primary" data-generate aria-haspopup="dialog">生成视频</button>
           <button type="button" class="secondary" data-upscale aria-haspopup="dialog" hidden>生成超分</button>
           <button type="button" class="icon-button" popovertarget="mv-files-${index}" title="更多成片操作" aria-label="更多成片操作">${icon("more")}</button>
@@ -425,7 +433,7 @@ export function displayBoard(board, {tasks, currentOwner, nameBusy, refreshRecor
       <div id="mv-read-${index}" hidden><pre class="h3-prompt"></pre></div>
       <div id="mv-details-${index}" class="mv-metadata" hidden><div class="mv-metadata-groups"></div></div>
       <div id="mv-inputs-${index}" class="mv-frame-history" hidden></div>
-      <div id="mv-sequence-${index}" class="mv-inline-sequence" hidden></div>
+
       <div id="mv-recovery-panel-${index}" data-recovery-panel hidden>
         <p data-recovery-note hidden></p>
         <div class="mv-history-toolbar" data-query-recovery hidden>
@@ -450,7 +458,7 @@ export function displayBoard(board, {tasks, currentOwner, nameBusy, refreshRecor
     const detailPanel = tray.querySelector(".mv-metadata");
     const inputsPanel = tray.querySelector(".mv-frame-history");
     const sequence = card.querySelector("[data-sequence]");
-    const sequencePanel = tray.querySelector(".mv-inline-sequence");
+    const sequencePanel = card.querySelector(".mv-inline-sequence");
     sequence.setAttribute("aria-controls", sequencePanel.id);
     sequence.setAttribute("aria-expanded", "false");
     const recoveryToggle = card.querySelector("[data-recovery-toggle]");
@@ -482,8 +490,11 @@ export function displayBoard(board, {tasks, currentOwner, nameBusy, refreshRecor
       }
       generate.setAttribute("aria-expanded", String(trigger === generate));
       preview.textContent = trigger === preview ? "收起" : "预览";
-      tray.hidden = !trigger;
+      tray.hidden = !trigger || trigger === sequence;
+      sequence.setAttribute("aria-pressed", String(trigger === sequence));
+      card.querySelector("[data-single-mode]").setAttribute("aria-pressed", String(trigger !== sequence));
       card.toggleAttribute("data-sequencing", trigger === sequence);
+      if (!trigger && select.value) select.syncQuality();
       updatePanelTitle();
     }
     for (const [control] of panels) control.onclick = () => showPanel(currentTrigger === control ? null : control);
@@ -494,12 +505,17 @@ export function displayBoard(board, {tasks, currentOwner, nameBusy, refreshRecor
       trigger?.scrollIntoView({block:"nearest"});
     }
     tray.querySelector("header button").onclick = closePanel;
-    tray.addEventListener("keydown", event => {
+    card.querySelector("[data-single-mode]").onclick = () => {
+      if (currentTrigger === sequence) showPanel(null);
+    };
+    function escapePanel(event) {
       if (event.key === "Escape" && !event.defaultPrevented && !document.querySelector("dialog:modal")) {
         event.preventDefault();
         closePanel();
       }
-    });
+    }
+    tray.addEventListener("keydown", escapePanel);
+    sequencePanel.addEventListener("keydown", escapePanel);
     attachTrackControls(video);
     const recovery = recoveryPanel.querySelector("[data-query-recovery]");
     recoveryPanel.querySelector("[data-recovery-retry]").onclick = () => {
@@ -582,6 +598,7 @@ export function displayBoard(board, {tasks, currentOwner, nameBusy, refreshRecor
         player.src = objectUrl + "#t=" + start + "," + end;
       } catch (error) { loading.textContent = error.message; }
     };
+    const sequenceKey = `vr-mv-sequence:${board.record_id}:${board.number}`;
     let stopSequence;
     sequence.onclick = () => {
       if (currentTrigger === sequence) return closePanel();
@@ -591,13 +608,15 @@ export function displayBoard(board, {tasks, currentOwner, nameBusy, refreshRecor
       resumeAfterSequence = !video.paused;
       get("output").querySelectorAll("video").forEach(player => player.pause());
       showPanel(sequence);
-      stopSequence = showClipSequence(histories.map(select => select.value), index, get("title").textContent, histories,
-        `vr-mv-sequence:${board.record_id}:${board.number}`, sequencePanel);
+      const defaults = histories.map((history, i) => i === index ? history.value :
+        history.takes?.has(board.clips[i].selected_video) ? board.clips[i].selected_video : history.options[0]?.value);
+      stopSequence = showClipSequence(defaults, index, get("title").textContent, histories,
+        sequenceKey, sequencePanel);
       closeBoardSequence = () => showPanel(null);
       window.addEventListener("hashchange", closeBoardSequence, {once:true});
     };
     const select = card.querySelector("[data-history]");
-    const updateQuality = bindUpscale(card, video, {path:path + "/clips/" + index, refresh});
+    const updateQuality = bindUpscale(card, video, {path:path + "/clips/" + index, refresh, sequenceKey:sequenceKey + ":" + index});
     const copy = card.querySelector("[data-copy]");
     function updatePanelTitle() {
       if (!currentTrigger) return;
@@ -674,7 +693,7 @@ export function displayBoard(board, {tasks, currentOwner, nameBusy, refreshRecor
         const adopted = card.querySelector(".mv-desk-adopted");
         const selectedIndex = Array.from(select.options).findIndex(option => option.value === clip.selected_video);
         adopted.hidden = select.length < 2;
-        adopted.textContent = selectedIndex < 0 ? "尚未选用" : "当前选用 V" + (select.length - selectedIndex);
+        adopted.textContent = selectedIndex < 0 ? "未选用 · 默认 V" + select.length : "当前选用 V" + (select.length - selectedIndex);
       }
       adopt.title = chosen ? "取消此镜的默认成片" : "设为本镜默认成片，供相邻分镜优先取帧";
     }

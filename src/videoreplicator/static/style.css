@@ -882,7 +882,7 @@ dialog p {
 #preview-dialog:has(#sequence-controls:not([hidden])) { padding: var(--space-4); }
 #preview-dialog #sequence-download { white-space: nowrap; }
 #preview-dialog:has(#sequence-controls:not([hidden])) .video-player:not(:fullscreen) > video { max-height: min(55dvh, max(8rem, calc(90dvh - 22rem))); object-fit: contain; }
-.sequence-nav, .sequence-filmstrip, #sequence-range-slot label { display: flex; align-items: center; gap: var(--action-gap); }
+.sequence-nav, .sequence-position, .sequence-filmstrip, #sequence-range-slot label { display: flex; align-items: center; gap: var(--action-gap); }
 .sequence-nav { margin-block: var(--space-2); flex-wrap: wrap; }
 .sequence-nav button { min-height: var(--control-height); }
 #sequence-range-slot { margin-inline-start: auto; }

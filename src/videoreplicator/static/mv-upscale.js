@@ -1,5 +1,5 @@
 // Preview quality is local to the player. Sequence quality is saved on the original take.
-export function bindUpscale(card, video, {path, refresh}) {
+export function bindUpscale(card, video, {path, refresh, sequenceKey}) {
   const history = card.querySelector("[data-history]");
   const entry = card.querySelector("[data-upscale]");
   const download = document.createElement("a");
@@ -17,7 +17,7 @@ export function bindUpscale(card, video, {path, refresh}) {
   controls.className = "mv-sequence-quality";
   controls.hidden = true;
   controls.innerHTML = '<span class="muted" role="status"></span><button type="button" class="text-button" data-prefer></button>';
-  video.before(controls);
+  video.parentElement.append(controls);
   const prefer = controls.querySelector("[data-prefer]");
   const sequenceStatus = controls.querySelector("[role=status]");
   const dialog = document.createElement("dialog");
@@ -97,10 +97,12 @@ export function bindUpscale(card, video, {path, refresh}) {
     const enhancedLabel = item => "超分 " + enhancedResolution(item);
     const savedId = take.request.sequence_video || take.id;
     const available = completed();
-    const saved = available.find(item => item.id === savedId);
-    const status = "连看使用：" + (savedId === take.id ? originalLabel : saved ? enhancedLabel(saved) : "超分版");
+    const candidates = [{id:take.id, label:originalLabel, preferred:savedId},
+      ...available.map(item => ({id:item.id, label:enhancedLabel(item), preferred:savedId}))];
+    const choice = sequenceMediaChoice(candidates, rememberedSequenceQuality(sequenceKey));
+    const status = "从本镜连看 V" + (history.length - history.selectedIndex) + " · " + choice.label;
     if (sequenceStatus.textContent !== status) sequenceStatus.textContent = status;
-    prefer.hidden = !job || savedId === currentId;
+    prefer.hidden = !job || (choice.id === currentId && savedId === currentId);
     prefer.disabled = busy;
     if (!prefer.hidden) prefer.textContent = "连看改用" + (viewingEnhanced ? enhancedLabel(job) : originalLabel);
     const choices = [[take.id, resolution, "原片"], ...available.map(item => [item.id, enhancedResolution(item), "超分"])];
@@ -146,6 +148,11 @@ export function bindUpscale(card, video, {path, refresh}) {
     render();
     try {
       await api(endpoint(id) + "/sequence-quality/" + selected, {method:"PUT"});
+      // Preserve the remembered take for later shots but let this explicit quality choice win.
+      const remembered = rememberedSequenceQuality(sequenceKey);
+      if (remembered?.take === id) {
+        try { localStorage.setItem(sequenceKey + ":quality", JSON.stringify({take:id,id:selected,preferred:selected})); } catch {}
+      }
       await refresh();
     } catch (error) { notice(error.message, true); }
     finally { busy = false; render(); }

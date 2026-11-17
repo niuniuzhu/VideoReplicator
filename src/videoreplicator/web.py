@@ -365,8 +365,10 @@ def create_app(config_path="config.toml", start_worker=True):
         return mv_records_store.frame_sources(service.store, record_id)
 
     @app.get("/api/mv/records/{record_id}/frame-sources/{job_id}/{edge}")
-    def preview_frame(record_id: str, job_id: str, edge: Literal["first_frame", "last_frame"]):
-        _, data = mv_records_store.extract_frame(service.store, config.app, record_id, job_id, edge)
+    def preview_frame(record_id: str, job_id: str, edge: Literal["first_frame", "last_frame"], thumbnail: bool = False):
+        _, data = mv_records_store.extract_frame(service.store, config.app, record_id, job_id, edge, thumbnail=thumbnail)
+        if thumbnail:
+            return Response(data, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"})
         return Response(data, media_type="image/png", headers={"Cache-Control": "no-store"})
 
     @app.get("/api/mv/records/{record_id}/versions/{version}/videos")

@@ -185,6 +185,10 @@ class VideoGenerationTest(unittest.TestCase):
                 options["last_frame"] = {"name":"end.png", "data":body["images"][0]}
                 preview = self.api.get(owner + "/frame-sources/" + ids[0] + "/last_frame")
                 self.assertEqual(preview.status_code, 200)
+                self.assertEqual(preview.headers["content-type"], "image/png")
+                tile = self.api.get(f"{owner}/frame-sources/{ids[0]}/first_frame?thumbnail=true")
+                self.assertEqual(tile.headers["content-type"], "image/jpeg")
+                self.assertTrue(tile.content.startswith(bytes.fromhex("ffd8")))
             job = self.api.post(route, json=options).json()
             ids.insert(0, job["id"])
             self.assertEqual(self.api.post(route, json={}).status_code, 400)

@@ -6,7 +6,7 @@ const marks = {
   interrupted:'<path d="M12 3 2 21h20z M12 9v5m0 2v2"/>', cancelled:'<path d="M5 12h14"/>'
 };
 function mark(kind, text = "") {
-  return `<i data-mark="${kind}"><svg aria-hidden="true" viewBox="0 0 24 24">${marks[kind]}</svg>${text}</i>`;
+  return `<i data-mark="${kind}"${kind === "ready" && !text ? " data-single" : ""}><svg aria-hidden="true" viewBox="0 0 24 24">${marks[kind]}</svg>${text}</i>`;
 }
 
 const upscaleStates = ["running","queued","failed","interrupted","succeeded","cancelled"];
@@ -50,7 +50,6 @@ function upscaleStatus(takes) {
 
 export function createWorkspace(board, cards) {
   const output = get("output");
-  get("title").parentElement.append(get("materials"));
   let shell = output.closest(".mv-desk");
   if (!shell) {
     shell = document.createElement("div");
@@ -98,6 +97,7 @@ export function createWorkspace(board, cards) {
     expand(!rail.hasAttribute("data-open"));
     if (rail.hasAttribute("data-open")) {
       rail.scrollIntoView({block:"nearest"});
+      rows[current]?.scrollIntoView({block:"nearest",container:"nearest"});
       (rows[current] || filter).focus({preventScroll:true});
     }
   };
@@ -135,6 +135,19 @@ export function createWorkspace(board, cards) {
       const row = rows[index];
       const takes = card.querySelector("[data-history]");
       const hasVideo = takes.options.length > 0;
+      const thumbnail = row.querySelector("img");
+      const clip = board.clips[index];
+      const reference = (clip.image_overrides?.[clip.picture] || board.images?.[clip.picture - 1])?.url || "";
+      const source = takes.value ? "/api/mv/records/" + encodeURIComponent(board.record_id) +
+        "/frame-sources/" + encodeURIComponent(takes.value) + "/first_frame?thumbnail=true" : reference;
+      if (thumbnail.dataset.source !== source || thumbnail.dataset.reference !== reference) {
+        thumbnail.dataset.source = source;
+        thumbnail.dataset.reference = reference;
+        thumbnail.hidden = !source;
+        row.toggleAttribute("data-reference", !!source && !takes.value);
+        if (source) thumbnail.src = source;
+        else thumbnail.removeAttribute("src");
+      }
       const state = card.querySelector("[data-clip-status]").dataset.state;
       const recover = !card.querySelector("[data-recovery-toggle]").hidden;
       const problem = recover || ["failed","error"].includes(state);
@@ -144,10 +157,10 @@ export function createWorkspace(board, cards) {
       const label = labels[kind];
       const status = row.lastElementChild;
       const upscale = upscaleStatus(takes);
-      const icons = (hasVideo ? mark("ready",takes.length > 1 ? takes.length : "") : "") + (kind ? mark(kind,kind === "running" ? feedback.dataset.percent || "" : "") : "") + upscale.icon;
+      const icons = (hasVideo ? mark("ready",takes.length > 1 ? takes.length + " 版" : "") : "") + (kind ? mark(kind,kind === "running" ? feedback.dataset.percent || "" : "") : "") + upscale.icon;
       if (status.dataset.icons !== icons) { status.innerHTML = icons; status.dataset.icons = icons; }
-      row.title = [hasVideo && takes.length+" 版成片", kind && (feedback.textContent || label), upscale.details].filter(Boolean).join(" · ");
-      row.ariaLabel = "分镜 " + (index+1) + "，" + row.children[1].textContent + "，" + row.title;
+      row.title = [row.dataset.description, row.querySelector("time").textContent, hasVideo && takes.length+" 版成片", kind && (feedback.textContent || label), upscale.details].filter(Boolean).join(" · ");
+      row.ariaLabel = "分镜 " + (index+1) + "，" + row.title;
       if (row === document.activeElement && tip.matches(":popover-open")) showFocusTip(row);
       row.hidden = filter.value !== "all" && !(filter.value === "ready" && hasVideo)
         && !(filter.value === kind && state !== "loading");
@@ -168,6 +181,7 @@ export function createWorkspace(board, cards) {
     if (i === undefined || i === current) return;
     if (current >= 0) {
       const previous = cards[current];
+      previous.querySelector("[data-sequence][aria-expanded=true]")?.click();
       const tray = previous.nextElementSibling;
       if (!tray.hidden) tray.querySelector("header button").click();
       previous.querySelectorAll("video").forEach(video => video.pause());
@@ -179,6 +193,7 @@ export function createWorkspace(board, cards) {
       rows[index].setAttribute("aria-current", index === i ? "true" : "false");
     });
     if (i >= 0) {
+      rows[i].scrollIntoView({block:"nearest",container:"nearest"});
       try { sessionStorage.setItem(storageKey, String(i)); } catch {}
     }
     updateToggle();
@@ -187,9 +202,29 @@ export function createWorkspace(board, cards) {
     mount(index, card, player, prompt) {
       const row = document.createElement("button");
       row.type = "button";
-      row.innerHTML = "<b></b><span></span><small></small>";
+      row.innerHTML = `<b></b><span class="mv-shot-cover">${icon("video")}<img alt="" width="256" height="144" loading="lazy" decoding="async" hidden><em>参考图</em></span><time></time><small></small>`;
+      const thumbnail = row.querySelector("img");
+      thumbnail.onerror = () => {
+        const reference = thumbnail.dataset.reference;
+        if (reference && thumbnail.getAttribute("src") !== reference) {
+          row.setAttribute("data-reference", "");
+          thumbnail.src = reference;
+        } else {
+          thumbnail.hidden = true;
+          row.removeAttribute("data-reference");
+        }
+      };
       row.firstElementChild.textContent = String(index + 1).padStart(2,"0");
-      row.children[1].textContent = board.clips[index].plan?.entry || "分镜 " + (index + 1);
+      const clip = board.clips[index];
+      const opening = clip.plan?.opening || clip.plan?.action || clip.plan?.reason || clip.prompt || "";
+      const description = opening.trim().split(/[，。；;\n]/u, 1)[0] || "参考图 " + clip.picture;
+      const shotSummary = card.querySelector(".mv-cut-reason summary");
+      if (shotSummary) {
+        shotSummary.querySelector("span").textContent = description;
+        shotSummary.title = description;
+      }
+      row.dataset.description = description;
+      row.querySelector("time").textContent = formatClipTime(clip.start);
       row.onclick = () => {
         select(index);
         if (rail.hasAttribute("data-open")) { expand(false); toggle.focus(); }
@@ -199,11 +234,7 @@ export function createWorkspace(board, cards) {
       player.classList.add("mv-desk-player");
       player.hidden = false;
       const actions = card.querySelector(".mv-history-actions");
-      const adopted = document.createElement("span");
-      adopted.className = "mv-desk-adopted muted";
-      adopted.hidden = true;
-      card.querySelector(".mv-take-picker").append(adopted);
-      actions.before(player);
+      card.querySelector(".mv-inline-sequence").before(player);
       const excerpt = document.createElement("p");
       excerpt.className = "mv-desk-excerpt";
       excerpt.textContent = prompt.querySelector("pre").textContent;
@@ -215,6 +246,7 @@ export function createWorkspace(board, cards) {
       try { saved = Number(sessionStorage.getItem(storageKey)); } catch {}
       select(cards[saved] ? saved : cards.length ? 0 : -1);
       update();
+      requestAnimationFrame(() => rows[current]?.scrollIntoView({block:"nearest",container:"nearest"}));
     },
     update
   };

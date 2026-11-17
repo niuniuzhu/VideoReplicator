@@ -142,21 +142,38 @@ $("junction-loop").onchange = event => {
   video.loop = event.target.checked;
   if (video.loop && video.ended) video.play().catch(() => {});
 };
+function sequenceChoices(history) {
+  return Array.from(history.options).flatMap((option, index) => {
+    const take = history.takes.get(option.value);
+    if (!take) return [];
+    const version = "V" + (history.length - index);
+    const jobs = take.upscales || (take.upscale ? [take.upscale] : []);
+    const source = jobs[0]?.request || take.request.remote_metadata?.video;
+    const pixels = Math.min(source?.width, source?.height);
+    const resolution = pixels > 0 ? pixels + "p" : take.request.resolution || "";
+    const base = {take:take.id, version, preferred:take.request.sequence_video || take.id};
+    return [{...base, id:take.id, resolution, label:("原片 " + resolution).trim()},
+      ...jobs.filter(job => job.status === "succeeded").map(job => {
+        const resolution = Math.min(job.request.target_width, job.request.target_height) + "p";
+        return {...base, id:job.id, resolution, label:"超分 " + resolution};
+      })];
+  });
+}
+
+function rememberedSequenceQuality(key) {
+  try { return JSON.parse(localStorage.getItem(key + ":quality")); } catch { return null; }
+}
+
+function sequenceMediaChoice(candidates, remembered) {
+  return candidates.find(item => item.id === remembered?.id && item.preferred === remembered.preferred)
+    || candidates.find(item => item.id === item.preferred) || candidates[0];
+}
+
 function showClipSequence(ids, start, title = "分镜", histories = [], storageKey = "", inlineHost = null) {
   if (!ids[start]) return;
   const workspace = inlineHost?.closest(".mv-desk");
   const gap = ids.findIndex((id, i) => i >= start && !id);
   const limit = gap < 0 ? ids.length - 1 : gap - 1;
-  if (storageKey) {
-    for (let i = start; i <= limit; i++) {
-      const key = storageKey + ":" + i;
-      try {
-        const saved = localStorage.getItem(key);
-        if (!(workspace && i === start) && Array.from(histories[i]?.options || []).some(option => option.value === saved)) ids[i] = saved;
-        else localStorage.setItem(key, ids[i]);
-      } catch {}
-    }
-  }
   let end = limit;
   let current = start;
   let player = $("modal-video");
@@ -165,7 +182,28 @@ function showClipSequence(ids, start, title = "分镜", histories = [], storageK
   const download = $("sequence-download");
   const exportStatus = $("sequence-export-status");
   let exporting = false;
-  const mediaId = i => histories[i]?.takes?.get(ids[i])?.request.sequence_video || ids[i];
+  const choices = [], selected = [];
+  for (let i = start; i <= limit; i++) {
+    const key = storageKey + ":" + i;
+    let savedTake, remembered;
+    if (storageKey) {
+      try {
+        savedTake = localStorage.getItem(key);
+        if (workspace) remembered = rememberedSequenceQuality(key);
+      } catch {}
+    }
+    if (workspace) {
+      choices[i] = sequenceChoices(histories[i]);
+      const take = remembered?.take || savedTake;
+      const useSaved = i !== start && choices[i].some(item => item.take === take);
+      const candidates = choices[i].filter(item => item.take === (useSaved ? take : ids[i]));
+      selected[i] = sequenceMediaChoice(candidates, remembered);
+    } else if (storageKey) {
+      if (Array.from(histories[i]?.options || []).some(option => option.value === savedTake)) ids[i] = savedTake;
+      else try { localStorage.setItem(key, ids[i]); } catch {}
+    }
+  }
+  const mediaId = i => selected[i]?.id || ids[i];
   const mediaRange = (first, last) => ids.slice(first, last + 1).map((_, offset) => mediaId(first + offset));
   const exportKey = () => "export:" + mediaRange(start, end).join(",");
   const session = new AbortController();
@@ -180,6 +218,82 @@ function showClipSequence(ids, start, title = "分镜", histories = [], storageK
   download.disabled = false;
   exportStatus.textContent = "";
   const strip = $("sequence-strip");
+  const stage = player.closest(".video-player");
+  const menu = document.createElement("div");
+  const quality = document.createElement("button");
+  const choiceButtons = [];
+  if (workspace) {
+    menu.className = "sequence-choice-menu";
+    menu.popover = "auto";
+    menu.setAttribute("role", "dialog");
+    quality.className = "secondary";
+    quality.type = "button";
+    quality.setAttribute("aria-haspopup", "dialog");
+    quality.onclick = () => openChoices(current, quality, true);
+    stage.append(menu);
+    stage.querySelector("[data-fullscreen]").before(quality);
+    session.signal.addEventListener("abort", () => { menu.remove(); quality.remove(); });
+  }
+  function openChoices(index, trigger, qualityOnly) {
+    const active = selected[index];
+    const heading = document.createElement("strong");
+    heading.textContent = "分镜 " + (index + 1) + (qualityOnly ? " · " + active.version + " 画质" : " · 连看使用");
+    const header = document.createElement("header");
+    const close = document.createElement("button");
+    close.className = "text-button";
+    close.textContent = "关闭";
+    close.onclick = () => { menu.hidePopover(); trigger.focus({preventScroll:true}); };
+    menu.onkeydown = event => {
+      if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); close.click(); }
+    };
+    header.append(heading, close);
+    menu.replaceChildren(header);
+    menu.setAttribute("aria-label", heading.textContent);
+    let row, version;
+    for (const item of choices[index]) {
+      if (qualityOnly && item.take !== active.take) continue;
+      if (version !== item.version) {
+        version = item.version;
+        row = document.createElement("div");
+        const name = document.createElement("b");
+        name.textContent = version;
+        row.append(name);
+        menu.append(row);
+      }
+      const option = document.createElement("button");
+      option.className = "secondary";
+      option.setAttribute("aria-pressed", String(item === active));
+      option.setAttribute("aria-label", version + " " + item.label);
+      option.textContent = item.label;
+      option.onclick = () => {
+        close.click();
+        if (selected[index] === item) return;
+        const sameTake = selected[index].take === item.take;
+        selected[index] = item;
+        try {
+          localStorage.setItem(storageKey + ":" + index + ":quality", JSON.stringify({take:item.take, id:item.id, preferred:item.preferred}));
+        } catch {}
+        strip.children[index-start].querySelector("video").src = url(index) + "#t=0.01";
+        if (index === current) {
+          const position = sameTake ? player.currentTime : 0;
+          const paused = player.paused;
+          pending = null;
+          player.src = url(index);
+          if (position) player.onloadedmetadata = () => {
+            player.onloadedmetadata = null;
+            player.currentTime = Math.min(position, player.duration);
+          };
+          else player.onloadedmetadata = null;
+          if (!paused) resumePlayback();
+        }
+        prepareNext();
+        update();
+      };
+      row.append(option);
+    }
+    menu.showPopover({source:trigger});
+    menu.querySelector('[aria-pressed="true"]').focus({preventScroll:true});
+  }
   const range = $("sequence-end");
   range.replaceChildren(...ids.slice(start, limit + 1).map((_, offset) =>
     new Option("分镜 " + (start + offset + 1), start + offset)));
@@ -209,8 +323,8 @@ function showClipSequence(ids, start, title = "分镜", histories = [], storageK
     if (current < end) pairs.value = String(current);
     optionsDialog.showModal();
   }, events);
-  $("sequence-prev").addEventListener("click", () => { if (current > start) play(current - 1); }, events);
-  $("sequence-next").addEventListener("click", () => { if (current < end) play(current + 1); }, events);
+  $("sequence-prev").addEventListener("click", () => { if (current > start) loadClip(current - 1); }, events);
+  $("sequence-next").addEventListener("click", () => { if (current < end) loadClip(current + 1); }, events);
   const pagePrev = $("sequence-page-prev"), pageNext = $("sequence-page-next");
   function updatePaging() {
     pagePrev.disabled = strip.scrollLeft < 1;
@@ -256,6 +370,7 @@ function showClipSequence(ids, start, title = "分镜", histories = [], storageK
     if (optionsDialog.open) optionsDialog.close();
     if (workspace) {
       const stage = player.closest(".video-player");
+      quality.hidden = true;
       const panel = document.createElement("section");
       panel.className = "mv-desk-junction";
       stage.after(panel);
@@ -271,6 +386,7 @@ function showClipSequence(ids, start, title = "分镜", histories = [], storageK
       back.textContent = "返回连看";
       const restore = () => {
         leaveJunction = null;
+        quality.hidden = false;
         video.onended = back.onclick = null;
         release();
         video.hidden = true;
@@ -316,7 +432,7 @@ function showClipSequence(ids, start, title = "分镜", histories = [], storageK
     end = Number(range.value);
     placeOptions();
     updatePairs();
-    if (current > end) play(end);
+    if (current > end) loadClip(end);
     else if (pending !== null || player.ended) advance();
     else { update(); prepareNext(); }
   }, events);
@@ -327,14 +443,28 @@ function showClipSequence(ids, start, title = "分镜", histories = [], storageK
     $("sequence-status").textContent = "分镜 " + (current + 1) + " / " + ids.length + (player.ended && current === end ? " · 播放完毕" : "");
     $("sequence-prev").disabled = current <= start;
     $("sequence-next").disabled = current >= end;
-    strip.querySelectorAll("button").forEach((button, offset) => {
+    strip.querySelectorAll(":scope > div > button:first-child").forEach((button, offset) => {
       const index = start + offset;
       button.setAttribute("aria-pressed", String(index === current));
       button.toggleAttribute("data-current", index === current);
       button.disabled = index > end;
       const picker = button.parentElement.querySelector("select");
       if (picker) picker.disabled = button.disabled;
+      const item = selected[index];
+      if (item) {
+        const trigger = choiceButtons[index];
+        trigger.textContent = item.version + " · " + item.label + (choices[index].length > 1 ? " ▾" : "");
+        trigger.disabled = button.disabled || choices[index].length < 2;
+        trigger.setAttribute("aria-label", "分镜 " + (index+1) + " 连看使用 " + item.version + " " + item.label);
+      }
     });
+    if (selected[current]) {
+      const item = selected[current];
+      quality.textContent = item.resolution || item.label;
+      quality.disabled = choices[current].filter(choice => choice.take === item.take).length < 2;
+      quality.setAttribute("aria-label", "分镜 " + (current+1) + " 画质：" + item.label);
+      if (!quality.disabled) quality.textContent += " ▾";
+    }
     if (visibleIndex !== current) {
       visibleIndex = current;
       if (workspace) {
@@ -397,12 +527,13 @@ function showClipSequence(ids, start, title = "分镜", histories = [], storageK
     resumePlayback();
     prepareNext();
   }
-  function play(index) {
+  function loadClip(index, autoplay = true) {
     pending = null;
+    player.onloadedmetadata = null;
     current = index;
     player.src = url(index);
     update();
-    resumePlayback();
+    if (autoplay) resumePlayback();
     prepareNext();
   }
   function showLoadError(index) {
@@ -433,12 +564,20 @@ function showClipSequence(ids, start, title = "分镜", histories = [], storageK
       frame.src = url(i) + "#t=0.01";
       button.prepend(frame);
       button.setAttribute("aria-label", "播放分镜 " + (i + 1));
-      button.onclick = () => play(i);
+      button.onclick = () => loadClip(i);
     }
     const cell = document.createElement("div");
     cell.append(button);
     const history = histories[i];
-    if (history?.options.length > 1) {
+    if (selected[i]) {
+      const trigger = document.createElement("button");
+      trigger.type = "button";
+      trigger.className = "sequence-choice-trigger secondary";
+      trigger.setAttribute("aria-haspopup", "dialog");
+      trigger.onclick = () => openChoices(i, trigger, false);
+      choiceButtons[i] = trigger;
+      cell.append(trigger);
+    } else if (history?.options.length > 1) {
       const picker = document.createElement("select");
       picker.setAttribute("aria-label", "分镜 " + (i + 1) + " 的成片版本");
       for (const option of history.options) picker.add(new Option(option.text, option.value));
@@ -456,14 +595,14 @@ function showClipSequence(ids, start, title = "分镜", histories = [], storageK
           try { localStorage.setItem(storageKey + ":" + i, ids[i]); } catch {}
         }
         button.querySelector("video").src = url(i) + "#t=0.01";
-        if (i === current) play(i);
+        if (i === current) loadClip(i);
         else { prepareNext(); update(); }
       };
       cell.append(badge);
     }
     strip.append(cell);
   }
-  replay.addEventListener("click", () => play(start), events);
+  replay.addEventListener("click", () => loadClip(start), events);
   download.addEventListener("click", async () => {
     const selected = mediaRange(start, end);
     const link = document.createElement("a");
@@ -499,7 +638,7 @@ function showClipSequence(ids, start, title = "分镜", histories = [], storageK
   }, events);
   $("sequence-controls").hidden = false;
   if (!inlineHost) dialog.showModal();
-  play(start);
+  loadClip(start, false);
   if (inlineHost) return () => {
     session.abort();
     leaveJunction?.();
@@ -519,6 +658,7 @@ function resetPreviewPlayer() {
   $("sequence-download").hidden = true;
   $("sequence-strip").replaceChildren();
   for (const video of [$("modal-video"), $("sequence-buffer")]) {
+    video.onloadedmetadata = null;
     video.pause();
     video.removeAttribute("src");
     video.load();
