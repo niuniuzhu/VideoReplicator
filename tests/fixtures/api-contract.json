@@ -4279,6 +4279,11 @@
       },
       "BatchPlan": {
         "properties": {
+          "deflicker": {
+            "type": "boolean",
+            "title": "Deflicker",
+            "default": true
+          },
           "resolution": {
             "type": "string",
             "enum": [
@@ -4772,6 +4777,11 @@
       },
       "MVVideoOptions": {
         "properties": {
+          "deflicker": {
+            "type": "boolean",
+            "title": "Deflicker",
+            "default": true
+          },
           "resolution": {
             "type": "string",
             "enum": [

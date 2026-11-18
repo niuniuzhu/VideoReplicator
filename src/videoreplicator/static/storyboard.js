@@ -126,6 +126,7 @@ function saveStoryLocation() {
   history.replaceState(null,"","#video/" + state.video.id + "?" + params);
 }
 function showStoryTab(tab) {
+  if (tab !== "text") $("rewrite-brief").open = false;
   if (rewrite.tab === "assets" && tab !== "assets") leaveAssetPage();
   rewrite.tab = tab;
   for (const name of ["text","assets","boards"]) {

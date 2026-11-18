@@ -195,7 +195,7 @@ function choose(file) {
   state.file = file;
   $("file-title").textContent = file.name;
   $("file-hint").textContent =
-    `${(file.size / 1048576).toFixed(1)} MB · 点击可更换文件`;
+    `${formatFileSize(file.size)} · 点击可更换文件`;
   clearImportError();
 }
 $("dropzone").onclick = () => $("video-file").click();
@@ -392,14 +392,14 @@ function renderLibrary() {
       ? items
           .map(
             (v) =>
-              `<article class="video-card">${thumbnail(v)}<div class="card-body"><div class="card-head">${badge(v.analysis_status)}<span class="muted">${time(v.duration)}</span></div><a class="video-name" href="#video/${esc(v.id)}">${esc(v.name)}</a><p class="video-sub">${v.source === "local" ? "本地上传" : "链接导入"} · ${date(v.created_at)}</p>${videoActions(v)}</div></article>`,
+              `<article class="video-card">${thumbnail(v)}<div class="card-body"><div class="card-head">${badge(v.analysis_status)}<span class="muted">${time(v.duration)}</span></div><a class="video-name" href="#video/${esc(v.id)}">${esc(v.name)}</a><p class="video-sub">${formatFileSize(v.size)} · ${v.source === "local" ? "本地上传" : "链接导入"} · ${date(v.created_at)}</p>${videoActions(v)}</div></article>`,
           )
           .join("")
       : `<div class="list-head"><span>视频</span><span>添加时间</span><span>分析状态</span><span></span></div>` +
         items
           .map(
             (v) =>
-              `<article class="video-row"><div class="video-main">${thumbnail(v)}<div><a class="video-name" href="#video/${esc(v.id)}">${esc(v.name)}</a><div class="video-sub">${time(v.duration)} · ${(v.size / 1048576).toFixed(1)} MB · ${v.source === "local" ? "本地上传" : "链接导入"}</div></div></div><div class="video-time">${date(v.created_at)}<div>${v.round_count} 轮分析</div></div>${badge(v.analysis_status)}${videoActions(v)}</article>`,
+              `<article class="video-row"><div class="video-main">${thumbnail(v)}<div><a class="video-name" href="#video/${esc(v.id)}">${esc(v.name)}</a><div class="video-sub">${time(v.duration)} · ${formatFileSize(v.size)} · ${v.source === "local" ? "本地上传" : "链接导入"}</div></div></div><div class="video-time">${date(v.created_at)}<div>${v.round_count} 轮分析</div></div>${badge(v.analysis_status)}${videoActions(v)}</article>`,
           )
           .join("");
   $("page-info").textContent =
@@ -527,7 +527,7 @@ async function route() {
     else if (state.view === "mv") await window.openMVView(hash);
     else if (state.view === "calls") {
       const params = new URLSearchParams(hash.split("?")[1]);
-      const scope = ["job_id", "round_id", "mv_record_id"].find(key => params.has(key)) || "job_id";
+      const scope = ["job_id", "round_id", "mv_record_id"].find(key => params.has(key)) || (["mv_record_id","round_id"].includes(params.get("scope")) ? params.get("scope") : "job_id");
       $("call-scope").value = scope;
       $("call-owner").value = params.get(scope) || "";
       $("call-status").value = params.get("status") || "";
@@ -540,7 +540,12 @@ async function route() {
       state.video = video;
       state.round = null;
       state.detailSignature = null;
-      $("detail-title").textContent = video.name;
+      const extension = video.name.match(/\.[^.]+$/)?.[0] || "";
+      const suffix = document.createElement("span");
+      suffix.style.whiteSpace = "nowrap";
+      suffix.textContent = extension;
+      $("detail-title").replaceChildren(video.name.slice(0, video.name.length-extension.length).replace(/_/g,"_​"), suffix);
+      $("detail-title").title = video.name;
       $("detail-meta").textContent =
         `${time(video.duration)} · ${video.width} × ${video.height} · ${date(video.created_at)}`;
       $("detail-preview").src = "/api/videos/" + video.id + "/preview";
@@ -806,22 +811,31 @@ function renderCalls(target, data, filtered = false) {
       }),
   });
 }
+function formatFileSize(bytes) {
+  if (bytes < 1024) return bytes + " B";
+  if (bytes < 1048576) return (bytes / 1024).toFixed(1) + " KB";
+  return (bytes / 1048576).toFixed(1) + " MB";
+}
 const callSources = new Map();
 let callsSequence = 0;
+$("clear-owner").onclick = () => { $("call-owner").value = ""; $("call-owner").focus(); $("call-filter").requestSubmit(); };
 $("call-filter").onsubmit = event => {
   event.preventDefault();
   const params = new URLSearchParams();
   const owner = $("call-owner").value.trim();
   if (owner) params.set($("call-scope").value, owner);
+  else if ($("call-scope").value !== "job_id") params.set("scope",$("call-scope").value);
   if ($("call-status").value) params.set("status", $("call-status").value);
   location.hash = "calls" + (params.size ? "?" + params : "");
 };
 $("call-expand-polls").onchange = () => { state.callPage = 1; return action(null, refreshCalls); };
 async function refreshCalls(background = false) {
   const sequence = ++callsSequence;
+  $("call-owner-error").hidden = true;
   const hash = location.hash;
   const params = new URLSearchParams(hash.split("?")[1]);
   params.set("page", state.callPage);
+  params.delete("scope");
   params.set("fold_polls", !$("call-expand-polls").checked);
   const feedback = $("calls-feedback");
   if (!background) {
@@ -837,7 +851,9 @@ async function refreshCalls(background = false) {
     data = await api("/calls?" + params);
   } catch (error) {
     if (sequence !== callsSequence || location.hash !== hash) return;
-    const message = "无法更新调用记录。可点击「刷新调用记录」重试。" + error.message;
+    const missing = !!$("call-owner").value && (error.status === 404 || error.message.includes("找不到"));
+    $("call-owner-error").hidden = !missing;
+    const message = missing ? "未找到对应记录，请检查 ID 或关联范围。" : "无法更新调用记录。可点击「刷新调用记录」重试。" + error.message;
     if (feedback.textContent !== message) feedback.textContent = message;
     feedback.classList.add("is-error");
     feedback.hidden = false;
@@ -872,7 +888,8 @@ async function refreshCalls(background = false) {
   const filtered = ["status", "job_id", "round_id", "mv_record_id"].some(key => params.has(key));
   renderCalls($("all-calls"), data, filtered);
   $("clear-call-filter").hidden = !filtered || !!data.items.length;
-  $("call-info").textContent = `共 ${data.total} 次调用` + (data.visible_total < data.total ? ` · 折叠后 ${data.visible_total} 条` : "");
+  const ownerFilter = ["job_id", "round_id", "mv_record_id"].some(key => params.has(key));
+  $("call-info").textContent = (!ownerFilter ? "所有来源 · " : "") + `共 ${data.total} 次调用` + (data.visible_total < data.total ? ` · 折叠后 ${data.visible_total} 条` : "");
   $("call-page-number").textContent = `${data.page} / ${data.pages}`;
   $("call-prev").disabled = data.page <= 1;
   $("call-next").disabled = data.page >= data.pages;

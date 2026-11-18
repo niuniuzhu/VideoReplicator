@@ -180,14 +180,14 @@ def create_app(config_path="config.toml", start_worker=True):
         directory.mkdir(exist_ok=True)
         return process_lock(directory / (kind + "-" + hashlib.sha256(content).hexdigest() + ".lock"))
 
-    @app.post("/api/mv/storyboard")
+    @app.post("/api/mv/storyboard", tags=["MV 制作"])
     def mv_storyboard(body: MVInput, request: Request):
         with submission_lock("mv", body.model_dump_json().encode()) as acquired:
             if not acquired:
                 raise ValueError("相同素材和设置的 MV 分镜正在生成")
             return generate_version(None, body, request)
 
-    @app.post("/api/mv/direction")
+    @app.post("/api/mv/direction", tags=["MV 制作"])
     def mv_direction(body: MVDirectionInput, request: Request) -> MVDirection:
         current = Config(config.path)
         owner = body.record_id or identifier("mv")
@@ -243,34 +243,35 @@ def create_app(config_path="config.toml", start_worker=True):
                 mv_records_store.fail_operation(store, trace, config.redact(str(exc))[:1000])
                 raise
 
-    @app.get("/api/mv/records/{record_id}/operations")
+    @app.get("/api/mv/records/{record_id}/operations", tags=["MV 制作"])
     def mv_operations(record_id: str):
         return mv_records_store.operations(service.store, record_id)
 
-    @app.get("/api/mv/records")
+    @app.get("/api/mv/records", tags=["MV 制作"])
     def mv_records():
         return mv_records_store.list_records(service.store)
 
-    @app.get("/api/mv/records/{record_id}")
+    @app.get("/api/mv/records/{record_id}", tags=["MV 制作"])
     def mv_record(record_id: str, version: int | None = Query(default=None, ge=1)):
         return {**mv_records_store.get_record(service.store, record_id, version),
                 "operations": mv_records_store.operations(service.store, record_id)}
 
-    @app.post("/api/mv/records/{record_id}/versions")
+    @app.post("/api/mv/records/{record_id}/versions", tags=["MV 制作"])
     def new_mv_version(record_id: str, body: MVInput, request: Request):
         mv_records_store.require_record(service.store, record_id)
         return generate_version(record_id, body, request)
 
-    @app.delete("/api/mv/records/{record_id}/versions/{version}")
+    @app.delete("/api/mv/records/{record_id}/versions/{version}", tags=["MV 制作"])
     def delete_mv_version(record_id: str, version: int, delete_if_last: bool = False):
         return mv_records_store.delete_record(service.store, record_id, version=version, delete_if_last=delete_if_last)
 
-    @app.post("/api/mv/records/{record_id}/versions/{version}/clips/{clip_index}/videos", status_code=202)
+    @app.post("/api/mv/records/{record_id}/versions/{version}/clips/{clip_index}/videos", status_code=202, tags=["MV 制作"])
     def generate_mv_video(record_id: str, version: int, clip_index: int, body: MVVideoOptions):
         current = Config(config.path)
         settings = current.model("video")
         request = {"mv_record_id": record_id, "version": version, "clip_index": clip_index,
-                   "base_url": settings["base_url"].rstrip("/"), "resolution": body.resolution, "ratio": body.ratio}
+                   "base_url": settings["base_url"].rstrip("/"), "resolution": body.resolution,
+                   "ratio": body.ratio, "deflicker": body.deflicker}
         if body.source_job_id:
             source = service.store.job(body.source_job_id)
             previous = source["request"]
@@ -329,31 +330,31 @@ def create_app(config_path="config.toml", start_worker=True):
     take_path = clip_path + "/videos/{job_id}"
     batch_path = "/api/mv/records/{record_id}/versions/{version}/batch"
 
-    @app.get(batch_path)
+    @app.get(batch_path, tags=["MV 制作"])
     def get_batch(record_id: str, version: int):
         return mv_batch.view(service.store, record_id, version)
 
-    @app.post(batch_path)
+    @app.post(batch_path, tags=["MV 制作"])
     def start_batch(record_id: str, version: int, body: mv_batch.BatchPlan):
         mv_batch.start(service.store, record_id, version, body)
         return mv_batch.view(service.store, record_id, version)
 
-    @app.post(batch_path + "/{run_id}/resume")
+    @app.post(batch_path + "/{run_id}/resume", tags=["MV 制作"])
     def resume_batch(record_id: str, version: int, run_id: str):
         mv_batch.resume(service.store, record_id, version, run_id)
         return mv_batch.view(service.store, record_id, version)
 
-    @app.put("/api/mv/records/{record_id}/versions/{version}/images/{slot}")
+    @app.put("/api/mv/records/{record_id}/versions/{version}/images/{slot}", tags=["MV 制作"])
     def replace_mv_board_image(record_id: str, version: int, slot: int, body: BoardImageReplacement):
         return mv_records_store.replace_board_image(service.store, record_id, version, slot, body,
                                                     Config(config.path).app.max_model_file_mb)
 
-    @app.get(take_path + "/upscale")
+    @app.get(take_path + "/upscale", tags=["MV 制作"])
     def preview_mv_upscale(record_id: str, version: int, clip_index: int, job_id: str,
                            scale: float | None = Query(default=None, ge=0.5, le=8)):
         return mv_records_store.upscale_spec(service.store, config.app, record_id, version, clip_index, job_id, scale)
 
-    @app.post(take_path + "/upscale", status_code=202)
+    @app.post(take_path + "/upscale", status_code=202, tags=["MV 制作"])
     def upscale_mv_take(record_id: str, version: int, clip_index: int, job_id: str,
                         scale: float | None = Query(default=None, ge=0.5, le=8)):
         current = Config(config.path)
@@ -361,25 +362,25 @@ def create_app(config_path="config.toml", start_worker=True):
         return service.store.enqueue("video_generation", {"mv_record_id": record_id, "version": version,
             "clip_index": clip_index, "upscale_of": job_id, "base_url": current.model("video")["base_url"].rstrip("/"), **spec})
 
-    @app.put(take_path + "/sequence-quality/{video_id}")
+    @app.put(take_path + "/sequence-quality/{video_id}", tags=["MV 制作"])
     def set_mv_sequence_quality(record_id: str, version: int, clip_index: int, job_id: str, video_id: str):
         return mv_records_store.set_sequence_video(service.store, record_id, version, clip_index, job_id, video_id)
 
-    @app.put(clip_path)
+    @app.put(clip_path, tags=["MV 制作"])
     def edit_mv_clip(record_id: str, version: int, clip_index: int, body: ClipEdit):
         return mv_records_store.edit_clip(service.store, record_id, version, clip_index, body,
                                           Config(config.path).app.max_model_file_mb)
 
-    @app.post(clip_path + "/adopt/{job_id}")
+    @app.post(clip_path + "/adopt/{job_id}", tags=["MV 制作"])
     def adopt_mv_video(record_id: str, version: int, clip_index: int, job_id: str, request: Request):
         return mv_records_store.adopt_video(service.store, record_id, version, clip_index, job_id,
                                             expected=request.headers.get("X-Previous-Video"))
 
-    @app.delete(clip_path + "/adopt/{job_id}")
+    @app.delete(clip_path + "/adopt/{job_id}", tags=["MV 制作"])
     def clear_mv_video_selection(record_id: str, version: int, clip_index: int, job_id: str):
         return mv_records_store.adopt_video(service.store, record_id, version, clip_index, job_id, clear=True)
 
-    @app.post(clip_path + "/rewrite")
+    @app.post(clip_path + "/rewrite", tags=["MV 制作"])
     def rewrite_mv_clip(record_id: str, version: int, clip_index: int, body: ClipRewrite, request: Request):
         board = mv_records_store.get_record(service.store, record_id, version)["snapshot"]
         def rewrite(folder):
@@ -388,7 +389,7 @@ def create_app(config_path="config.toml", start_worker=True):
             return {"prompt": prompt}
         return run_operation(record_id, f"rewrite/{version}/{clip_index}", request, rewrite)
 
-    @app.post("/api/mv/records/{record_id}/versions/{version}/listening")
+    @app.post("/api/mv/records/{record_id}/versions/{version}/listening", tags=["MV 制作"])
     def regenerate_listening(record_id: str, version: int, request: Request):
         board = mv_records_store.get_record(service.store, record_id, version)["snapshot"]
         digest = board["song"]["url"].split("/")[-1]
@@ -400,48 +401,48 @@ def create_app(config_path="config.toml", start_worker=True):
             return report
         return run_operation(record_id, f"listening/{version}", request, analyze)
 
-    @app.get("/api/mv/records/{record_id}/versions/{version}/listening/{number}")
+    @app.get("/api/mv/records/{record_id}/versions/{version}/listening/{number}", tags=["MV 制作"])
     def view_listening(record_id: str, version: int, number: int):
         board = mv_records_store.get_record(service.store, record_id, version)["snapshot"]
         if number not in board["listening_versions"]:
             raise KeyError("听感版本不存在")
         return mv_records_store.saved_analysis(service.store.root, board["song"]["url"].split("/")[-1], number)
 
-    @app.get("/api/mv/records/{record_id}/frame-sources")
+    @app.get("/api/mv/records/{record_id}/frame-sources", tags=["MV 制作"])
     def frame_sources(record_id: str):
         return mv_records_store.frame_sources(service.store, record_id)
 
-    @app.get("/api/mv/records/{record_id}/frame-sources/{job_id}/{edge}")
+    @app.get("/api/mv/records/{record_id}/frame-sources/{job_id}/{edge}", tags=["MV 制作"])
     def preview_frame(record_id: str, job_id: str, edge: Literal["first_frame", "last_frame"], thumbnail: bool = False):
         _, data = mv_records_store.extract_frame(service.store, config.app, record_id, job_id, edge, thumbnail=thumbnail)
         if thumbnail:
             return Response(data, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"})
         return Response(data, media_type="image/png", headers={"Cache-Control": "no-store"})
 
-    @app.get("/api/mv/records/{record_id}/versions/{version}/videos")
+    @app.get("/api/mv/records/{record_id}/versions/{version}/videos", tags=["MV 制作"])
     def mv_videos(record_id: str, version: int):
         return mv_records_store.video_jobs(service.store, record_id, version)
 
-    @app.delete("/api/mv/records/{record_id}/versions/{version}/clips/{clip_index}/videos/{job_id}")
+    @app.delete("/api/mv/records/{record_id}/versions/{version}/clips/{clip_index}/videos/{job_id}", tags=["MV 制作"])
     def delete_mv_video(record_id: str, version: int, clip_index: int, job_id: str):
         return mv_records_store.delete_clip_video(service.store, record_id, version, clip_index, job_id)
 
-    @app.patch("/api/mv/records/{record_id}")
+    @app.patch("/api/mv/records/{record_id}", tags=["MV 制作"])
     def rename_mv_record(record_id: str, body: MVName, request: Request):
         previous = request.headers.get("X-Previous-Name")
         return mv_records_store.rename_record(service.store, record_id, body.name,
                                               expected=unquote(previous) if previous is not None else None)
 
-    @app.delete("/api/mv/records/{record_id}")
+    @app.delete("/api/mv/records/{record_id}", tags=["MV 制作"])
     def delete_mv_record(record_id: str):
         return mv_records_store.delete_record(service.store, record_id)
 
-    @app.get("/api/mv/records/{record_id}/media/{digest}")
+    @app.get("/api/mv/records/{record_id}/media/{digest}", tags=["MV 制作"])
     def mv_media(record_id: str, digest: str):
         mime, content = mv_records_store.get_media(service.store, record_id, digest)
         return Response(content, media_type=mime)
 
-    @app.get("/api/status")
+    @app.get("/api/status", tags=["工作空间"])
     def status():
         current = Config(config.path)
         models = {}
@@ -454,35 +455,35 @@ def create_app(config_path="config.toml", start_worker=True):
                                 "error": current.redact(str(exc))}
         return {"models": models, "limits": current.app.model_dump(exclude={"data_dir", "ffmpeg", "ffprobe"})}
 
-    @app.get("/api/records")
+    @app.get("/api/records", tags=["工作空间"])
     def records(kind: str | None = None, parent_id: str | None = None):
         return service.store.list(kind, parent_id)
 
-    @app.get("/api/videos")
+    @app.get("/api/videos", tags=["视频库"])
     def videos(page: int = Query(1, ge=1), page_size: int = Query(12, ge=1, le=48)):
         return service.store.video_page(page, page_size)
 
-    @app.get("/api/videos/{video_id}/rounds")
+    @app.get("/api/videos/{video_id}/rounds", tags=["视频分析"])
     def rounds(video_id: str):
         return service.store.rounds(video_id)
 
-    @app.get("/api/rounds/{job_id}")
+    @app.get("/api/rounds/{job_id}", tags=["视频分析"])
     def round_detail(job_id: str):
         return service.round_detail(job_id)
 
-    @app.post("/api/rounds/{job_id}/continue", status_code=202)
+    @app.post("/api/rounds/{job_id}/continue", status_code=202, tags=["视频分析"])
     def continue_round(job_id: str):
         return service.store.resume_round(job_id)
 
-    @app.delete("/api/rounds/{job_id}")
+    @app.delete("/api/rounds/{job_id}", tags=["视频分析"])
     def delete_round(job_id: str):
         return service.delete("round", job_id)
 
-    @app.delete("/api/videos/{video_id}")
+    @app.delete("/api/videos/{video_id}", tags=["视频库"])
     def delete_video(video_id: str):
         return service.delete("video", video_id)
 
-    @app.get("/api/calls")
+    @app.get("/api/calls", tags=["调用记录"])
     def calls(job_id: str | None = None, page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100),
               round_id: str | None = None, mv_record_id: str | None = None, fold_polls: bool = False,
               status: Literal["running", "failed", "succeeded", "interrupted"] | None = None):
@@ -490,11 +491,11 @@ def create_app(config_path="config.toml", start_worker=True):
             raise ValueError("一次只能筛选一个任务、轮次或 MV 记录")
         return service.store.calls(job_id, page, page_size, round_id=round_id, mv_record_id=mv_record_id, status=status, fold_polls=fold_polls)
 
-    @app.get("/api/rounds/{job_id}/calls")
+    @app.get("/api/rounds/{job_id}/calls", tags=["调用记录"])
     def round_calls(job_id: str, page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100)):
         return service.store.calls(page=page, page_size=page_size, round_id=job_id)
 
-    @app.get("/api/jobs/{job_id}/calls/{call_id}")
+    @app.get("/api/jobs/{job_id}/calls/{call_id}", tags=["调用记录"], summary="查看模型调用详情")
     def call_detail(job_id: str, call_id: str):
         folder = service.store.call_folder(job_id)
         if not call_id.startswith("call_") or not call_id[5:].isalnum():
@@ -504,7 +505,7 @@ def create_app(config_path="config.toml", start_worker=True):
             raise KeyError("调用记录不存在")
         return service.store.call_state(folder, read_json(path))
 
-    @app.get("/api/videos/{video_id}/cover")
+    @app.get("/api/videos/{video_id}/cover", tags=["视频库"])
     def cover(video_id: str):
         video = service.store.get(video_id, "video")
         path = service.store.resolve(f"videos/{video_id}/cover.jpg")
@@ -517,7 +518,7 @@ def create_app(config_path="config.toml", start_worker=True):
                 temporary.unlink(missing_ok=True)
         return FileResponse(path, media_type="image/jpeg")
 
-    @app.get("/api/records/{record_id}")
+    @app.get("/api/records/{record_id}", tags=["工作空间"])
     def record(record_id: str):
         result = service.store.get(record_id)
         if result["kind"] == "storyboard":
@@ -525,13 +526,13 @@ def create_app(config_path="config.toml", start_worker=True):
             result["h3_prompts"] = [h3_prompt(c, templates) for c in result["result"]["clips"]]
         return result
 
-    @app.post("/api/videos/url", status_code=202)
+    @app.post("/api/videos/url", status_code=202, tags=["视频库"])
     def import_url(body: URLInput):
         if not media.is_video_url(body.url):
             raise ValueError("只支持 HTTP(S) 视频直链")
         return service.store.enqueue("import", {"url": body.url})
 
-    @app.post("/api/videos/upload", status_code=202)
+    @app.post("/api/videos/upload", status_code=202, tags=["视频库"])
     async def upload(request: Request):
         # Raw streamed upload bounds memory/disk before multipart parsing could spool a large file.
         folder = service.store.root / "uploads"
@@ -556,55 +557,55 @@ def create_app(config_path="config.toml", start_worker=True):
             path.unlink(missing_ok=True)
             raise
 
-    @app.get("/api/videos/{video_id}/preview")
+    @app.get("/api/videos/{video_id}/preview", tags=["视频库"])
     def preview(video_id: str):
         video = service.store.get(video_id, "video")
         return FileResponse(service.store.resolve(video["preview"]), media_type="video/mp4")
 
-    @app.get("/api/analyses/{analysis_id}/frames/{index}")
+    @app.get("/api/analyses/{analysis_id}/frames/{index}", tags=["视频分析"])
     def keyframe(analysis_id: str, index: int):
         frames = service.store.get(analysis_id, "analysis").get("keyframes", [])
         if not 0 <= index < len(frames):
             raise KeyError("关键帧不存在")
         return FileResponse(service.store.resolve(frames[index]["path"]), media_type="image/jpeg")
 
-    @app.post("/api/analyses", status_code=202)
+    @app.post("/api/analyses", status_code=202, tags=["视频分析"])
     def analyze(body: AnalysisInput):
         return service.enqueue_analysis(body.video_id)
 
-    @app.post("/api/stories", status_code=202)
+    @app.post("/api/stories", status_code=202, tags=["故事与资产"])
     def create_story(body: RewriteInput):
         return service.enqueue_story(body.analysis_id, body.instruction, body.target_duration)
 
-    @app.get("/api/analyses/{analysis_id}/stories")
+    @app.get("/api/analyses/{analysis_id}/stories", tags=["故事与资产"])
     def story_history(analysis_id: str):
         return {"stories": service.store.list("story", analysis_id), "jobs": service.store.child_jobs(analysis_id, "story")}
 
-    @app.delete("/api/stories/{story_id}")
+    @app.delete("/api/stories/{story_id}", tags=["故事与资产"])
     def delete_story(story_id: str):
         return service.delete("story", story_id)
 
-    @app.post("/api/stories/{story_id}/assets/{index}/select/{image_id}")
+    @app.post("/api/stories/{story_id}/assets/{index}/select/{image_id}", tags=["故事与资产"])
     def select_image(story_id: str, index: int, image_id: str):
         return service.store.select_image(story_id, index, image_id)
 
-    @app.delete("/api/stories/{story_id}/assets/{index}/select/{image_id}")
+    @app.delete("/api/stories/{story_id}/assets/{index}/select/{image_id}", tags=["故事与资产"])
     def deselect_image(story_id: str, index: int, image_id: str):
         return service.store.deselect_image(story_id, index, image_id)
 
-    @app.post("/api/stories/{story_id}/assets/{index}/groups/{group_id}/select")
+    @app.post("/api/stories/{story_id}/assets/{index}/groups/{group_id}/select", tags=["故事与资产"])
     def select_group(story_id: str, index: int, group_id: str):
         return service.store.select_scene_group(story_id, index, group_id)
 
-    @app.delete("/api/stories/{story_id}/assets/{index}/groups/{group_id}/select")
+    @app.delete("/api/stories/{story_id}/assets/{index}/groups/{group_id}/select", tags=["故事与资产"])
     def deselect_group(story_id: str, index: int, group_id: str):
         return service.store.select_scene_group(story_id, index, group_id, deselect=True)
 
-    @app.delete("/api/scene-groups/{group_id}")
+    @app.delete("/api/scene-groups/{group_id}", tags=["故事与资产"])
     def delete_group(group_id: str):
         return service.delete("scene_group", group_id)
 
-    @app.get("/api/stories/{story_id}/workspace")
+    @app.get("/api/stories/{story_id}/workspace", tags=["故事与资产"])
     def story_workspace(story_id: str):
         story = service.store.get(story_id, "story")
         try:
@@ -619,59 +620,59 @@ def create_app(config_path="config.toml", start_worker=True):
                 "video_jobs": service.store.child_jobs(story_id, "video_generation"),
                 "boards": service.store.board_versions(story_id)}
 
-    @app.post("/api/stories/{story_id}/storyboards", status_code=202)
+    @app.post("/api/stories/{story_id}/storyboards", status_code=202, tags=["故事与资产"])
     def storyboard_from_story(story_id: str):
         return service.enqueue_from_story(story_id)
 
-    @app.post("/api/stories/{story_id}/assets/{index}", status_code=202)
+    @app.post("/api/stories/{story_id}/assets/{index}", status_code=202, tags=["故事与资产"])
     def asset_from_story(story_id: str, index: int, view: int | None = Query(None, ge=0, le=2),
                          source_group: str | None = None, quality: Literal["low", "medium", "high"] | None = None):
         return service.enqueue_from_story(story_id, index, view, source_group, quality=quality)
 
-    @app.delete("/api/assets/{asset_id}")
+    @app.delete("/api/assets/{asset_id}", tags=["故事与资产"])
     def delete_asset(asset_id: str):
         return service.delete("asset", asset_id)
 
-    @app.post("/api/assets/{asset_id}/edits", status_code=202)
+    @app.post("/api/assets/{asset_id}/edits", status_code=202, tags=["故事与资产"])
     def edit_asset(asset_id: str, body: AssetEditInput):
         return service.enqueue_asset_edit(asset_id, **body.model_dump())
 
-    @app.get("/api/assets/{asset_id}/image")
+    @app.get("/api/assets/{asset_id}/image", tags=["故事与资产"])
     def asset_image(asset_id: str):
         asset = service.store.get(asset_id, "asset")
         return FileResponse(service.store.resolve(asset["path"]), media_type="image/png")
 
-    @app.post("/api/records/{record_id}/revisions", status_code=201)
+    @app.post("/api/records/{record_id}/revisions", status_code=201, tags=["故事与资产"])
     async def edit(record_id: str, request: Request):
         return service.edit(record_id, await request.json())
 
-    @app.get("/api/jobs")
+    @app.get("/api/jobs", tags=["任务"])
     def jobs():
         return service.store.jobs()
 
-    @app.get("/api/jobs/{job_id}")
+    @app.get("/api/jobs/{job_id}", tags=["任务"])
     def job(job_id: str):
         return service.store.job(job_id)
 
-    @app.post("/api/jobs/{job_id}/retry", status_code=202)
+    @app.post("/api/jobs/{job_id}/retry", status_code=202, tags=["任务"])
     def retry(job_id: str):
         return service.retry(job_id)
 
-    @app.post("/api/jobs/{job_id}/resume-query", status_code=202)
+    @app.post("/api/jobs/{job_id}/resume-query", status_code=202, tags=["任务"])
     def resume_video_query(job_id: str):
         return service.store.resume_video_query(job_id)
 
-    @app.post("/api/jobs/{job_id}/cancel", status_code=202)
+    @app.post("/api/jobs/{job_id}/cancel", status_code=202, tags=["任务"], summary="取消视频生成任务")
     def cancel_video(job_id: str):
         return service.store.request_video_cancel(job_id)
 
-    @app.get("/api/jobs/{job_id}/artifacts")
+    @app.get("/api/jobs/{job_id}/artifacts", tags=["任务"])
     def artifacts(job_id: str):
         service.store.job(job_id)
         folder = service.store.root / "jobs" / job_id
         return [p.name for p in folder.glob("*.json")]
 
-    @app.get("/api/jobs/{job_id}/artifacts/{filename}")
+    @app.get("/api/jobs/{job_id}/artifacts/{filename}", tags=["任务"])
     def artifact(job_id: str, filename: str):
         service.store.job(job_id)
         if Path(filename).name != filename or not filename.endswith(".json"):
@@ -681,14 +682,14 @@ def create_app(config_path="config.toml", start_worker=True):
             raise KeyError("文件不存在")
         return FileResponse(path, media_type="application/json", filename=filename)
 
-    @app.get("/api/storyboards/{record_id}/export")
+    @app.get("/api/storyboards/{record_id}/export", tags=["故事与资产"])
     def export(record_id: str, format: str = "markdown"):
         text = service.export(record_id, format)
         extension = {"markdown": "md", "json": "json", "txt": "txt"}[format]
         return Response(text, media_type="application/json" if format == "json" else "text/plain",
                         headers={"Content-Disposition": f'attachment; filename="{record_id}.{extension}"'})
 
-    @app.post("/api/storyboards/{board_id}/clips/{clip_index}/videos", status_code=202)
+    @app.post("/api/storyboards/{board_id}/clips/{clip_index}/videos", status_code=202, tags=["故事与资产"])
     def generate_clip_video(board_id: str, clip_index: int):
         return service.enqueue_video(board_id, clip_index)
 
@@ -713,7 +714,7 @@ def create_app(config_path="config.toml", start_worker=True):
     junction_lock = Lock()
     cached_junction = None
 
-    @app.post("/api/videos/junction-preview")
+    @app.post("/api/videos/junction-preview", tags=["视频库"])
     def preview_junction(job_ids: tuple[str, str]):
         nonlocal cached_junction
         paths = sequence_clips(job_ids)
@@ -725,7 +726,7 @@ def create_app(config_path="config.toml", start_worker=True):
             _, data, gap = cached_junction
         return Response(data, media_type="video/mp4", headers={"X-Junction-Gap-Ms": f"{gap:.3f}", "Cache-Control": "no-store"})
 
-    @app.post("/api/videos/export-sequence")
+    @app.post("/api/videos/export-sequence", tags=["视频库"])
     def export_sequence(job_ids: list[str]):
         paths = sequence_clips(job_ids)
         temp = TemporaryDirectory(dir=service.store.root)
@@ -740,7 +741,7 @@ def create_app(config_path="config.toml", start_worker=True):
             temp.cleanup()
             raise
 
-    @app.get("/api/jobs/{job_id}/video")
+    @app.get("/api/jobs/{job_id}/video", tags=["任务"])
     def download_generated_video(job_id: str, preview: bool = False):
         request, path = generated_video(job_id)
         clip = request["clip_index"] + 1

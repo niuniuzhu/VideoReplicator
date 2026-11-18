@@ -485,7 +485,7 @@ window.openMVView = async hash => {
   get("title").textContent = id ? "MV 制作" : "新建 MV";
   get("edit-name").hidden = true;
   get("name-editor").hidden = true;
-  generate.textContent = id ? "生成新版本分镜" : "生成分镜";
+  generate.textContent = id ? "生成新版本分镜" : "生成分镜方案";
   generate.disabled = !!id;
   get("analysis-new").disabled = false;
   composer.hidden = !!id;
@@ -622,7 +622,7 @@ async function generateStoryboard() {
   } finally {
     composer.inert = false;
     get("detail-tools").inert = false;
-    generate.textContent = currentRecord ? "生成新版本" : "生成分镜";
+    generate.textContent = currentRecord ? "生成新版本" : "生成分镜方案";
   }
 }
 generate.onclick = () => action(generate, () => currentRecord ? generateStoryboard()
@@ -630,6 +630,6 @@ generate.onclick = () => action(generate, () => currentRecord ? generateStoryboa
 document.addEventListener("vr-task-state", () => {
   if (currentRecord || generate.hasAttribute("aria-busy")) return;
   generate.disabled = browserTasks.has("mv-new");
-  generate.textContent = generate.disabled ? "正在生成分镜…" : "生成分镜";
+  generate.textContent = generate.disabled ? "正在生成分镜…" : "生成分镜方案";
 });
 audio.onerror = () => { get("feedback").textContent = "无法预览这首歌曲，请点击「更换歌曲」重新选择。"; };

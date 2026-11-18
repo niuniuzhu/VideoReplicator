@@ -1,3 +1,5 @@
+const drafts = new Map();
+
 export function openBatch(owner, version) {
   const trigger = document.getElementById("mv-batch");
   const hash = location.hash;
@@ -6,14 +8,17 @@ export function openBatch(owner, version) {
   const shots = $("shots");
   const shotTemplate = document.getElementById("mv-batch-shot-template").content.firstElementChild;
   $("output").append(document.getElementById("mv-output-options").content.cloneNode(true));
-  const outputFields = [$("resolution"), $("ratio")];
+  const outputFields = [$("resolution"), $("ratio"), $("deflicker")];
   const path = "/api/mv/records/" + encodeURIComponent(owner) + "/versions/" + version + "/batch";
+  const draftKey = owner + ":" + version;
   const close = () => dialog.close();
   $("close").onclick = close;
   window.addEventListener("hashchange", close, {once:true});
   dialog.onclose = () => {
     window.removeEventListener("hashchange", close);
     clearTimeout(timer);
+    if (editing && board && !busy) drafts.set(draftKey, {choices, resolution:$("resolution").value, ratio:$("ratio").value,
+      deflicker:$("deflicker").value === "true", run:board.run?.id, state:board.state});
     dialog.remove();
     if (location.hash === hash && trigger.isConnected) trigger.focus({preventScroll:true});
   };
@@ -46,7 +51,7 @@ export function openBatch(owner, version) {
     $("summary").textContent = editing ? count + " 镜待生成 · " + (choices.length-count) + " 镜跳过" :
       (board.state === "failed" ? "队列已暂停" : board.state === "done" ? "队列已完成" : "队列执行中") +
       " · 已生成 " + finished + "/" + count + (current >= 0 ? " · 分镜 " + (current+1) : "");
-    $("action").textContent = editing ? "开始生成" : board.state === "failed" ? "从当前镜继续" : board.state === "done" ? "新建队列" :
+    $("action").textContent = editing ? `生成 ${count} 段视频` : board.state === "failed" ? "从当前镜继续" : board.state === "done" ? "新建队列" :
       items[current]?.state === "waiting_source" ? "等待上一镜…" : "生成中…";
     $("action").disabled = busy || (editing ? !count : board.state === "running");
     for (const field of outputFields) field.disabled = busy || !editing;
@@ -83,11 +88,13 @@ export function openBatch(owner, version) {
     }
   });
   function render() {
-    $("reset").hidden = editing || board.state !== "failed";
+    $("reset").hidden = !editing && board.state !== "failed";
+    $("reset").textContent = editing ? "重置选择" : "重新配置队列";
     $("project").textContent = board.name + " · 分镜方案 V" + version;
     $("output").hidden = false;
     $("resolution").value = board.run?.resolution || "720p";
     $("ratio").value = board.run?.ratio || "adaptive";
+    $("deflicker").value = String(board.run?.deflicker ?? true);
     $("motion-hint").hidden = !editing || board.shots.length < 2;
     shots.replaceChildren(...board.shots.map((shot, i) => {
       const row = shotTemplate.cloneNode(true);
@@ -120,10 +127,20 @@ export function openBatch(owner, version) {
     summary();
   }
   function load(data) {
+    const opening = !board;
     board = data;
-    if (board.run) {editing = false; choices = board.run.items;}
+    const saved = drafts.get(draftKey);
+    const restore = opening && saved && saved.run === board.run?.id && saved.state === board.state && saved.choices.length === board.shots.length;
+    drafts.delete(draftKey);
+    if (restore) { editing = true; choices = saved.choices; }
+    else if (board.run) {editing = false; choices = board.run.items;}
     else draft();
     render();
+    if (restore) {
+      $("resolution").value = saved.resolution;
+      $("ratio").value = saved.ratio;
+      $("deflicker").value = String(saved.deflicker);
+    }
   }
   async function refresh() {
     try {load(await request());}
@@ -137,6 +154,7 @@ export function openBatch(owner, version) {
     busy = true; clearTimeout(timer); summary(); shots.inert = true;
     try {
       load(editing ? await request("",{previous:board.run?.id || "",resolution:$("resolution").value,ratio:$("ratio").value,
+        deflicker:$("deflicker").value === "true",
         shots:choices.map((shot, i) => {
           if (!shot.generate) return {...shot, ending_seconds:0};
           if (shot.tail && !choices[i-1].generate && board.shots[i-1].active) {
@@ -152,7 +170,7 @@ export function openBatch(owner, version) {
     }
     finally {busy = false; shots.inert = false; summary();}
   };
-  $("reset").onclick = () => {draft(); render();};
+  $("reset").onclick = () => { drafts.delete(draftKey); draft(); render(); };
   void refresh();
 }
 

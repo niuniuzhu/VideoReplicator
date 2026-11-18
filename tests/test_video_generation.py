@@ -181,6 +181,7 @@ class VideoGenerationTest(unittest.TestCase):
             self.transport = lambda request: next(responses)
             options = {"resolution":resolution, "ratio":ratio}
             if ids:
+                options["deflicker"] = False
                 options["first_frame"] = {"job_id":ids[0], "edge":"last_frame"}
                 options["last_frame"] = {"name":"end.png", "data":body["images"][0]}
                 preview = self.api.get(owner + "/frame-sources/" + ids[0] + "/last_frame")
@@ -197,6 +198,7 @@ class VideoGenerationTest(unittest.TestCase):
             self.assertEqual(self.requests[-1].url.path, "/v1/h3/music-video/jobs")
             self.assertNotIn("start", sent)
             self.assertNotIn("duration", sent)
+            self.assertIs(sent["deflicker"], options.get("deflicker", True))
             self.assertEqual((sent["resolution"], sent["ratio"], sent["seed"]), (resolution, ratio, "42"))
             audio_url = sent["content"][2]["audio_url"]["url"]
             self.assertTrue(audio_url.startswith("data:audio/wav;base64,"))
@@ -527,7 +529,7 @@ class VideoGenerationTest(unittest.TestCase):
         route = version + "/batch"
         take = self.api.post(version + "/clips/0/videos", json={}).json()
         self.store.update_job(take["id"], status="succeeded")
-        choices = {"resolution":"1080p","ratio":"9:16",
+        choices = {"resolution":"1080p","ratio":"9:16","deflicker":False,
                    "shots":[{"generate":False},{"generate":True,"tail":True},{"generate":True,"tail":True,"motion":True,"ending_seconds":2}]}
         invalid = {**choices, "shots":[{"generate":False},{"generate":False},choices["shots"][2]]}
         self.assertEqual(self.api.post(route, json=invalid).status_code, 400)
@@ -559,6 +561,7 @@ class VideoGenerationTest(unittest.TestCase):
             self.assertEqual(self.store.job(retried)["request"]["ending_seconds"], 2)
             for job in (second, third, retried):
                 request = self.store.job(job)["request"]
+                self.assertIs(request["deflicker"], False)
                 self.assertEqual((request["resolution"], request["ratio"]), ("1080p", "9:16"))
             self.store.update_job(retried,status="succeeded")
             step()

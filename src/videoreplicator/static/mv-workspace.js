@@ -234,7 +234,11 @@ export function createWorkspace(board, cards) {
         shotSummary.title = description;
       }
       row.dataset.description = description;
-      row.querySelector("time").textContent = formatClipTime(Math.floor(clip.start));
+      const caption = document.createElement("span");
+      caption.className = "mv-shot-caption";
+      caption.textContent = description.replace(/^[\d. ––-]+s?:\s*|<Picture \d+>/gi,"").trim() || description;
+      row.insertBefore(caption,row.lastElementChild);
+      row.querySelector("time").textContent = formatClipTime(clip.start);
       row.querySelector("time").title = formatClipTime(clip.start);
       row.onclick = () => {
         select(index);
@@ -248,7 +252,14 @@ export function createWorkspace(board, cards) {
       card.querySelector(".mv-inline-sequence").before(player);
       const excerpt = document.createElement("p");
       excerpt.className = "mv-desk-excerpt";
-      excerpt.textContent = prompt.querySelector("pre").textContent;
+      excerpt.textContent = description.replace(/^#+\s*/,"");
+      const reference = (clip.image_overrides?.[clip.picture] || board.images?.[clip.picture-1])?.url;
+      if (reference) {
+        const image = document.createElement("img");
+        image.alt = "本镜参考图";
+        image.src = reference;
+        excerpt.prepend(image);
+      }
       actions.before(excerpt);
       card.querySelector("[data-history]").addEventListener("change", update);
       card.addEventListener("previewresolution", update);

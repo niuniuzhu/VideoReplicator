@@ -139,13 +139,13 @@ function renderClipJobs(card, index, clip, history, updateJumpStatus) {
   const meta = latest?.request.remote_metadata || {};
   const queued = pending && (latest.status === "queued" || meta.remote_status === "queued" || latest.progress === "远端排队中");
   const stage = pending && !cancelling && !latest.request.retry_delay ? meta.stage : null;
-  const percent = stage === "sampling" && Number.isFinite(meta.progress_percent) && meta.progress_percent >= 0 && meta.progress_percent <= 100
+  const percent = (stage === "sampling" || stage === "deflickering") && Number.isFinite(meta.progress_percent) && meta.progress_percent >= 0 && meta.progress_percent <= 100
     ? Math.round(meta.progress_percent) + "%" : "";
   status.dataset.percent = percent;
   status.dataset.queued = String(queued);
   const steps = Number.isInteger(meta.current_step) && Number.isInteger(meta.total_steps) ? ` · ${meta.current_step}/${meta.total_steps} 步` : "";
   const phase = {preparing:"准备模型与输入", sampling:"采样中" + steps + (percent ? " · " + percent : ""),
-    decoding:"解码与帧处理", encoding:"正在编码"}[stage] ||
+    decoding:"解码与帧处理", deflickering:"去闪烁中" + (percent ? " · " + percent : ""), encoding:"正在编码"}[stage] ||
     (queued && !latest.request.retry_delay && Number.isInteger(meta.queue_ahead) ? (meta.queue_ahead === 0 ? "排队中 · 下一位" : "排队中 · 前方 " + meta.queue_ahead + " 个任务") : "");
   const jumpState = {queued:"排队中", running:"生成中", succeeded:"已生成", failed:"生成失败",
     interrupted:"任务中断", cancelled:"已取消"}[latest?.status] || "尚未生成";
@@ -260,6 +260,7 @@ function showVideoMetadata(details, request, saved) {
     ["总耗时", withUnit(metadata.total_seconds, "秒")], ["远端到期时间", localTime(metadata.expires_at)]
   ]) + group("实际生成参数", [
     ["分辨率", params.resolution ?? request.resolution], ["画面比例", (params.ratio ?? request.ratio) === "adaptive" ? "自适应" : params.ratio ?? request.ratio],
+    ["去闪烁", params.deflicker == null ? "" : params.deflicker ? "开启" : "关闭"],
     ["比例来源", sources[params.ratio_source] ?? params.ratio_source], ["画布尺寸", dimensions(params)],
     ["原曲起点", withUnit(params.start, "秒")], ["片段时长", withUnit(params.duration, "秒")],
     ["片尾延长", request.ending_seconds ? withUnit(request.ending_seconds, "秒") : ""],
@@ -283,12 +284,39 @@ function showVideoMetadata(details, request, saved) {
   details.querySelector(".mv-metadata-groups").innerHTML = groups;
 }
 
+function renderListening(target, text) {
+  target.replaceChildren();
+  for (const line of text.split(/\r?\n/)) {
+    const value = line.trim();
+    if (!value || /^-{3,}$/.test(value)) continue;
+    const title = /^#{1,6}\s+/.test(value);
+    const node = document.createElement(title ? "h4" : "p");
+    node.textContent = value.replace(/^#{1,6}\s+/, "").replace(/^[-*]\s+/, "• ").replace(/\*\*(.+?)\*\*/g,"$1");
+    target.append(node);
+  }
+  const headings = [...target.querySelectorAll("h4")];
+  if (headings.length < 2) return;
+  const label = document.createElement("label");
+  label.textContent = "跳到时间段 ";
+  const picker = document.createElement("select");
+  picker.add(new Option("选择时间段", ""));
+  headings.forEach((heading, i) => picker.add(new Option(heading.textContent, i)));
+  picker.onchange = () => {
+    if (!picker.value) return;
+    const heading = headings[Number(picker.value)];
+    heading.tabIndex = -1;
+    heading.focus();
+    heading.scrollIntoView({block:"center"});
+  };
+  label.append(picker);
+  target.prepend(label);
+}
 export function displayBoard(board, {tasks, currentOwner, nameBusy, refreshRecords, syncImages}) {
   closeBoardSequence?.();
   get("batch").onclick = () => openBatch(board.record_id, board.number);
   get("calls-link").href = callsHref("mv_record_id", board.record_id);
   get("listening").hidden = !board.music_listening;
-  get("listening-text").textContent = board.music_listening?.text || "";
+  renderListening(get("listening-text"), board.music_listening?.text || "");
   get("output").replaceChildren();
   get("jumps").options.length = 0;
   const path = "/mv/records/" + board.record_id + "/versions/" + board.number;
@@ -298,13 +326,13 @@ export function displayBoard(board, {tasks, currentOwner, nameBusy, refreshRecor
   analysisSelect.replaceChildren(...analysisNumbers.map(n => new Option("听感 V" + n, n)));
   if (!board.listening_version) analysisSelect.add(new Option("未使用听感", "0"));
   analysisSelect.value = String(board.listening_version || 0);
-  get("analysis-preview").textContent = board.music_listening?.text || "未使用听感";
+  renderListening(get("analysis-preview"), board.music_listening?.text || "未使用听感");
   analysisSelect.onchange = async () => {
     const n = analysisSelect.value;
     try {
       const report = n === "0" ? null : await api(path + "/listening/" + n);
       if (analysisSelect.value === n && get("analysis-new").onclick === analyzeHandler)
-        get("analysis-preview").textContent = report?.text || "未使用听感";
+        renderListening(get("analysis-preview"), report?.text || "未使用听感");
     } catch (error) { notice(error.message, true); }
   };
   const analyze = get("analysis-new");
@@ -315,7 +343,7 @@ export function displayBoard(board, {tasks, currentOwner, nameBusy, refreshRecor
     if (![...analysisSelect.options].some(o => o.value === String(report.version)))
       analysisSelect.add(new Option("听感 V" + report.version, report.version));
     analysisSelect.value = String(report.version);
-    get("analysis-preview").textContent = report.text;
+    renderListening(get("analysis-preview"), report.text);
     notice("听感已保存，可用于生成新版分镜。");
   });
   analyze.onclick = analyzeHandler;
@@ -469,7 +497,10 @@ export function displayBoard(board, {tasks, currentOwner, nameBusy, refreshRecor
     tray.hidden = true;
     tray.innerHTML = `<header><h4 id="mv-tray-title-${index}"></h4><button type="button" class="secondary">收起</button></header>
       <div id="mv-player-${index}" hidden><div class="video-player"><video playsinline preload="none" aria-label="${heading}成片"></video></div></div>
-      <div id="mv-read-${index}" hidden><pre class="h3-prompt"></pre></div>
+      <div id="mv-read-${index}" hidden><pre class="h3-prompt"></pre><button type="button" class="secondary" data-edit-default>编辑本镜默认提示词</button>
+        <form data-default-form hidden><label>本镜默认提示词<textarea required maxlength="20000"></textarea></label>
+        <button class="primary">保存默认提示词</button> <button type="button" class="secondary" data-dismiss>取消</button></form>
+        <span role="status" data-default-state></span></div>
       <div id="mv-details-${index}" class="mv-metadata" hidden><div class="mv-metadata-groups"></div></div>
       <div id="mv-inputs-${index}" class="mv-frame-history" hidden></div>
 
@@ -594,6 +625,13 @@ export function displayBoard(board, {tasks, currentOwner, nameBusy, refreshRecor
       const start = Number(clip.start);
       const end = Number(clip.end);
       attachTrackControls(player, start, end);
+      const enableSound = document.createElement("button");
+      enableSound.className = "text-button";
+      enableSound.textContent = "当前静音 · 开启声音";
+      enableSound.hidden = !player.muted;
+      enableSound.onclick = () => saveMediaVolume(mediaVolume.level, false);
+      player.addEventListener("volumechange", () => enableSound.hidden = !player.muted);
+      dialog.append(enableSound);
       const loading = document.createElement("p");
       loading.setAttribute("role", "status");
       loading.textContent = "正在读取原曲…";
@@ -663,14 +701,45 @@ export function displayBoard(board, {tasks, currentOwner, nameBusy, refreshRecor
       const versioned = [promptToggle, detailToggle, inputsToggle].includes(currentTrigger) && select.value;
       tray.querySelector("h4").textContent = heading + (versioned ? " · 成片 V" + (select.length - select.selectedIndex) : "") + " · " + title;
     }
+    const editDefault = promptPanel.querySelector("[data-edit-default]");
+    const form = promptPanel.querySelector("[data-default-form]");
+    const field = form.querySelector("textarea");
+    const feedback = promptPanel.querySelector("[data-default-state]");
+    let expectedEdit;
+    editDefault.onclick = () => {
+      expectedEdit = clip.edit_number || 0;
+      field.value = effectivePrompt(clip);
+      form.hidden = false;
+      editDefault.hidden = true;
+      feedback.textContent = "";
+      field.focus();
+    };
+    form.querySelector("[data-dismiss]").onclick = () => {
+      form.hidden = true;
+      editDefault.hidden = false;
+      editDefault.focus();
+    };
+    form.onsubmit = async event => {
+      event.preventDefault();
+      if (form.inert) return;
+      form.inert = true;
+      try {
+        const updated = await api(path + "/clips/" + index, {method:"PUT",headers:{"Content-Type":"application/json"},
+          body:JSON.stringify({expected:expectedEdit,prompt:field.value})});
+        syncClips[index](updated);
+        feedback.textContent = "已保存本镜默认提示词 R" + (1 + (updated.revisions?.length || 0));
+        form.querySelector("[data-dismiss]").onclick();
+      } catch (error) { feedback.textContent = error.message; }
+      finally { form.inert = false; }
+    };
     const displayedPrompt = () => select.value ? select.videoRequests?.get(select.value)?.clip_inputs?.prompt : effectivePrompt(clip);
     const updatePrompt = () => {
       const text = displayedPrompt();
       promptPanel.querySelector("pre").textContent = text ?? "此成片未保存提示词。";
       copy.disabled = !text;
       updatePanelTitle();
-      const excerpt = card.querySelector(".mv-desk-excerpt");
-      if (excerpt) excerpt.textContent = effectivePrompt(clip);
+
+
     };
     updatePrompt();
     const title = card.querySelector("h3");

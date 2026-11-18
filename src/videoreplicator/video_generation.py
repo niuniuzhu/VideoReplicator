@@ -153,7 +153,8 @@ def build_mv_request(store, request, app):
             else:
                 content.append({"type": kind, kind: {"url": url}})
     body = {"model": "H3_Multi_Reference_Music_Video", "content": content,
-            "resolution": request["resolution"], "ratio": request["ratio"]}
+            "resolution": request["resolution"], "ratio": request["ratio"],
+            "deflicker": request.get("deflicker", True)}
     seed = request.get("seed", snapshot.get("seed"))
     if seed:
         if int(seed) >= 2**64:

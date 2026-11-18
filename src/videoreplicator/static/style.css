@@ -1724,6 +1724,7 @@ dialog h2 {
 @media (max-width: 600px) {
   #scene-dialog { width: 100%; max-width: 100%; max-height: 100dvh; }
   #scene-groups { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  #scene-groups > :only-child { grid-column: 1 / -1; }
   .scene-group { overflow-wrap: anywhere; }
   .scene-group button.secondary { padding-inline: var(--space-2); white-space: normal; }
 }
@@ -2014,3 +2015,5 @@ h1, h2 { text-wrap: balance; }
   .story-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   #return-story-version { grid-column: 1 / -1; }
 }
+
+#sequence-controls.single-clip :is(.sequence-position,.sequence-filmstrip) { display:none; }

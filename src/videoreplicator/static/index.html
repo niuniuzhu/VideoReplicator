@@ -226,7 +226,7 @@
           <h1 id="mv-title" tabindex="-1">新建 MV</h1>
           <div id="mv-name-editor" hidden><input id="mv-name" maxlength="255" aria-label="记录名称" autocomplete="off" /></div>
           <div id="mv-detail-tools" class="mv-title-tools" hidden>
-            <button id="mv-batch" type="button" class="secondary" aria-haspopup="dialog">批量生成</button>
+            <button id="mv-batch" type="button" class="secondary" aria-haspopup="dialog">批量生成视频</button>
             <button id="mv-edit-name" class="icon-button" type="button" aria-label="编辑记录名称" title="编辑记录名称" hidden><svg aria-hidden="true"><use href="#i-edit" /></svg></button>
             <button type="button" class="icon-button" popovertarget="mv-project-menu" aria-label="更多项目操作" title="更多项目操作"><svg aria-hidden="true"><use href="#i-more" /></svg></button>
             <div id="mv-project-menu" class="mv-file-actions" popover>
@@ -248,7 +248,7 @@
         </div>
         <div id="mv-composer" class="panel mv-composer">
           <div class="mv-version-context">
-            <details id="mv-listening" hidden><summary>听感</summary><pre class="h3-prompt" id="mv-listening-text"></pre></details>
+            <details id="mv-listening" hidden><summary>听感</summary><div class="listening-report" id="mv-listening-text"></div></details>
             <details id="mv-lyrics" hidden><summary>识别歌词 · 原曲时间</summary><pre class="h3-prompt" id="mv-lyrics-text"></pre></details>
           </div>
           <div class="mv-row">
@@ -349,9 +349,9 @@
             <section id="mv-analysis-options" hidden>
               <label>新版分镜采用的听感 <select id="mv-analysis-version"></select></label>
               <button type="button" class="secondary" id="mv-analysis-new">重新分析听感</button>
-              <details><summary>预览所选听感</summary><pre class="h3-prompt" id="mv-analysis-preview"></pre></details>
+              <details><summary>预览所选听感</summary><div class="listening-report" id="mv-analysis-preview"></div></details>
             </section>
-            <button id="mv-generate" class="primary" type="button">生成分镜</button>
+            <button id="mv-generate" class="primary" type="button">生成分镜方案</button>
           </div>
           <div id="mv-operation-status" role="status"></div>
           <p class="muted" id="mv-feedback" aria-live="polite"></p>
@@ -599,7 +599,7 @@
                         <label for="storyboard-select">已保存的分镜版本</label
                         ><select id="storyboard-select" disabled>
                           <option>尚无生成记录</option></select
-                        ><button id="generate-storyboard" class="secondary" disabled>生成分镜</button>
+                        ><button id="generate-storyboard" class="secondary" disabled>生成分镜方案</button>
                       </div>
                       <div id="storyboard-result"></div>
                       <details id="rewrite-call-details" class="panel" hidden>
@@ -631,7 +631,8 @@
         </div>
         <form id="call-filter" class="call-filters">
           <label>关联范围 <select id="call-scope"><option value="job_id">任务或跟踪</option><option value="round_id">分析轮次</option><option value="mv_record_id">MV 制作记录</option></select></label>
-          <label>关联 ID <input id="call-owner" name="owner" autocomplete="off" spellcheck="false" placeholder="留空查看全部" /></label>
+          <label>关联 ID <input id="call-owner" aria-describedby="call-owner-error" name="owner" autocomplete="off" spellcheck="false" placeholder="留空查看全部" /></label>
+          <span id="call-owner-error" hidden>请检查关联 ID。<button class="text-button" type="button" id="clear-owner">清除 ID</button></span>
           <label>调用状态 <select id="call-status"><option value="">全部</option><option value="failed">失败</option><option value="running">处理中</option><option value="succeeded">已完成</option><option value="interrupted">已中断</option></select></label>
           <button type="submit" class="secondary">筛选</button>
           <label class="call-polls-toggle"><input type="checkbox" id="call-expand-polls" /> 展开重复轮询</label>
@@ -736,10 +737,13 @@
         <option value="adaptive">自适应</option><option>16:9</option><option>3:2</option><option>4:3</option><option>1:1</option>
         <option>3:4</option><option>2:3</option><option>9:16</option><option>21:9</option>
       </select></label>
+      <label>去闪烁 <select name="deflicker" data-deflicker>
+        <option value="true" selected>开启（耗时较长）</option><option value="false">关闭</option>
+      </select></label>
     </template>
     <template id="mv-batch-template">
       <dialog class="batch" aria-labelledby="batch-heading">
-        <header><div><p data-project></p><h2 id="batch-heading">批量生成分镜</h2></div>
+        <header><div><p data-project></p><h2 id="batch-heading">批量生成视频</h2></div>
           <button type="button" class="icon-button" data-close aria-label="关闭批量生成" title="关闭" autofocus><svg aria-hidden="true"><use href="#i-close" /></svg></button></header>
         <div class="toolbar"><strong data-summary role="status">读取分镜中…</strong>
           <button class="primary" data-action disabled>开始生成</button></div>

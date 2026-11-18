@@ -1,6 +1,7 @@
 const editCanvas = $("edit-canvas");
 const editForm = $("candidate-editor");
 let editing = null;
+const editDrafts = new Map();
 
 function editStatus(text, error = false) {
   $("edit-status").textContent = text;
@@ -8,6 +9,7 @@ function editStatus(text, error = false) {
 }
 
 function resetCandidateEdit() {
+  if (editing && !editing.busy) editDrafts.set(editing.source, {text:$("edit-instruction").value, local:$("edit-local").checked, region:editing.region});
   editing = null;
   editForm.hidden = true;
   editForm.reset();
@@ -23,6 +25,8 @@ function closeCandidateEdit() {
 function openCandidateEdit() {
   editing = {source: originalId, group: galleryGroup, region: null, anchor: null,
     cursor: [0.5, 0.5], busy: false, job: null};
+  const draft = editDrafts.get(originalId);
+  if (draft) { $("edit-instruction").value = draft.text; $("edit-local").checked = draft.local; editing.region = draft.region; }
   $("candidate-title").textContent += " · 编辑";
   $("candidate-original").hidden = true;
   editForm.hidden = false;
@@ -157,6 +161,7 @@ function syncCandidateEdit() {
   if (job.status === "succeeded") {
     const result = assetData.images.find(im => im.id === job.result_id);
     if (result) {
+      editDrafts.delete(editing.source);
       resetCandidateEdit();
       galleryGroup = result.group_id || "";
       showOriginal(result.id);

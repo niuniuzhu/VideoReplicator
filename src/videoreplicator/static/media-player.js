@@ -317,13 +317,17 @@ function showClipSequence(ids, initial, title = "分镜", histories = [], storag
     optionsButton.hidden = true;
   }
   function placeOptions() {
+    rangeLabel.hidden = false;
+    $("sequence-controls").classList.remove("single-clip");
     if (workspace) {
       $("sequence-range-slot").append(rangeLabel);
       return;
     }
     $(compact.matches ? "sequence-mobile-range" : "sequence-range-slot").append(rangeLabel);
     optionsButton.textContent = compact.matches ? "连看选项" : "预览接点…";
-    optionsButton.hidden = !compact.matches && end <= start;
+    optionsButton.hidden = end <= start;
+    rangeLabel.hidden = end <= start;
+    $("sequence-controls").classList.toggle("single-clip", ids.length === 1);
     $("sequence-options-title").textContent = compact.matches ? "连看选项" : "预览接点";
   }
   placeOptions();

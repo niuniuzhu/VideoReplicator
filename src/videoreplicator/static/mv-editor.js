@@ -496,7 +496,7 @@ export function bindClipEditor(card, board, index, {path, refresh, updateJumpSta
   };
   review.addEventListener("close",() => { if (!review.open && tasks.refreshEditor === syncEditor) tasks.refreshEditor = null; });
   const resetters = [];
-  for (const [key,label] of [["resolution","分辨率"],["ratio","画面比例"]]) {
+  for (const [key,label] of [["resolution","分辨率"],["ratio","画面比例"],["deflicker","去闪烁"]]) {
     const field = review.querySelector("[data-"+key+"]");
     const undo = document.createElement("button");
     undo.type = "button";
@@ -647,7 +647,8 @@ export function bindClipEditor(card, board, index, {path, refresh, updateJumpSta
     reuseSeed.selectedIndex = seed ? 1 : 0;
     review.querySelector("[data-resolution]").value = settings.resolution || "720p";
     review.querySelector("[data-ratio]").value = settings.ratio || "adaptive";
-    for (const field of review.querySelectorAll("[data-resolution],[data-ratio]")) field.dataset.original = field.value;
+    review.querySelector("[data-deflicker]").value = String(settings.remote_metadata?.effective_params?.deflicker ?? settings.deflicker ?? true);
+    for (const field of review.querySelectorAll("[data-resolution],[data-ratio],[data-deflicker]")) field.dataset.original = field.value;
     picker.restore(settings);
     ending.value = settings.ending_seconds || 0;
     showEnding();
@@ -776,7 +777,7 @@ export function bindClipEditor(card, board, index, {path, refresh, updateJumpSta
     const request = select.videoRequests?.get(source.value);
     const lines = [
       "切换参数来源到「" + target + "」？",
-      "本次生成的分镜提示词、参考图、分辨率、画面比例、种子设置、首尾帧及延续运镜设置" + (isLast ? "、片尾延长时间" : "") + "都会重新载入。"
+      "本次生成的分镜提示词、参考图、分辨率、画面比例、去闪烁、种子设置、首尾帧及延续运镜设置" + (isLast ? "、片尾延长时间" : "") + "都会重新载入。"
     ];
     if (source.value && !request?.clip_inputs) lines.push("该版本未记录提示词和参考图，这两项将使用当前分镜的默认内容。");
     if (dirty) lines.push("继续切换会覆盖本次尚未保存的修改。");
@@ -860,6 +861,7 @@ export function bindClipEditor(card, board, index, {path, refresh, updateJumpSta
         images:await imageChanges(false), excluded_images:[...excluded],
         prompt:prompt.value,
         ...await picker.submission(), edit_number:expectedEdit, resolution:review.querySelector("[data-resolution]").value, ratio:review.querySelector("[data-ratio]").value,
+        deflicker:review.querySelector("[data-deflicker]").value === "true",
         ...(isLast ? {ending_seconds:Number(ending.value)} : {})
       });
       delete card.dataset.submitting;
