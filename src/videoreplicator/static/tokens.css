@@ -11,6 +11,9 @@
   --brand: #08766b;
   --hover: #075e56;
   --on-brand: #fff;
+  --assist: #ba3e15;
+  --assist-hover: #9b310b;
+  --on-assist: #fff;
   --tint: #e5f4ef;
   --success: #19664a;
   --pending: #34549f;
@@ -22,6 +25,8 @@
   --on-danger: #fff;
   --scrim: #10212780;
   --media-bg: #142128;
+  --media-overlay-bg: #102127b3;
+  --media-overlay-ink: #fff;
   --code-bg-dark: #101a1f;
   --shadow: 0 16px 56px #12272e24;
 
@@ -71,6 +76,9 @@
   --brand: #65ddc1;
   --hover: #8ae8d1;
   --on-brand: #102c27;
+  --assist: #ff8958;
+  --assist-hover: #ff9f78;
+  --on-assist: #2b170f;
   --tint: #203e37;
   --success: #97dfba;
   --pending: #c2ceff;

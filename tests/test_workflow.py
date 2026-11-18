@@ -95,6 +95,8 @@ class WorkflowTest(unittest.TestCase):
         elif payload["messages"][0]["content"] == self.config.prompts["mv_storyboard"]:
             answer = json.dumps({"shots": [{"start": 0, "end": 1, "picture": 1,
                                             "action": "Singer turns.", "camera": "Static."}]})
+        elif payload["messages"][0]["content"] == self.config.prompts["mv-direction"]:
+            answer = json.dumps({"prompt": "暖光下独唱，视线缓缓抬起，镜头由中景推至近景。"})
         elif any(x.get("text", "").startswith('{"duration_seconds"') for x in content):
             brief = json.loads(next(x["text"] for x in content if x.get("text", "").startswith('{"duration_seconds"')))
             self.assertEqual(brief["lyric_ranges"][-1]["end"], brief["duration_seconds"])
@@ -303,6 +305,36 @@ class WorkflowTest(unittest.TestCase):
             self.assertEqual(sum(r.url.path.endswith(":generateContent") for r in self.requests), 2)
             self.assertEqual(web.get(path).json()["snapshot"]["strategy"], "vision_planned")
             self.assertEqual(web.get(path + "?version=1").json()["snapshot"]["strategy"], "classic")
+
+    def test_mv_direction_uses_saved_music_and_current_draft_without_saving_a_version(self):
+        image = "data:image/png;base64,iVBORw0KGgo="
+        with TestClient(create_app(self.config_path, start_worker=False), headers={"X-VideoReplicator":"1"}) as web:
+            body = {"duration":1, "max_shot":1, "instruction":"原先的创作方向", "strategy":"classic",
+                    "images":[image], "pcm":base64.b64encode(bytes(32000)).decode()}
+            board = web.post("/api/mv/storyboard", json=body).raise_for_status().json()
+            owner = board["record_id"]
+            calls_before = len(self.requests)
+            self.assertEqual(web.post("/api/mv/direction", json={}).status_code, 400)
+            result = web.post("/api/mv/direction", json={"instruction":"室内独唱", "images":[image],
+                "record_id":owner, "version":1, "listening_version":1}).raise_for_status()
+            self.assertIn("独唱", result.json()["prompt"])
+            self.assertIn("X-Call-Trace", result.headers)
+            self.assertEqual(len(self.requests), calls_before + 1)
+            messages = json.loads(self.requests[-1].content)["messages"]
+            content = messages[-1]["content"]
+            brief = json.loads(content[1]["text"])
+            self.assertEqual(brief["current_direction"], "室内独唱")
+            self.assertEqual(brief["music_listening"], "独唱转为齐唱")
+            self.assertEqual(brief["lyrics"], "你好，咖啡。")
+            self.assertEqual(content[-1]["type"], "image_url")
+            web.post("/api/mv/direction", json={"instruction":"呼吸平稳", "song_name":"另一首歌",
+                "record_id":owner, "version":1}).raise_for_status()
+            brief = json.loads(json.loads(self.requests[-1].content)["messages"][-1]["content"][1]["text"])
+            self.assertNotIn("music_listening", brief)
+            self.assertNotIn("lyrics", brief)
+            record = web.get("/api/mv/records/" + owner).json()
+            self.assertEqual(len(record["versions"]), 1)
+            self.assertEqual(record["snapshot"]["instruction"], body["instruction"])
 
     def test_failed_mv_calls_survive_restart_without_a_record(self):
         self.fail_status = 401

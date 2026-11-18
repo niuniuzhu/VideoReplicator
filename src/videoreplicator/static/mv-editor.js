@@ -12,7 +12,7 @@ export function bindPhotoStack(group,gallery,stack,close,showImages) {
   };
   stack.onclick = () => {
     showImages(true);
-    gallery.querySelector("button")?.focus();
+    gallery.querySelector(".mv-photo:not([hidden]) button")?.focus();
   };
   group.onpointerenter = event => {
     if (event.pointerType === "mouse") showImages(true);
@@ -45,6 +45,18 @@ export function asDataURL(blob) {
   });
 }
 
+export async function readReference(file) {
+  const data = await asDataURL(file);
+  if (!/^data:image\/(png|jpeg|webp);base64,/.test(data)) {
+    throw new Error("请选择 PNG、JPEG 或 WebP 参考图。");
+  }
+  const preview = new Image();
+  preview.src = data;
+  try { await preview.decode(); }
+  catch { throw new Error("无法读取参考图：" + file.name); }
+  return {name:file.name, data};
+}
+
 export async function storedBlob(url) {
   const response = await fetch(url);
   if (!response.ok) throw new Error("读取已保存的素材失败，请重新打开记录。");
@@ -68,6 +80,10 @@ function setupFramePicker(card, board, index) {
       const empty = panel.children[i]?.querySelector("[data-frame-empty]");
       if (empty) empty.hidden = !!values[role];
     });
+    const labels = Object.keys(roles).filter(role => values[role]).map(role => roles[role]);
+    const hint = card.querySelector("[data-rewrite-frames]");
+    hint.textContent = labels.length ? "将参考" + labels.join("、") : "";
+    hint.hidden = !labels.length;
   }
   function thumbnail(job, edge) {
     const img = new Image();
@@ -118,10 +134,11 @@ function setupFramePicker(card, board, index) {
       const caption = document.createElement("span");
       caption.dataset.frameCaption = "";
       const match = value.job_id && description.match(/^V(\d+)\s*(?:·\s*)?分镜\s*(\d+)(?:\s*·\s*(.+?)\s*·|\s*·?)\s*(?:首帧|尾帧)$/);
-      caption.textContent = match ? `取自分镜 ${match[2]} · V${match[1]} 的${roles[value.edge]}` : description;
-      if (match?.[3]) {
+      const sourceVersion = description.match(/^(.*?)[（(](分镜版\s*V\d+)[）)]$/);
+      caption.textContent = match ? `取自分镜 ${match[2]} · V${match[1]} 的${roles[value.edge]}` : sourceVersion ? sourceVersion[1].trim() : description;
+      if (match?.[3] || sourceVersion) {
         const time = document.createElement("small");
-        time.textContent = match[3];
+        time.textContent = match?.[3] || sourceVersion[2];
         caption.append(time);
       }
       const preview = document.createElement("span");
@@ -174,11 +191,10 @@ function setupFramePicker(card, board, index) {
       const frame = request[role];
       if (!frame) return clear();
       const fromClip = frame.job_id && frame.edge;
-      const value = fromClip ? {job_id:frame.job_id, edge:frame.edge} : frame;
       const img = new Image();
       img.alt = "";
       img.src = frame.url || frame.data || thumbnail({id:frame.job_id}, frame.edge).src;
-      select(value, img, frame.name || label);
+      select(frame, img, frame.name || label);
       if (first) motion.checked = Boolean(fromClip && frame.edge === "last_frame" && (request.video_url || request.continue_motion));
     });
     slot.querySelector("[data-upload]").onclick = () => file.click();
@@ -303,6 +319,11 @@ function setupFramePicker(card, board, index) {
     };
   }
   return {updateSummary,
+    rewriteFrames() {
+      return Object.fromEntries(Object.entries(values).map(([role, frame]) => [
+        role, frame.url ? {media_digest:frame.url.split("/").pop()} : frame
+      ]));
+    },
     restore(request) {
       revision++;
       restorers.forEach(restore => restore(request));
@@ -312,7 +333,9 @@ function setupFramePicker(card, board, index) {
       if (motion.checked) frames.continue_motion = true;
       for (const role of Object.keys(roles)) {
         const frame = frames[role];
-        if (frame?.url && !frame.job_id) {
+        if (frame?.job_id) {
+          frames[role] = {job_id:frame.job_id, edge:frame.edge};
+        } else if (frame?.url) {
           frames[role] = {name:frame.name, data:await asDataURL(await storedBlob(frame.url))};
         }
       }
@@ -330,6 +353,19 @@ export function bindClipEditor(card, board, index, {path, refresh, updateJumpSta
   const select = card.querySelector("[data-history]");
   const review = card.querySelector(".mv-regenerate-dialog");
   const confirmVersion = review.querySelector("[data-confirm-version]");
+  const ending = review.querySelector("[data-ending]");
+  const isLast = index === board.clips.length - 1;
+  const duration = Number(clip.end) - Number(clip.start);
+  const maxEnding = Math.max(0, Math.floor((30 - duration) * 10 + 0.000001) / 10);
+  ending.max = maxEnding;
+  ending.disabled = !isLast || !maxEnding;
+  review.querySelector("[data-ending-field]").hidden = !isLast;
+  function showEnding() {
+    review.querySelector("[data-ending-hint]").textContent = maxEnding ?
+      "原曲结束后继续表演 · 总时长 " + (duration + Number(ending.value)).toFixed(2) + " 秒（最多延长 " + maxEnding + " 秒）" :
+      "本镜已达 30 秒，需缩短最后分镜后设置延长";
+  }
+  ending.oninput = showEnding;
   const reuseSeed = review.querySelector("[data-reuse-seed]");
   const dismiss = review.querySelector("[data-dismiss]");
   dismiss.onclick = () => review.close();
@@ -342,7 +378,11 @@ export function bindClipEditor(card, board, index, {path, refresh, updateJumpSta
   const source = review.querySelector("[data-source]");
   const prompt = review.querySelector("[data-run-prompt]");
   const saveDefault = review.querySelector("[data-save-default]");
-  let baseline, replacements, activeSource, dirty, expectedEdit;
+  const discardDraft = review.querySelector("[data-discard-draft]");
+  const promptLabel = review.querySelector("[data-prompt-label]");
+  let draftKey;
+  let baseline, referencePhotos, replacements, activeSource, settingsSource, dirty, expectedEdit, excluded = new Set();
+  let readingPhotos = false;
   const scope = "rewrite/" + board.number + "/" + index;
   const rewrite = review.querySelector("[data-rewrite]");
   const draft = review.querySelector("[data-draft]");
@@ -378,6 +418,7 @@ export function bindClipEditor(card, board, index, {path, refresh, updateJumpSta
     const ready = draftEntry !== null && !busy && !rewriteError;
     const message = busy ? "正在改写" : ready ? "草稿已就绪" : rewriteError;
     if (message !== feedbackText.textContent) feedbackText.textContent = message;
+    feedbackText.title = message;
     feedback.hidden = !message;
     openDraft.hidden = !ready;
   }
@@ -393,19 +434,22 @@ export function bindClipEditor(card, board, index, {path, refresh, updateJumpSta
     }
     syncRewriteFeedback();
     const busy = drafting || task?.status === "running";
+    const locked = busy || readingPhotos;
     const stale = expectedEdit !== (clip.edit_number || 0);
-    rewrite.disabled = busy || stale;
+    review.querySelector("[data-frames]").inert = busy;
+    rewrite.disabled = locked || stale;
     rewrite.textContent = busy ? "正在改写…" : "改写";
     review.querySelector("[data-rewrite-wait]").hidden = !busy;
     editorStatus.hidden = busy;
     prompt.readOnly = requirements.readOnly = busy;
-    source.disabled = history.disabled = undoRewrite.disabled = draft.disabled = confirmVersion.disabled = busy;
+    source.disabled = history.disabled = undoRewrite.disabled = discardDraft.disabled = draft.disabled = confirmVersion.disabled = locked;
     for (const control of review.querySelectorAll("[data-restore], .mv-photo-change, .mv-photo-remove, [data-run-images] input")) {
-      control.disabled = busy;
+      control.disabled = locked;
     }
+    updateReferenceSelection();
     dismiss.textContent = busy ? "关闭" : "取消";
     draft.hidden = !task?.result?.prompt;
-    saveDefault.disabled = stale || busy;
+    saveDefault.disabled = stale || locked;
     if (stale) {
       editorStatus.textContent = "本镜默认内容已更新。请重新打开后再保存。";
     } else if (task?.error) editorStatus.textContent = task.error;
@@ -422,7 +466,9 @@ export function bindClipEditor(card, board, index, {path, refresh, updateJumpSta
   revisions.querySelector("[data-restore]").onclick = () => applyText([clip.prompt,...(clip.revisions || [])][history.selectedIndex]);
   rewrite.onclick = async () => {
     if (rewrite.disabled || drafting) return;
-    if (!requirements.value.trim()) { requirements.focus(); editorStatus.textContent = "请填写改写要求。"; return; }
+    if (isLast && !ending.reportValidity()) return;
+    const instructions = requirements.value.trim() || (excluded.size ? "移除对已移除参考图的引用和相关描述，保留其余表演与运镜要求。" : "");
+    if (!instructions) { requirements.focus(); editorStatus.textContent = "请填写改写要求。"; return; }
     promptEditor.open = true;
     const initialPrompt = prompt.value;
     draftEntry = select.value;
@@ -431,7 +477,9 @@ export function bindClipEditor(card, board, index, {path, refresh, updateJumpSta
     syncEditor();
     try {
       const result = await tasks.submit(path + "/clips/" + index + "/rewrite", {
-        expected:expectedEdit, prompt:initialPrompt, requirements:requirements.value.trim(), images:await imageChanges(true)
+        expected:expectedEdit, prompt:initialPrompt, requirements:instructions,
+        ...(isLast ? {ending_seconds:Number(ending.value)} : {}),
+        ...picker.rewriteFrames(), images:await imageChanges(true), image_count:referencePhotos.length, excluded_images:[...excluded]
       }, tasks.states[scope]?.trace || "");
       if (prompt.value === initialPrompt) {
         loadRewrite(result.prompt);
@@ -476,143 +524,248 @@ export function bindClipEditor(card, board, index, {path, refresh, updateJumpSta
   const photoGroup = photos.querySelector(".mv-images");
   const photoStack = photos.querySelector(".mv-stack");
   const gallery = photos.querySelector(".mv-gallery");
+  const addPhoto = photos.querySelector(".mv-add-photo");
+  const addMore = photos.querySelector(".mv-add-photo-more");
+  const addFile = photos.querySelector("[data-add-reference-file]");
   function showReviewPhotos(open) {
+    const remaining = gallery.querySelectorAll(".mv-photo:not([hidden])").length;
+    open = open && remaining > 0;
     photoGroup.classList.toggle("expanded", open);
-    photoStack.hidden = open;
+    photoGroup.classList.toggle("populated", remaining > 0);
+    photoStack.hidden = open || !remaining;
     photoStack.setAttribute("aria-expanded", String(open));
     gallery.inert = !open;
-    if (open) {
-      const room = review.querySelector(".mv-review-materials").clientWidth - photos.querySelector(".mv-anchor").offsetWidth;
-      photoGroup.style.setProperty("--available-step", Math.max(0,room) / Math.max(1,gallery.children.length - 1) + "px");
-    }
+    const canAdd = remaining < 9;
+    addPhoto.hidden = !canAdd;
+    addPhoto.inert = !open && remaining > 0;
+    addMore.hidden = open || !remaining || !canAdd;
+    photoGroup.style.setProperty("--cols", remaining + Number(canAdd));
+    addPhoto.style.setProperty("--col", remaining);
+    const available = Math.max(0, photos.clientWidth - photoGroup.parentElement.offsetWidth);
+    photoGroup.style.setProperty("--available-step", available / Math.max(1, remaining + Number(canAdd) - 1) + "px");
   }
   bindPhotoStack(photoGroup,gallery,photoStack,photos.querySelector(".mv-close-images"),showReviewPhotos);
-  review.addEventListener("pointerdown", event => {
-    if (!photoGroup.contains(event.target)) showReviewPhotos(false);
-  });
-  function loadSource() {
+  function updateReferenceSelection() {
+    if (!baseline) return;
+    const remaining = referencePhotos.length - excluded.size;
+    photos.querySelector(".mv-image-count").textContent = remaining + " / 9";
+    photoStack.setAttribute("aria-label", "展开 " + remaining + " 张参考图");
+    addFile.disabled = addMore.disabled = addPhoto.disabled = confirmVersion.disabled;
+    let col = 0;
+    for (const row of gallery.children) {
+      row.hidden = excluded.has(Number(row.dataset.number));
+      if (!row.hidden) {
+        row.style.setProperty("--col", col++);
+        const remove = row.querySelector("[data-remove-reference]");
+        remove.disabled = remaining <= 1 || confirmVersion.disabled;
+        remove.title = remaining <= 1 ? "至少保留一张普通参考图" : remove.ariaLabel;
+      }
+    }
+    showReviewPhotos(photoGroup.classList.contains("expanded"));
+  }
+  async function readPhotos(files, apply) {
+    if (!files.length || readingPhotos) return;
+    const active = referencePhotos;
+    readingPhotos = true;
+    syncEditor();
+    try {
+      const selected = await Promise.all(files.map(readReference));
+      if (referencePhotos !== active || !review.open || !review.isConnected) return;
+      apply(selected);
+      prompt.oninput();
+      editorStatus.textContent = "";
+    } catch (error) {
+      if (referencePhotos === active && review.open) editorStatus.textContent = error.message;
+    } finally {
+      readingPhotos = false;
+      syncEditor();
+    }
+  }
+  addPhoto.onclick = addMore.onclick = () => addFile.click();
+  addFile.onchange = () => {
+    const files = [...addFile.files];
+    addFile.value = "";
+    if (files.length > 9 - referencePhotos.length + excluded.size) {
+      editorStatus.textContent = "最多可添加 9 张参考图。";
+      return;
+    }
+    void readPhotos(files, selected => {
+      let added;
+      for (const image of selected) {
+        const slot = excluded.size ? Math.min(...excluded) : referencePhotos.length + 1;
+        excluded.delete(slot);
+        if (slot > referencePhotos.length) referencePhotos.push(image);
+        replacements[slot] = image;
+        added = createReviewPhoto(image, slot, true);
+        const existing = gallery.children[slot-1];
+        if (existing) existing.replaceWith(added);
+        else gallery.append(added);
+      }
+      showReviewPhotos(true);
+      added.querySelector(".mv-image-zoom").focus();
+    });
+  };
+  function defaultPhotos() {
+    const images = board.images.map((image,i) => clip.image_overrides?.[i+1] || image);
+    while (clip.image_overrides?.[images.length+1]) images.push(clip.image_overrides[images.length+1]);
+    return images;
+  }
+  function loadSource(promptTake = null) {
     activeSource = source.value;
     const request = select.videoRequests?.get(activeSource) || {};
-    const defaults = board.images.map((image,i) => clip.image_overrides?.[i+1] || image);
+    settingsSource = activeSource || (board.image_history ? select.value : "");
+    const settings = select.videoRequests?.get(settingsSource) || {};
     expectedEdit = clip.edit_number || 0;
-    baseline = request.clip_inputs || {prompt:clip.revisions?.at(-1) ?? clip.prompt, images:defaults};
+    baseline = request.clip_inputs || {prompt:clip.revisions?.at(-1) ?? clip.prompt, images:defaultPhotos(), excluded_images:clip.excluded_images};
+    if (promptTake?.request.clip_inputs) baseline = {...baseline, prompt:promptTake.request.clip_inputs.prompt};
+    draftKey = ["mv-prompt",board.record_id,board.number,index,promptTake?.id || activeSource || "default"].join(":");
+    excluded = new Set(baseline.excluded_images || []);
+    referencePhotos = [...baseline.images];
     replacements = {};
     dirty = false;
     requirements.value = ""; undoRewrite.hidden = true;
     prompt.value = baseline.prompt;
-    const details = review.querySelector("[data-content]");
-    details.querySelector("[data-prompt-label]").textContent = "分镜提示词";
+    try { prompt.value = localStorage.getItem(draftKey) ?? baseline.prompt; } catch {}
+    discardDraft.hidden = prompt.value === baseline.prompt;
+    promptLabel.textContent = discardDraft.hidden ? "分镜提示词" : "分镜提示词 · 已恢复草稿";
     promptEditor.open = true;
-    photos.hidden = !baseline.images.length;
-    photos.querySelector(".mv-image-count").textContent = baseline.images.length + " / 9";
-    photoStack.setAttribute("aria-label", "展开 " + baseline.images.length + " 张参考图");
-    photoGroup.style.setProperty("--cols", baseline.images.length);
-    showReviewPhotos(false);
     const caption = review.querySelector("[data-source-caption]");
     const fallback = activeSource && !request.clip_inputs ? "提示词与参考图使用本镜默认内容" : "";
     const single = select.options.length === 1;
     caption.textContent = [single ? (activeSource ? "基于" : "") + source.selectedOptions[0].text : "", fallback].filter(Boolean).join(" · ");
     caption.hidden = !caption.textContent || !select.options.length;
-    saveDefault.hidden = baseline.prompt === effectivePrompt(clip) &&
-      baseline.images.every((img,i) => img.url === defaults[i].url);
     editorStatus.textContent = "";
     updateRevisions();
-    const images = review.querySelector("[data-run-images]");
-    images.replaceChildren();
-    baseline.images.forEach((image,i) => {
-      const row = document.createElement("div");
-      row.className = "mv-photo";
-      positionPhoto(row,i);
-      const thumb = new Image();
-      thumb.src = image.data || image.url;
-      thumb.alt = image.name || "";
-      const zoom = document.createElement("button");
-      zoom.type = "button"; zoom.className = "mv-image-zoom";
-      zoom.setAttribute("aria-label","查看图 " + (i+1) + " 大图");
-      row.title = "图 " + (i+1) + (Number(clip.picture) === i+1 ? " · 主参考图" : "");
-      zoom.onclick = event => {
-        event.preventDefault();
-        const large = document.createElement("dialog");
-        large.className = "mv-frame-dialog";
-        large.innerHTML = '<form method="dialog"><button>关闭</button></form>';
-        const img = thumb.cloneNode(); img.className = "mv-picture-preview";
-        large.append(img); document.body.append(large);
-        large.onclose = () => large.remove();
-        large.showModal();
-      };
-      const file = document.createElement("input");
-      file.type = "file"; file.accept = "image/png,image/jpeg,image/webp";
-      file.onchange = () => {
-        if (!file.files.length) return;
-        replacements[i+1] = file.files[0];
-        const url = URL.createObjectURL(file.files[0]);
-        thumb.onload = thumb.onerror = () => URL.revokeObjectURL(url);
-        thumb.src = url;
-        prompt.oninput();
-      };
-      const change = document.createElement("button");
-      change.type = "button"; change.className = "mv-photo-change"; change.innerHTML = "<span>替换</span>";
-      change.setAttribute("aria-label","更换图 " + (i+1));
-      file.hidden = true;
-      change.onclick = () => file.click();
-      row.append(thumb,zoom,change,file);
-      const restore = document.createElement("button");
-      restore.type = "button"; restore.className = "mv-photo-remove"; restore.textContent = "↶";
-      restore.title = restore.ariaLabel = "恢复整版图 " + (i+1);
-      restore.hidden = image.url === board.images[i].url;
-      file.addEventListener("change",() => { if (file.files.length) restore.hidden = false; });
-      restore.onclick = () => {
-        replacements[i+1] = null;
-        file.value = "";
-        thumb.onload = thumb.onerror = null;
-        thumb.src = board.images[i].url;
-        restore.hidden = true;
-        prompt.oninput();
-      };
-      row.append(restore);
-      images.append(row);
-    });
-    const seed = String(request.result_seed ?? request.seed ?? board.seed ?? "");
+    gallery.replaceChildren(...referencePhotos.map((image,i) => createReviewPhoto(image, i+1)));
+    showReviewPhotos(false);
+    const seed = String(settings.result_seed ?? settings.seed ?? board.seed ?? "");
     const inherit = reuseSeed.options[1];
     inherit.disabled = !seed;
     inherit.value = seed || "inherit";
     const version = source.selectedOptions[0].text.match(/V\d+/)?.[0];
     inherit.textContent = version ? "沿用 " + version + " 的种子" : "沿用来源种子";
     reuseSeed.selectedIndex = seed ? 1 : 0;
-    review.querySelector("[data-resolution]").value = request.resolution || "720p";
-    review.querySelector("[data-ratio]").value = request.ratio || "adaptive";
+    review.querySelector("[data-resolution]").value = settings.resolution || "720p";
+    review.querySelector("[data-ratio]").value = settings.ratio || "adaptive";
     for (const field of review.querySelectorAll("[data-resolution],[data-ratio]")) field.dataset.original = field.value;
-    picker.restore(request);
-    dirty = false;
+    picker.restore(settings);
+    ending.value = settings.ending_seconds || 0;
+    showEnding();
+    dirty = !discardDraft.hidden;
     resetters.forEach(button => {button.hidden = true;});
     syncEditor();
   }
+  function createReviewPhoto(image, slot, replaced = false) {
+    const row = document.createElement("div");
+    row.className = "mv-photo";
+    positionPhoto(row,slot-1);
+    const thumb = new Image();
+    const showPhoto = asset => {thumb.src = asset.data || asset.url; thumb.alt = asset.name || "";};
+    showPhoto(image);
+    const zoom = document.createElement("button");
+    zoom.type = "button"; zoom.className = "mv-image-zoom";
+    zoom.setAttribute("aria-label","查看图 " + slot + " 大图");
+    row.title = "图 " + slot;
+    zoom.onclick = event => {
+      event.preventDefault();
+      const large = document.createElement("dialog");
+      large.className = "mv-frame-dialog";
+      large.innerHTML = '<form method="dialog"><button class="secondary">关闭</button></form>';
+      const img = thumb.cloneNode(); img.className = "mv-picture-preview";
+      large.append(img); document.body.append(large);
+      large.onclose = () => large.remove();
+      large.showModal();
+    };
+    const file = document.createElement("input");
+    file.type = "file"; file.accept = "image/png,image/jpeg,image/webp";
+    const change = document.createElement("button");
+    change.type = "button"; change.className = "mv-photo-change"; change.innerHTML = "<span>替换</span>";
+    change.setAttribute("aria-label","更换图 " + slot);
+    file.hidden = true;
+    change.onclick = () => file.click();
+    row.append(thumb,zoom,change,file);
+    const remove = document.createElement("button");
+    remove.type = "button"; remove.className = "mv-photo-remove"; remove.textContent = "×";
+    remove.dataset.removeReference = "";
+    remove.title = remove.ariaLabel = "移除图 " + slot;
+    remove.onclick = () => {
+      excluded.add(slot); updateReferenceSelection(); prompt.oninput();
+      gallery.querySelector(".mv-photo:not([hidden]) .mv-image-zoom")?.focus();
+    };
+    row.append(remove);
+    const restore = document.createElement("button");
+    restore.type = "button"; restore.className = "mv-photo-remove mv-photo-reset"; restore.textContent = "↶";
+    restore.title = restore.ariaLabel = "恢复整版图 " + slot;
+    const original = board.images[slot-1];
+    restore.hidden = !original || (!replaced && image.url === original.url && !clip.image_overrides?.[slot]);
+    file.onchange = () => {
+      const selected = [...file.files];
+      file.value = "";
+      void readPhotos(selected, ([asset]) => {
+        replacements[slot] = asset;
+        showPhoto(asset);
+        restore.hidden = !original;
+        row.classList.add("mv-replacement");
+      });
+    };
+    restore.onclick = () => {
+      replacements[slot] = null;
+      showPhoto(original);
+      restore.hidden = true;
+      prompt.oninput();
+    };
+    row.append(restore);
+    return row;
+  }
   async function imageChanges(includeBaseline) {
     const images = {};
-    for (const [i,image] of baseline.images.entries()) {
+    const defaults = includeBaseline ? defaultPhotos() : [];
+    for (const [i,image] of referencePhotos.entries()) {
       const file = replacements[i+1];
-      if (file) images[i+1] = {name:file.name, data:await asDataURL(file)};
+      if (file) images[i+1] = file;
       else if (file === null) {
         const original = board.images[i];
         images[i+1] = includeBaseline ? null : {name:original.name, data:original.data || await asDataURL(await storedBlob(original.url))};
-      } else if (includeBaseline && image.url !== (clip.image_overrides?.[i+1] || board.images[i]).url)
+      } else if (includeBaseline && image.url !== defaults[i]?.url)
         images[i+1] = {name:image.name, data:image.data || await asDataURL(await storedBlob(image.url))};
     }
     return images;
   }
   prompt.oninput = () => {
+    if (editorStatus.dataset.referenceError) {editorStatus.textContent = ""; delete editorStatus.dataset.referenceError;}
     dirty = true;
-    saveDefault.hidden = false;
-    review.querySelector("[data-prompt-label]").textContent = prompt.value === baseline.prompt ? "分镜提示词" : "分镜提示词 · 已修改";
+    discardDraft.hidden = prompt.value === baseline.prompt;
+    try {
+      if (discardDraft.hidden) localStorage.removeItem(draftKey);
+      else localStorage.setItem(draftKey, prompt.value);
+      promptLabel.textContent = discardDraft.hidden ? "分镜提示词" : "分镜提示词 · 草稿已存";
+    } catch { promptLabel.textContent = "分镜提示词 · 草稿未保存"; }
   };
+  discardDraft.onclick = () => { applyText(baseline.prompt); undoRewrite.hidden = true; draftEntry = null; };
+  function checkReferences() {
+    const slots = [...new Set([...prompt.value.matchAll(/<Picture ([0-9]+)>/g)].map(match => Number(match[1])))];
+    const removed = slots.filter(slot => excluded.has(slot));
+    const missing = slots.filter(slot => slot < 1 || slot > referencePhotos.length);
+    if (!removed.length && !missing.length) return true;
+    const labels = (removed.length ? removed : missing).map(slot => "<Picture " + slot + ">").join("、");
+    editorStatus.textContent = removed.length ? "提示词仍引用已移除的参考图：" + labels + "。请重新添加图片，或修改提示词中的图号。" :
+      "提示词引用了尚未添加的参考图：" + labels + "。请添加参考图或修改提示词。";
+    editorStatus.dataset.referenceError = "true";
+    showReviewPhotos(false);
+    promptEditor.open = true;
+    prompt.focus();
+    return false;
+  }
   saveDefault.onclick = async () => {
+    saveDefault.parentElement.hidePopover();
+    if (!checkReferences()) return;
     review.inert = true;
     try {
       const edited = await api(path + "/clips/" + index, {method:"PUT", headers:{"Content-Type":"application/json"},
-        body:JSON.stringify({expected:expectedEdit,prompt:prompt.value,images:await imageChanges(true)})});
+        body:JSON.stringify({expected:expectedEdit,prompt:prompt.value,images:await imageChanges(true),image_count:referencePhotos.length,excluded_images:[...excluded]})});
       Object.assign(clip,edited); expectedEdit = edited.edit_number; updatePrompt(); updateRevisions(); syncEditor();
       draftEntry = null;
-      saveDefault.hidden = true; notice("已保存为本镜默认内容。");
+      notice("已保存为本镜默认内容。");
     } catch (error) { notice(error.message,true); }
     finally { review.inert = false; }
   };
@@ -623,7 +776,7 @@ export function bindClipEditor(card, board, index, {path, refresh, updateJumpSta
     const request = select.videoRequests?.get(source.value);
     const lines = [
       "切换参数来源到「" + target + "」？",
-      "本次生成的分镜提示词、参考图、分辨率、画面比例、种子设置、首尾帧及延续运镜设置都会重新载入。"
+      "本次生成的分镜提示词、参考图、分辨率、画面比例、种子设置、首尾帧及延续运镜设置" + (isLast ? "、片尾延长时间" : "") + "都会重新载入。"
     ];
     if (source.value && !request?.clip_inputs) lines.push("该版本未记录提示词和参考图，这两项将使用当前分镜的默认内容。");
     if (dirty) lines.push("继续切换会覆盖本次尚未保存的修改。");
@@ -632,7 +785,7 @@ export function bindClipEditor(card, board, index, {path, refresh, updateJumpSta
   };
   button.onclick = openDraft.onclick = event => {
     if (review.open || event.currentTarget.disabled || card.inert) return;
-    const resume = drafting || (draftEntry !== null &&
+    const resume = drafting || (draftEntry !== null && expectedEdit === (clip.edit_number || 0) &&
       (event.currentTarget === openDraft || select.value === draftEntry));
     const hasVideo = select.options.length > 0;
     review.querySelector("h3").textContent = hasVideo ? "生成" + heading + " 的新版本" : "生成" + heading + " 的视频";
@@ -641,7 +794,7 @@ export function bindClipEditor(card, board, index, {path, refresh, updateJumpSta
       const parts = (o.dataset.label || o.text).split(" · ");
       return new Option([parts[0], ...parts.filter(p => p.includes(":"))].join(" · "),o.value);
     }));
-    source.value = resume ? activeSource : select.value;
+    source.value = resume ? activeSource : board.image_history ? "" : select.value;
     const sourceField = source.closest("[data-source-field]");
     const changeSource = sourceField.querySelector("details");
     changeSource.open = false;
@@ -651,7 +804,7 @@ export function bindClipEditor(card, board, index, {path, refresh, updateJumpSta
     sourceField.querySelector("[data-source-caption]").hidden = changeSource.hidden;
     if (!resume) {
       draftEntry = null;
-      loadSource();
+      loadSource(select.failedTake || (!source.value && board.image_history ? select.takes?.get(select.value) : null));
       const task = tasks.states[scope];
       waitingTrace = task?.status === "running" ? task.trace : null;
     }
@@ -687,6 +840,8 @@ export function bindClipEditor(card, board, index, {path, refresh, updateJumpSta
   };
   confirmVersion.onclick = event => {
     if (!review.open || confirmVersion.disabled || event.detail > 1 || button.disabled) return;
+    if (isLast && !ending.reportValidity()) return;
+    if (!checkReferences()) return;
     review.close();
     void submitVideo();
   };
@@ -701,11 +856,14 @@ export function bindClipEditor(card, board, index, {path, refresh, updateJumpSta
     try {
       await post(path + "/clips/" + index + "/videos", {
         ...(reuseSeed.value ? {seed:reuseSeed.value} : {random_seed:true}),
-        source_job_id:activeSource || null, images:await imageChanges(false),
-        ...(prompt.value !== (select.videoRequests?.get(activeSource)?.clip_inputs?.prompt ?? effectivePrompt(clip)) ? {prompt:prompt.value} : {}),
-        ...await picker.submission(), edit_number:expectedEdit, resolution:review.querySelector("[data-resolution]").value, ratio:review.querySelector("[data-ratio]").value
+        source_job_id:settingsSource || null, ...(settingsSource && !activeSource ? {use_current_clip_inputs:true} : {}),
+        images:await imageChanges(false), excluded_images:[...excluded],
+        prompt:prompt.value,
+        ...await picker.submission(), edit_number:expectedEdit, resolution:review.querySelector("[data-resolution]").value, ratio:review.querySelector("[data-ratio]").value,
+        ...(isLast ? {ending_seconds:Number(ending.value)} : {})
       });
       delete card.dataset.submitting;
+      try { if (localStorage.getItem(draftKey) === prompt.value) localStorage.removeItem(draftKey); } catch {}
       draftEntry = null;
       tasks.notify(board.record_id);
       await refresh();

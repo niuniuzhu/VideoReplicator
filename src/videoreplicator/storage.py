@@ -9,7 +9,7 @@ import sqlite3
 import uuid
 
 from .call_index import CallIndex, CallSummary
-from .mv_clip import clip_inputs, get_clip, validate_prompt
+from .mv_clip import clip_inputs, get_clip, reference_count, validate_prompt, validate_ending, validate_excluded_images
 
 
 def identifier(prefix):
@@ -164,6 +164,10 @@ class Store:
                     record_id TEXT NOT NULL REFERENCES mv_records(id) ON DELETE CASCADE,
                     number INTEGER NOT NULL, created_at TEXT NOT NULL, snapshot TEXT NOT NULL,
                     PRIMARY KEY(record_id, number)
+                );
+                CREATE TABLE IF NOT EXISTS mv_batches (
+                    owner TEXT NOT NULL, version INTEGER NOT NULL, state TEXT NOT NULL, plan TEXT NOT NULL,
+                    PRIMARY KEY(owner,version), FOREIGN KEY(owner,version) REFERENCES mv_versions(record_id,number) ON DELETE CASCADE
                 );
                 CREATE TABLE IF NOT EXISTS mv_media (
                     record_id TEXT NOT NULL REFERENCES mv_records(id) ON DELETE CASCADE,
@@ -355,7 +359,7 @@ class Store:
                         if existing["status"] in ("queued", "running", "succeeded") or existing.get("can_resume_query"):
                             return existing
                 else:
-                    self._require_available_clip(con, request)
+                    self._require_available_clip(con, request, {role: True for role, *_ in frame_images if isinstance(role, int)})
             elif kind in ("story", "rewrite", "asset"):
                 con.execute("BEGIN IMMEDIATE")
                 self._validate_story_job(con, kind, request)
@@ -368,9 +372,10 @@ class Store:
                 asset = {"url": f"/api/mv/records/{owner}/media/{digest}", "name": name, **source}
                 if isinstance(role, int):
                     pictures = request["clip_inputs"]["images"]
-                    if not 1 <= role <= len(pictures):
-                        raise ValueError("参考图编号无效")
-                    pictures[role - 1] = asset
+                    if role == len(pictures) + 1:
+                        pictures.append(asset)
+                    else:
+                        pictures[role - 1] = asset
                 else:
                     request[role] = asset
             job_id = self._insert_job(con, kind, request, retry_of)
@@ -387,7 +392,7 @@ class Store:
         return request
 
     @staticmethod
-    def _require_available_clip(con, request):
+    def _require_available_clip(con, request, picture_changes=None):
         if "mv_record_id" in request:
             owner = (request["mv_record_id"], request["version"])
             row = con.execute("SELECT snapshot FROM mv_versions WHERE record_id=? AND number=?", owner).fetchone()
@@ -400,12 +405,20 @@ class Store:
                     raise ValueError("本镜设置已更新，请刷新后生成")
                 request["clip_inputs"] = clip_inputs(board, request["clip_index"])
             inputs = request["clip_inputs"]
+            count = reference_count(len(inputs["images"]), picture_changes or {})
+            if "excluded_images" in request:
+                inputs["excluded_images"] = sorted(set(request.pop("excluded_images")))
+            excluded = inputs.get("excluded_images", [])
+            validate_excluded_images(excluded, count)
+            validate_ending(board, request["clip_index"], request.get("ending_seconds", 0), inputs)
             inputs.setdefault("picture", clip.get("picture"))
             request.setdefault("seed", board.get("seed"))
             if "prompt_override" in request:
                 prompt = request.pop("prompt_override").strip()
-                validate_prompt(prompt, clip, len(inputs["images"]))
+                validate_prompt(prompt, clip, count, excluded)
                 inputs["prompt"] = prompt
+            elif excluded:
+                validate_prompt(inputs["prompt"], clip, count, excluded)
             lookup = "json_extract(request,'$.mv_record_id')=? AND json_extract(request,'$.version')=?"
         else:
             owner = (request["storyboard_id"],)

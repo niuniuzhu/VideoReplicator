@@ -1,0 +1,163 @@
+export function openBatch(owner, version) {
+  const trigger = document.getElementById("mv-batch");
+  const hash = location.hash;
+  const dialog = document.getElementById("mv-batch-template").content.firstElementChild.cloneNode(true);
+  const $ = name => dialog.querySelector("[data-" + name + "]");
+  const shots = $("shots");
+  const shotTemplate = document.getElementById("mv-batch-shot-template").content.firstElementChild;
+  $("output").append(document.getElementById("mv-output-options").content.cloneNode(true));
+  const outputFields = [$("resolution"), $("ratio")];
+  const path = "/api/mv/records/" + encodeURIComponent(owner) + "/versions/" + version + "/batch";
+  const close = () => dialog.close();
+  $("close").onclick = close;
+  window.addEventListener("hashchange", close, {once:true});
+  dialog.onclose = () => {
+    window.removeEventListener("hashchange", close);
+    clearTimeout(timer);
+    dialog.remove();
+    if (location.hash === hash && trigger.isConnected) trigger.focus({preventScroll:true});
+  };
+  document.body.append(dialog);
+  dialog.showModal();
+  const labels = {waiting:"待生成", waiting_source:"等待上一镜成片", source_failed:"上一镜成片不可用",
+    resume:"继续查询", running:"生成中", skipped:"已跳过", done:"已完成", failed:"生成失败"};
+  let board, choices, editing, busy = false, timer;
+
+  async function request(suffix = "", body) {
+    const options = body === undefined ? {} : {method:"POST",headers:{"Content-Type":"application/json","X-VideoReplicator":"1"},body:JSON.stringify(body)};
+    const r = await fetch(path + suffix,options);
+    const result = await r.json();
+    if (!r.ok) throw new Error(result.detail || "请求失败");
+    return result;
+  }
+  function feedback(message) {
+    $("error").textContent = message;
+    $("error").hidden = !message;
+  }
+  function draft() {
+    editing = true;
+    choices = board.shots.map(shot => ({generate:!shot.existing && !shot.active,tail:false,motion:false,ending_seconds:0}));
+  }
+  function summary() {
+    const count = choices.filter(s => s.generate).length;
+    const items = board.run?.items || [];
+    const current = items.findIndex(s => ["failed", "source_failed", "running", "waiting_source"].includes(s.state));
+    const finished = items.filter(s => s.state === "done").length;
+    $("summary").textContent = editing ? count + " 镜待生成 · " + (choices.length-count) + " 镜跳过" :
+      (board.state === "failed" ? "队列已暂停" : board.state === "done" ? "队列已完成" : "队列执行中") +
+      " · 已生成 " + finished + "/" + count + (current >= 0 ? " · 分镜 " + (current+1) : "");
+    $("action").textContent = editing ? "开始生成" : board.state === "failed" ? "从当前镜继续" : board.state === "done" ? "新建队列" :
+      items[current]?.state === "waiting_source" ? "等待上一镜…" : "生成中…";
+    $("action").disabled = busy || (editing ? !count : board.state === "running");
+    for (const field of outputFields) field.disabled = busy || !editing;
+  }
+  function syncRow(row, index) {
+    const choice = choices[index];
+    const previous = board.shots[index - 1];
+    const canUseTail = previous && choice.generate &&
+      (choices[index - 1].generate || previous.existing || previous.active);
+    if (editing && !canUseTail) choice.tail = false;
+    if (editing && !choice.tail) choice.motion = false;
+    for (const input of row.querySelectorAll('input[type="checkbox"]')) {
+      input.checked = choice[input.name];
+      input.disabled = !editing || (input.name !== "generate" &&
+        (!canUseTail || (input.name === "motion" && !choice.tail)));
+    }
+    const ending = row.querySelector('[name="ending_seconds"]');
+    if (ending) ending.disabled = !editing || !choice.generate || !Number(ending.max);
+  }
+  shots.addEventListener("change", event => {
+    const input = event.target;
+    if (input.type !== "checkbox" || input.disabled) return;
+    const row = input.closest(".shot");
+    const index = Number(row.dataset.index);
+    choices[index][input.name] = input.checked;
+    syncRow(row, index);
+    if (input.name === "generate" && row.nextElementSibling) syncRow(row.nextElementSibling, index + 1);
+    summary();
+  });
+  shots.addEventListener("input", event => {
+    const input = event.target;
+    if (input.name === "ending_seconds" && !input.disabled) {
+      choices[Number(input.closest(".shot").dataset.index)].ending_seconds = Number(input.value);
+    }
+  });
+  function render() {
+    $("reset").hidden = editing || board.state !== "failed";
+    $("project").textContent = board.name + " · 分镜方案 V" + version;
+    $("output").hidden = false;
+    $("resolution").value = board.run?.resolution || "720p";
+    $("ratio").value = board.run?.ratio || "adaptive";
+    $("motion-hint").hidden = !editing || board.shots.length < 2;
+    shots.replaceChildren(...board.shots.map((shot, i) => {
+      const row = shotTemplate.cloneNode(true);
+      row.dataset.index = i;
+      row.querySelector("img").src = shot.image;
+      const choice = choices[i];
+      const state = editing ? "" : board.run.items[i].state;
+      row.dataset.state = state;
+      const status = editing ? (shot.active ? "单镜任务进行中" : "") :
+        state === "skipped" && choice.job ? (choice.external ? "沿用单镜任务" : "沿用成片") : labels[state];
+      row.querySelector("strong").textContent = "分镜 " + (i+1) + (status ? " · " + status : "");
+      row.querySelector("small").textContent = shot.start + "–" + shot.end + " 秒";
+      row.querySelector('[name="generate"]').after(shot.existing ? "重新生成" : "生成");
+      for (const input of row.querySelectorAll('input[type="checkbox"]')) {
+        input.setAttribute("aria-label", `分镜 ${i + 1} ${input.parentElement.textContent}`);
+      }
+      if (editing && i) row.querySelector('[name="motion"]').setAttribute("aria-describedby", "batch-motion-hint");
+      const ending = row.querySelector('[name="ending_seconds"]');
+      if (i === board.shots.length - 1) {
+        ending.max = Math.max(0, Math.floor((30 - (Number(shot.end) - Number(shot.start))) * 10 + 0.000001) / 10);
+        ending.value = choice.ending_seconds || 0;
+        ending.nextElementSibling.textContent = Number(ending.max) ? "原曲结束后继续表演 · 最多 " + ending.max + " 秒" : "本镜已达 30 秒，无法延长";
+      } else {
+        ending.parentElement.remove();
+      }
+      syncRow(row, i);
+      return row;
+    }));
+    feedback(editing ? "" : board.run.error);
+    summary();
+  }
+  function load(data) {
+    board = data;
+    if (board.run) {editing = false; choices = board.run.items;}
+    else draft();
+    render();
+  }
+  async function refresh() {
+    try {load(await request());}
+    catch (e) {feedback(e.message);}
+    if (dialog.open && (!board || board.state === "running")) timer = setTimeout(refresh,2000);
+  }
+  $("action").onclick = async () => {
+    if (busy) return;
+    if (!editing && board.state === "done") {draft(); render(); return;}
+    if (editing && [...shots.querySelectorAll("input")].some(input => !input.reportValidity())) return;
+    busy = true; clearTimeout(timer); summary(); shots.inert = true;
+    try {
+      load(editing ? await request("",{previous:board.run?.id || "",resolution:$("resolution").value,ratio:$("ratio").value,
+        shots:choices.map((shot, i) => {
+          if (!shot.generate) return {...shot, ending_seconds:0};
+          if (shot.tail && !choices[i-1].generate && board.shots[i-1].active) {
+            return {...shot, source_job:board.shots[i-1].active};
+          }
+          return shot;
+        })}) :
+        await request("/"+board.run.id+"/resume",{}));
+      if (dialog.open && board.state === "running") timer = setTimeout(refresh,1000);
+    } catch (e) {
+      feedback(e.message);
+      $("error").scrollIntoView({block:"nearest"});
+    }
+    finally {busy = false; shots.inert = false; summary();}
+  };
+  $("reset").onclick = () => {draft(); render();};
+  void refresh();
+}
+
+// Bookmarked links from the standalone batch page open the corresponding workspace.
+if (location.pathname === "/static/mv-batch.html") {
+  const query = new URLSearchParams(location.search);
+  location.replace("/#mv/" + encodeURIComponent(query.get("record") || "") + "?version=" + encodeURIComponent(query.get("version") || ""));
+}

@@ -7,8 +7,10 @@ from pathlib import Path
 import shutil
 import wave
 
+from PIL import Image
+
 from . import media
-from .mv_clip import clip_inputs, get_clip, validate_prompt
+from .mv_clip import clip_inputs, get_clip, legacy_clip_inputs, reference_count, validate_prompt, validate_excluded_images
 from .music_listening import saved_analysis, report_versions
 from .storage import decode_job, identifier, now, process_lock
 
@@ -109,6 +111,35 @@ def operations(store, record_id):
                 for row in rows}
 
 
+def claim_operation(store, owner, scope, trace, expected):
+    # Reconcile a worker that stopped while its model request was in flight.
+    operations(store, owner)
+    with store.connect() as con:
+        con.execute("BEGIN IMMEDIATE")
+        if not con.execute("SELECT 1 FROM mv_records WHERE id=?", (owner,)).fetchone():
+            raise KeyError("找不到 MV 制作记录")
+        previous = con.execute("SELECT trace,status FROM mv_operations WHERE record_id=? AND scope=?",
+                               (owner, scope)).fetchone()
+        if previous and (previous["status"] == "running" or
+                         (expected is not None and expected != previous["trace"])):
+            return previous["trace"]
+        con.execute("INSERT OR REPLACE INTO mv_operations VALUES (?,?,?,'running',NULL,NULL)",
+                    (owner, scope, trace))
+    return None
+
+
+def finish_operation(store, trace, summary):
+    with store.connect() as con:
+        con.execute("UPDATE mv_operations SET status='succeeded', result=? WHERE trace=?",
+                    (json.dumps(summary, ensure_ascii=False), trace))
+
+
+def fail_operation(store, trace, error):
+    with store.connect() as con:
+        con.execute("UPDATE mv_operations SET status='failed', error=? WHERE trace=? AND status='running'",
+                    (error, trace))
+
+
 def get_record(store, record_id, version):
     with store.connect() as con:
         con.execute("BEGIN")
@@ -139,6 +170,55 @@ def save_board(con, owner, version, board):
                 (json.dumps(board, ensure_ascii=False), owner, version))
 
 
+def replace_board_image(store, owner, version, slot, body, limit):
+    mime, data = uploaded_frame(body.data)
+    if len(data) > limit * 1024**2:
+        raise ValueError("参考图超过模型输入上限")
+    try:
+        with Image.open(io.BytesIO(data), formats=("JPEG", "PNG", "WEBP")) as image:
+            if Image.MIME[image.format] != mime:
+                raise ValueError("图片格式与文件类型不符")
+            image.verify()
+    except (OSError, SyntaxError, Image.DecompressionBombError) as exc:
+        raise ValueError("无法读取参考图，请重新选择图片") from exc
+    digest = hashlib.sha256(data).hexdigest()
+    replacement = {"name": body.name, "url": f"/api/mv/records/{owner}/media/{digest}"}
+    with store.connect() as con:
+        con.execute("BEGIN IMMEDIATE")
+        board = read_board(con, owner, version)
+        if not 1 <= slot <= len(board["images"]):
+            raise ValueError("参考图编号无效")
+        original = board["images"][slot - 1]
+        if original["url"] != replacement["url"]:
+            if original["url"] != body.expected_url:
+                raise ValueError("这张参考图已更新，请重新打开后核对")
+            history = board.setdefault("image_history", {}).setdefault(str(slot), [])
+            if not any(item["url"] == original["url"] for item in history):
+                history.append(original)
+            board["images"][slot - 1] = replacement
+            con.execute("INSERT OR IGNORE INTO mv_media VALUES (?,?,?,?)", (owner, digest, mime, data))
+            sizes = dict(con.execute("SELECT digest,length(content) FROM mv_media WHERE record_id=?", (owner,)))
+            def check_size(images):
+                if sum(sizes[img["url"].rsplit("/", 1)[-1]] for img in images) > limit * 1024**2:
+                    raise ValueError("替换后参考图总大小超过模型输入上限，请缩小图片")
+            check_size(board["images"])
+            for i, clip in enumerate(board["clips"]):
+                if str(slot) not in clip.get("image_overrides", {}):
+                    check_size(clip_inputs(board, i)["images"])
+                # Even a custom slot can be restored to the shared image in an open editor.
+                clip["edit_number"] = clip.get("edit_number", 0) + 1
+            legacy = con.execute("""SELECT id, request FROM jobs WHERE kind='video_generation'
+                AND json_extract(request,'$.mv_record_id')=? AND json_extract(request,'$.version')=?
+                AND json_extract(request,'$.clip_inputs') IS NULL AND json_extract(request,'$.upscale_of') IS NULL""",
+                (owner, version)).fetchall()
+            for row in legacy:
+                request = json.loads(row["request"])
+                request["clip_inputs"] = legacy_clip_inputs(board, request["clip_index"])
+                con.execute("UPDATE jobs SET request=? WHERE id=?", (json.dumps(request, ensure_ascii=False), row["id"]))
+            save_board(con, owner, version, board)
+        return {key: board[key] for key in ("images", "clips", "image_history") if key in board}
+
+
 def edit_clip(store, owner, version, index, body, limit):
     with store.connect() as con:
         con.execute("BEGIN IMMEDIATE")
@@ -147,14 +227,21 @@ def edit_clip(store, owner, version, index, body, limit):
         if clip.get("edit_number", 0) != body.expected:
             raise ValueError("此镜已在其他页面修改，请重新打开后编辑")
         current = clip_inputs(board, index)
+        count = reference_count(len(current["images"]), body.images, body.image_count, len(board["images"]))
+        excluded = current.get("excluded_images", []) if body.excluded_images is None else sorted(set(body.excluded_images))
+        validate_excluded_images(excluded, count)
+        validate_prompt(body.prompt, clip, count, excluded)
         if body.prompt.strip() != current["prompt"]:
-            validate_prompt(body.prompt, clip, len(current["images"]))
             clip.setdefault("revisions", []).append(body.prompt.strip())
+        if body.excluded_images is not None:
+            clip["excluded_images"] = excluded
         overrides = clip.setdefault("image_overrides", {})
+        for slot in range(count + 1, len(current["images"]) + 1):
+            overrides.pop(str(slot), None)
         for slot, image in body.images.items():
-            if not 1 <= slot <= len(current["images"]):
-                raise ValueError("参考图编号无效")
             if image is None:
+                if slot > len(board["images"]):
+                    raise ValueError("新增参考图没有对应的整版图")
                 overrides.pop(str(slot), None)
                 continue
             mime, data = uploaded_frame(image.data)
@@ -163,7 +250,7 @@ def edit_clip(store, owner, version, index, body, limit):
             overrides[str(slot)] = {"name": image.name, "url": f"/api/mv/records/{owner}/media/{digest}"}
         sizes = [con.execute("SELECT length(content) FROM mv_media WHERE record_id=? AND digest=?",
                              (owner, image["url"].split("/")[-1])).fetchone()[0]
-                 for image in clip_inputs(board, index)["images"]]
+                 for slot, image in enumerate(clip_inputs(board, index)["images"], 1) if slot not in excluded]
         if sum(sizes) > limit * 1024**2:
             raise ValueError("本镜参考图总大小超过模型输入上限")
         clip["edit_number"] = body.expected + 1
@@ -324,6 +411,9 @@ def delete_record(store, record_id, *, version=None, delete_if_last=False):
     next_version = None
     with store.connect() as con:
         con.execute("BEGIN IMMEDIATE")
+        if con.execute("SELECT 1 FROM mv_batches WHERE owner=? AND state='running' AND (? IS NULL OR version=?)",
+                       (record_id, version, version)).fetchone():
+            raise ValueError("批量生成正在执行，请等待队列结束")
         if con.execute("""SELECT 1 FROM mv_operations WHERE record_id=? AND status='running'
             AND (? IS NULL OR scope='version' OR scope=? OR scope LIKE ?)""",
             (record_id, version, f"listening/{version}", f"rewrite/{version}/%")).fetchone():

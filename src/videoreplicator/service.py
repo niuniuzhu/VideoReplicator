@@ -11,6 +11,7 @@ from urllib.parse import unquote, urlsplit
 from .assets import generate_asset_image, plan_scene_views
 from .config import AppConfig, Config
 from . import media
+from .mv_batch import advance_batches
 from .models import ModelClient
 from .schema import Analysis, FullScript, Story, Storyboard, VisualResult, h3_prompt, validate_timeline
 from .partition import compile_script, default_duration
@@ -112,6 +113,7 @@ class Service:
         with process_lock(self.store.root / "worker.lock") as acquired:
             if not acquired:
                 return
+            advance_batches(self.store, self.config)
             job = self.store.next_job()
             if not job:
                 return

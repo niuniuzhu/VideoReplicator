@@ -1,6 +1,7 @@
 """Submit a storyboard clip and advance its remote job one step at a time."""
 from contextlib import contextmanager
 import base64
+import io
 from decimal import Decimal
 import json
 import logging
@@ -15,6 +16,7 @@ import httpx
 
 from . import media
 from .call_log import log_value, start_call, write_call
+from .mv_clip import legacy_clip_inputs, validate_ending, validate_excluded_images, validate_prompt
 from .schema import h3_prompt
 from .storage import merge_mv_metadata
 
@@ -65,7 +67,7 @@ def build_request(store, board, index, config):
     return encoded
 
 
-def mv_song_excerpt(data, start, end, app):
+def mv_song_excerpt(data, start, end, app, ending_seconds=0):
     with tempfile.TemporaryDirectory() as tmp:
         source = Path(tmp) / "song"
         output = Path(tmp) / "clip.wav"
@@ -79,7 +81,17 @@ def mv_song_excerpt(data, start, end, app):
         with wave.open(str(output), "rb") as audio:
             if audio.getnframes() != stop - first:
                 raise ValueError("原曲未完整覆盖本镜的音频区间")
-        return output.read_bytes()
+        if not ending_seconds:
+            return output.read_bytes()
+        with wave.open(str(output), "rb") as audio:
+            params = audio.getparams()
+            samples = audio.readframes(audio.getnframes())
+        silence = bytes(round(Decimal(str(ending_seconds)) * rate) * params.nchannels * params.sampwidth)
+        stream = io.BytesIO()
+        with wave.open(stream, "wb") as extended:
+            extended.setparams(params)
+            extended.writeframes(samples + silence)
+        return stream.getvalue()
 
 
 def build_mv_request(store, request, app):
@@ -90,18 +102,34 @@ def build_mv_request(store, request, app):
         if not row:
             raise KeyError("MV 分镜版本不存在")
         snapshot = json.loads(row[0])
-        clip = request.get("clip_inputs") or snapshot["clips"][request["clip_index"]]
+        clip = request.get("clip_inputs") or legacy_clip_inputs(snapshot, request["clip_index"])
         duration = Decimal(str(clip["end"])) - Decimal(str(clip["start"]))
+        ending = validate_ending(snapshot, request["clip_index"], request.get("ending_seconds", 0), clip)
         if not Decimal("0.2") <= duration <= 30:
             raise ValueError("H3 要求每段分镜时长在 0.2 至 30 秒之间")
         prompt = clip["prompt"]
+        excluded = clip.get("excluded_images", [])
+        pictures = clip.get("images", snapshot["images"])
+        validate_excluded_images(excluded, len(pictures))
+        if excluded:
+            validate_prompt(prompt, clip, len(pictures), excluded)
+            mapping = {old: new for new, old in enumerate((i for i in range(1, len(pictures)+1) if i not in excluded), 1)}
+            # H3 numbers reference images by submitted order; keep the UI's slot numbers stable.
+            prompt = re.sub(r"<Picture ([0-9]+)>", lambda match: f"<Picture {mapping[int(match[1])]}>" , prompt)
         # Older classic prompts start with the absolute song range.
         prefix = re.match(r"^(\d+(?:\.\d+)?)–(\d+(?:\.\d+)?)s:", prompt)
         if prefix and (Decimal(prefix[1]), Decimal(prefix[2])) == (Decimal(str(clip["start"])), Decimal(str(clip["end"]))):
             prompt = f"0–{duration:f}s:" + prompt[prefix.end():]
         content = [{"type": "text", "text": prompt}]
+        if ending:
+            content[0]["text"] += (
+                f"\n片尾延长设置：本次总时长 {duration + ending:f} 秒。所有动作按镜内时间执行。"
+                f"原曲在镜内第 {duration:f} 秒结束，随后 {ending:f} 秒为无声收尾。"
+                "无声段按提示词指定的动作收尾；未指定时自然收口、呼吸，延续人物情绪和细微动作。"
+                "收尾段保持静音，停止演唱口型；选定尾帧作为整个延长片段的结束画面。"
+            )
         size = 0
-        assets = [("image_url", image) for image in clip.get("images", snapshot["images"])]
+        assets = [("image_url", image) for slot, image in enumerate(pictures, 1) if slot not in excluded]
         assets.append(("audio_url", clip.get("song", snapshot["song"])))
         for role in ("first_frame", "last_frame", "video_url"):
             if request.get(role):
@@ -114,7 +142,7 @@ def build_mv_request(store, request, app):
                 raise ValueError("此版本的参考素材已丢失")
             mime, data = media_row
             if kind == "audio_url":
-                data = mv_song_excerpt(data, clip["start"], clip["end"], app)
+                data = mv_song_excerpt(data, clip["start"], clip["end"], app, ending)
                 mime = "audio/wav"
             size += 4 * ((len(data) + 2) // 3)
             if size > MAX_BYTES:

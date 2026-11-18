@@ -264,6 +264,30 @@ class VideoGenerationTest(unittest.TestCase):
         self.assertEqual(brief["current_prompt"], "Edited in dialog <Picture 1>")
         self.assertEqual(brief["rewrite_requirements"], "steady camera")
         self.assertEqual(brief["number"], 1)
+        frame_png = self.png.read_bytes()
+        cut_frame = {"job_id": "job_previous_shot", "edge": "last_frame"}
+        saved_frame = {"media_digest": board["images"][0]["url"].rsplit("/", 1)[1]}
+        uploaded = edited["images"]["1"]
+        choices = (
+            ({"first_frame": uploaded}, [("首帧", uploaded["data"])]),
+            ({"last_frame": saved_frame}, [("尾帧", body["images"][0])]),
+            ({"first_frame": cut_frame, "last_frame": uploaded},
+             [("首帧", "data:image/png;base64," + base64.b64encode(frame_png).decode()), ("尾帧", uploaded["data"])]),
+        )
+        with patch("videoreplicator.mv.extract_frame", return_value=({}, frame_png)) as extract, \
+             patch("videoreplicator.mv.ModelClient.chat_result", return_value=RewrittenShot(
+                 number=1, duration_seconds=3, prompt="slow pan <Picture 1>")) as writer:
+            for frames, expected_frames in choices:
+                result = self.api.post(clip + "/rewrite", json={"expected": 1, **frames})
+                self.assertEqual(result.status_code, 200, result.text)
+                sent = writer.call_args.args[1]
+                self.assertEqual(len(sent), 3 + len(expected_frames) * 2)
+                self.assertEqual(sent[2]["image_url"]["url"], uploaded["data"])
+                for offset, (label, uri) in enumerate(expected_frames):
+                    self.assertTrue(sent[3 + offset * 2]["text"].startswith(label))
+                    self.assertEqual(sent[4 + offset * 2]["image_url"]["url"], uri)
+            extract.assert_called_once()
+            self.assertEqual(extract.call_args.args[2:], (board["record_id"], cut_frame["job_id"], "last_frame"))
         self.assertEqual([item["duration"] for item in brief["planned_shots"]], [3, 3])
         for number, duration, prompt in [(2, 3, "close <Picture 1>"), (1, 4, "close <Picture 1>"),
                                          (1, 3, "At 4 seconds: close <Picture 1>")]:
@@ -302,6 +326,367 @@ class VideoGenerationTest(unittest.TestCase):
         current = self.api.get(owner).json()["snapshot"]["clips"]
         self.assertEqual([(c["start"], c["end"]) for c in current], [(0, 3), (3, 6)])
         self.assertFalse(self.requests)
+
+    def test_switch_reference_in_saved_prompt_rewrite_and_generation(self):
+        body = {"duration": 3, "max_shot": 3, "instruction": "", "pcm": "AAAA",
+                "images": ["data:image/png;base64,AAAA", "data:image/png;base64,AQID"]}
+        clips = [{"start": 0, "end": 3, "prompt": "pan <Picture 1>", "picture": 1}]
+        with patch("videoreplicator.web.generate_mv_prompt", return_value=clips):
+            board = self.api.post("/api/mv/storyboard", json=body).json()
+        route = "/api/mv/records/" + board["record_id"] + "/versions/1/clips/0"
+        prompt = "3-second close <Picture 2>"
+        saved = self.api.put(route, json={"expected": 0, "prompt": prompt})
+        self.assertEqual(saved.status_code, 200, saved.text)
+        job = self.api.post(route + "/videos", json={"prompt": prompt}).json()
+        self.assertEqual(job["request"]["clip_inputs"]["prompt"], prompt)
+        self.store.update_job(job["id"], status="succeeded")
+        self.path.write_text(self.path.read_text(encoding="utf-8").replace(
+            '[models.rewrite]\nbase_url = ""\nmodel = ""',
+            '[models.rewrite]\nbase_url = "https://example.invalid"\nmodel = "test"'), encoding="utf-8")
+        from videoreplicator.mv import RewrittenShot
+        with patch("videoreplicator.mv.ModelClient.chat_result", return_value=RewrittenShot(
+                number=1, duration_seconds=3, prompt=prompt)):
+            rewritten = self.api.post(route + "/rewrite", json={"expected": 1, "prompt": prompt})
+        self.assertEqual(rewritten.status_code, 200, rewritten.text)
+        self.assertIn("<Picture 2>", rewritten.json()["prompt"])
+        for method, suffix in ((self.api.put, ""), (self.api.post, "/videos")):
+            invalid = method(route + suffix, json={"expected": 1, "prompt": "pan <Picture 3>"})
+            self.assertEqual(invalid.status_code, 400)
+            self.assertEqual(invalid.json()["detail"], "参考图编号无效：<Picture 3>。当前有 2 张参考图，可用编号为 1–2")
+        self.assertFalse(self.requests)
+
+    def test_add_reference_to_take_rewrite_and_clip_defaults(self):
+        from videoreplicator.mv import RewrittenShot
+        from videoreplicator.video_generation import build_mv_request
+
+        body = {"duration": 3, "max_shot": 3, "instruction": "", "images": ["data:image/png;base64,AAAA"],
+                "pcm": base64.b64encode(bytes(96000)).decode()}
+        clips = [{"start": 0, "end": 3, "prompt": "Pan <Picture 1>", "picture": 1}]
+        with patch("videoreplicator.web.generate_mv_prompt", return_value=clips):
+            board = self.api.post("/api/mv/storyboard", json=body).raise_for_status().json()
+        owner = "/api/mv/records/" + board["record_id"]
+        route = owner + "/versions/1/clips/0"
+        old = self.api.post(route + "/videos", json={}).raise_for_status().json()
+        self.store.update_job(old["id"], status="succeeded")
+        data = self.png.read_bytes()
+        image = {"name": "补充图.png", "data": "data:image/png;base64," + base64.b64encode(data).decode()}
+        prompt = "Pan <Picture 2>"
+        for slot in (3, 10):
+            self.assertEqual(self.api.post(route + "/videos", json={"images": {slot: image}}).status_code, 400)
+        take = self.api.post(route + "/videos", json={"source_job_id": old["id"], "prompt":prompt,
+            "images": {2: image}}).raise_for_status().json()
+        appended = take["request"]["clip_inputs"]["images"][1]
+        self.assertEqual(self.api.get(appended["url"]).content, data)
+        payload = json.loads(build_mv_request(self.store, take["request"], self.service.config.app))
+        self.assertEqual([item["image_url"]["url"] for item in payload["content"] if item["type"] == "image_url"],
+                         [body["images"][0], image["data"]])
+        self.store.update_job(take["id"], status="succeeded")
+        self.path.write_text(self.path.read_text(encoding="utf-8").replace(
+            '[models.rewrite]\nbase_url = ""\nmodel = ""',
+            '[models.rewrite]\nbase_url = "https://example.invalid"\nmodel = "test"'), encoding="utf-8")
+        edit = {"expected":0, "prompt":prompt, "image_count":2, "images": {2: image}}
+        with patch("videoreplicator.mv.ModelClient.chat_result", return_value=RewrittenShot(
+                number=1, duration_seconds=3, prompt=prompt)) as writer:
+            self.api.post(route + "/rewrite", json=edit).raise_for_status()
+        self.assertEqual(sum(item["type"] == "image_url" for item in writer.call_args.args[1]), 2)
+        saved = self.api.put(route, json=edit).raise_for_status().json()
+        self.assertEqual(saved["image_overrides"]["2"], appended)
+        default_take = self.api.post(route + "/videos", json={}).raise_for_status().json()
+        self.assertEqual(default_take["request"]["clip_inputs"]["images"][1], appended)
+        self.store.update_job(default_take["id"], status="succeeded")
+        self.api.put(route, json={"expected":1, "prompt": clips[0]["prompt"], "image_count":1}).raise_for_status()
+        self.assertEqual(len(self.api.get(owner).json()["snapshot"]["images"]), 1)
+        replay = self.api.post(route + "/videos", json={"source_job_id": take["id"]}).raise_for_status().json()
+        self.assertEqual(replay["request"]["clip_inputs"]["images"][1], appended)
+
+    def test_removed_references_are_not_sent_and_numbers_remain_consistent(self):
+        from videoreplicator.video_generation import build_mv_request
+        images = ["data:image/png;base64," + base64.b64encode(bytes([i])*3).decode() for i in range(3)]
+        body = {"duration": 3, "max_shot": 3, "instruction": "", "pcm": base64.b64encode(bytes(96000)).decode(), "images": images}
+        prompt = "3-second shot <Picture 1> and <Picture 3>"
+        clips = [{"start": 0, "end": 3, "prompt": prompt, "picture": 2}]
+        with patch("videoreplicator.web.generate_mv_prompt", return_value=clips):
+            board = self.api.post("/api/mv/storyboard", json=body).json()
+        version = "/api/mv/records/" + board["record_id"] + "/versions/1"
+        route = version + "/clips/0"
+        original = self.api.post(route + "/videos", json={}).json()
+        self.store.update_job(original["id"], status="succeeded")
+        for excluded, text in (([1, 2, 3], prompt), ([4], prompt), ([2], "shot <Picture 2>")):
+            response = self.api.post(route + "/videos", json={"excluded_images": excluded, "prompt": text})
+            self.assertEqual(response.status_code, 400)
+        job = self.api.post(route + "/videos", json={"source_job_id": original["id"], "excluded_images": [2]}).json()
+        encoded = json.loads(build_mv_request(self.store, job["request"], self.service.config.app))
+        self.assertEqual(encoded["content"][0]["text"], "3-second shot <Picture 1> and <Picture 2>")
+        self.assertEqual([item["image_url"]["url"] for item in encoded["content"] if item["type"] == "image_url"], [images[0], images[2]])
+        self.assertEqual(job["request"]["clip_inputs"]["prompt"], prompt)
+        self.assertNotIn("excluded_images", self.store.job(original["id"])["request"]["clip_inputs"])
+        self.store.update_job(job["id"], status="succeeded")
+        saved = self.api.put(route, json={"expected": 0, "prompt": prompt, "excluded_images": [2]})
+        self.assertEqual(saved.status_code, 200, saved.text)
+        self.path.write_text(self.path.read_text(encoding="utf-8").replace(
+            '[models.rewrite]\nbase_url = ""\nmodel = ""',
+            '[models.rewrite]\nbase_url = "https://example.invalid"\nmodel = "test"'), encoding="utf-8")
+        from videoreplicator.mv import RewrittenShot
+        with patch("videoreplicator.mv.ModelClient.chat_result", return_value=RewrittenShot(
+                number=1, duration_seconds=3, prompt="pan <Picture 3>")) as writer:
+            response = self.api.post(route + "/rewrite", json={"expected": 1})
+        self.assertEqual(response.status_code, 200, response.text)
+        sent = writer.call_args.args[1]
+        self.assertEqual([item["image_url"]["url"] for item in sent if item["type"] == "image_url"], [images[0], images[2]])
+        self.assertEqual(json.loads(sent[0]["text"])["available_pictures"], [1, 3])
+        from videoreplicator.mv_batch import advance_batches
+        self.assertEqual(self.api.post(version + "/batch", json={"shots": [{"generate": True}]}).status_code, 200)
+        advance_batches(self.store, self.service.config)
+        batch = self.api.get(version + "/batch").json()
+        default_job = self.store.job(batch["run"]["items"][0]["job"])
+        self.assertEqual(default_job["request"]["clip_inputs"]["excluded_images"], [2])
+        self.store.update_job(default_job["id"], status="succeeded")
+        restored = self.api.post(route + "/videos", json={"source_job_id": job["id"], "excluded_images": []}).json()
+        encoded = json.loads(build_mv_request(self.store, restored["request"], self.service.config.app))
+        self.assertEqual(len([item for item in encoded["content"] if item["type"] == "image_url"]), 3)
+        self.assertFalse(self.requests)
+
+    def test_rewrite_uses_extended_final_shot_timeline(self):
+        from videoreplicator.mv import RewrittenShot
+        body = {"duration": 20, "max_shot": 30, "instruction": "", "pcm": "AAAA",
+                "images": ["data:image/png;base64,AAAA"]}
+        clips = [{"start": start, "end": end, "prompt": "pan <Picture 1>", "picture": 1}
+                 for start, end in [(0, 2), (2, 3.88), (3.88, 20)]]
+        with patch("videoreplicator.web.generate_mv_prompt", return_value=clips):
+            board = self.api.post("/api/mv/storyboard", json=body).json()
+        self.path.write_text(self.path.read_text(encoding="utf-8").replace(
+            '[models.rewrite]\nbase_url = ""\nmodel = ""',
+            '[models.rewrite]\nbase_url = "https://example.invalid"\nmodel = "test"'), encoding="utf-8")
+        route = "/api/mv/records/" + board["record_id"] + "/versions/1/clips/"
+        result = RewrittenShot(number=3, duration_seconds="21.12", prompt="第18秒关掉自拍相机")
+        with patch("videoreplicator.mv.ModelClient.chat_result", return_value=result) as writer:
+            options = {"expected": 0, "ending_seconds": 5, "requirements": result.prompt}
+            self.assertEqual(self.api.post(route + "1/rewrite", json=options).status_code, 400)
+            writer.assert_not_called()
+            response = self.api.post(route + "2/rewrite", json=options)
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.json()["prompt"], "0–21.12s: 第18秒关掉自拍相机")
+            brief = json.loads(writer.call_args.args[1][0]["text"])
+            self.assertEqual(brief["audio_duration_seconds"], 16.12)
+            self.assertEqual(brief["duration_seconds"], 21.12)
+            self.assertEqual(brief["planned_shots"][2]["duration"], 21.12)
+
+    def test_last_shot_extension_preserves_song_and_source_settings(self):
+        from videoreplicator.video_generation import build_mv_request
+        pcm = b"\x12\x34" * 64000
+        body = {"duration": 4, "max_shot": 2, "instruction": "", "pcm": base64.b64encode(pcm).decode(),
+                "images": ["data:image/png;base64,AAAA"]}
+        clips = [{"start": i*2, "end": (i+1)*2, "prompt": "pan <Picture 1>", "picture": 1} for i in range(2)]
+        with patch("videoreplicator.web.generate_mv_prompt", return_value=clips):
+            board = self.api.post("/api/mv/storyboard", json=body).json()
+        version = "/api/mv/records/" + board["record_id"] + "/versions/1"
+        route = version + "/clips/1/videos"
+        self.assertEqual(self.api.post(version + "/clips/0/videos", json={"ending_seconds": 1}).status_code, 400)
+        self.assertEqual(self.api.post(route, json={"ending_seconds": 28.1}).status_code, 400)
+        self.assertEqual(self.api.post(route, json={"ending_seconds": -1}).status_code, 422)
+        job = self.api.post(route, json={"ending_seconds": 1.5}).json()
+        self.assertEqual((job["request"]["clip_inputs"]["start"], job["request"]["clip_inputs"]["end"]), (2, 4))
+        sent = json.loads(build_mv_request(self.store, job["request"], self.service.config.app))
+        audio_url = next(item["audio_url"]["url"] for item in sent["content"] if item["type"] == "audio_url")
+        with wave.open(io.BytesIO(base64.b64decode(audio_url.split(",")[1]))) as audio:
+            self.assertEqual(audio.getnframes() / audio.getframerate(), 3.5)
+            self.assertEqual(audio.readframes(32000), pcm[64000:])
+            self.assertEqual(audio.readframes(24000), bytes(48000))
+        self.assertIn("本次总时长 3.5 秒", sent["content"][0]["text"])
+        self.assertIn("镜内第 2 秒结束", sent["content"][0]["text"])
+        self.store.update_job(job["id"], status="succeeded")
+        replay = self.api.post(route, json={"source_job_id": job["id"]}).json()
+        self.assertEqual(replay["request"]["ending_seconds"], 1.5)
+        self.store.update_job(replay["id"], status="succeeded")
+        reset = self.api.post(route, json={"source_job_id": job["id"], "ending_seconds": 0}).json()
+        original = json.loads(build_mv_request(self.store, reset["request"], self.service.config.app))
+        self.assertNotIn("片尾延长设置", original["content"][0]["text"])
+        self.assertEqual(reset["request"]["ending_seconds"], 0)
+        first = self.api.post(version + "/clips/0/videos", json={}).json()
+        for take, duration in ((first, 2), (job, 3.5)):
+            folder = self.store.root / "jobs" / take["id"]
+            folder.mkdir(exist_ok=True, parents=True)
+            subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+                            f"testsrc2=s=64x64:r=20:d={duration}", "-c:v", "libx264", str(folder / "result.mp4")], check=True)
+            self.store.update_job(take["id"], status="succeeded")
+        exported = self.api.post("/api/videos/export-sequence", json=[first["id"], job["id"]])
+        self.assertEqual(exported.status_code, 200)
+        output = self.store.root / "ending-export.mp4"
+        output.write_bytes(exported.content)
+        from videoreplicator import media
+        self.assertAlmostEqual(media.probe(output, self.service.config.app)["duration"], 5.5, places=2)
+
+    def test_batch_follows_new_take_and_retries_only_failed_shot(self):
+        from videoreplicator.mv_batch import advance_batches
+        body = {"duration": 3, "max_shot": 1, "instruction": "", "pcm": "AAAA",
+                "images": ["data:image/png;base64,AAAA"]}
+        clips = [{"start": i, "end": i+1, "prompt": "pan <Picture 1>", "picture": 1} for i in range(3)]
+        with patch("videoreplicator.web.generate_mv_prompt", return_value=clips):
+            board = self.api.post("/api/mv/storyboard", json=body).json()
+        version = "/api/mv/records/" + board["record_id"] + "/versions/1"
+        route = version + "/batch"
+        take = self.api.post(version + "/clips/0/videos", json={}).json()
+        self.store.update_job(take["id"], status="succeeded")
+        choices = {"resolution":"1080p","ratio":"9:16",
+                   "shots":[{"generate":False},{"generate":True,"tail":True},{"generate":True,"tail":True,"motion":True,"ending_seconds":2}]}
+        invalid = {**choices, "shots":[{"generate":False},{"generate":False},choices["shots"][2]]}
+        self.assertEqual(self.api.post(route, json=invalid).status_code, 400)
+        self.assertEqual(self.api.post(route, json={**choices, "ratio":"invalid"}).status_code, 422)
+        for index, seconds in ((1, 1), (2, 29.1)):
+            invalid = json.loads(json.dumps(choices))
+            invalid["shots"][index]["ending_seconds"] = seconds
+            self.assertEqual(self.api.post(route, json=invalid).status_code, 400)
+        started = self.api.post(route, json=choices).json()
+        self.assertEqual(started["run"]["items"][0]["job"],take["id"])
+        self.assertEqual(self.api.post(route,json=choices).status_code,400)
+        def step():
+            advance_batches(self.store,self.service.config)
+            return self.api.get(route).json()
+        with patch("videoreplicator.mv_batch.extract_frame", return_value=({},b"png")), patch("videoreplicator.mv_batch.media.motion_tail",return_value=b"mp4"):
+            second = step()["run"]["items"][1]["job"]
+            self.assertEqual(self.store.job(second)["request"]["first_frame"]["job_id"], take["id"])
+            self.assertIsNone(step()["run"]["items"][2]["job"])
+            self.store.update_job(second,status="succeeded")
+            step()
+            third = step()["run"]["items"][2]["job"]
+            self.assertEqual(self.store.job(third)["request"]["ending_seconds"], 2)
+            self.assertEqual(self.store.job(third)["request"]["video_url"]["job_id"], second)
+            self.store.update_job(third,status="failed",error="test failure")
+            self.assertEqual(step()["state"],"failed")
+            self.api.post(route+"/"+started["run"]["id"]+"/resume").raise_for_status()
+            retried = step()["run"]["items"][2]["job"]
+            self.assertNotEqual(retried,third)
+            self.assertEqual(self.store.job(retried)["request"]["ending_seconds"], 2)
+            for job in (second, third, retried):
+                request = self.store.job(job)["request"]
+                self.assertEqual((request["resolution"], request["ratio"]), ("1080p", "9:16"))
+            self.store.update_job(retried,status="succeeded")
+            step()
+            finished = step()
+            self.assertEqual(finished["state"],"done")
+            self.assertEqual([s["job"] for s in finished["run"]["items"]],[take["id"],second,retried])
+
+        versions = version.rsplit("/", 1)[0]
+        with patch("videoreplicator.web.generate_mv_prompt", return_value=clips):
+            self.api.post(versions, json=body).raise_for_status()
+        selection = [{"generate":False}, {"generate":True}, {"generate":False}]
+        run = self.api.post(versions + "/2/batch", json={"shots":selection}).raise_for_status().json()["run"]
+        self.assertEqual([item["state"] for item in run["items"]], ["skipped", "waiting", "skipped"])
+        self.assertIsNone(run["items"][0]["job"])
+        advance_batches(self.store, self.service.config)
+        items = self.api.get(versions + "/2/batch").json()["run"]["items"]
+        self.assertIsNotNone(items[1]["job"])
+
+    def test_batch_recovers_job_committed_before_plan_update(self):
+        from videoreplicator.mv_batch import advance_batches
+
+        body = {"duration": 1, "max_shot": 1, "instruction": "", "pcm": "AAAA",
+                "images": ["data:image/png;base64,AAAA"]}
+        clips = [{"start": 0, "end": 1, "prompt": "pan <Picture 1>", "picture": 1}]
+        with patch("videoreplicator.web.generate_mv_prompt", return_value=clips):
+            board = self.api.post("/api/mv/storyboard", json=body).raise_for_status().json()
+        route = f"/api/mv/records/{board['record_id']}/versions/1/batch"
+        started = self.api.post(route, json={"shots": [{"generate": True}]}).raise_for_status().json()
+        enqueue = self.store.enqueue
+
+        def stop_after_commit(*args, **kwargs):
+            enqueue(*args, **kwargs)
+            raise KeyboardInterrupt
+
+        with patch.object(self.store, "enqueue", side_effect=stop_after_commit):
+            with self.assertRaises(KeyboardInterrupt):
+                advance_batches(self.store, self.service.config)
+        self.assertEqual(self.api.get(route).json()["run"]["items"][0]["state"], "waiting")
+        committed = self.store.jobs()[0]
+        self.assertEqual(committed["request"]["batch_token"], f"{started['run']['id']}/0/1")
+
+        advance_batches(self.store, self.service.config)
+
+        item = self.api.get(route).json()["run"]["items"][0]
+        self.assertEqual((item["state"], item["job"]), ("running", committed["id"]))
+        self.assertEqual(len(self.store.jobs()), 1)
+
+    def test_batch_waits_for_skipped_shots_active_take(self):
+        from videoreplicator.mv_batch import advance_batches
+
+        body = {"duration": 2, "max_shot": 1, "instruction": "", "pcm": "AAAA",
+                "images": ["data:image/png;base64,AAAA"]}
+        clips = [{"start": i, "end": i+1, "prompt": "pan <Picture 1>", "picture": 1} for i in range(2)]
+        with patch("videoreplicator.web.generate_mv_prompt", return_value=clips):
+            board = self.api.post("/api/mv/storyboard", json=body).json()
+        version = "/api/mv/records/" + board["record_id"] + "/versions/1"
+        route = version + "/batch"
+        single = version + "/clips/0/videos"
+        old = self.api.post(single, json={}).raise_for_status().json()["id"]
+        self.store.update_job(old, status="succeeded")
+        self.api.post(version + "/clips/0/adopt/" + old).raise_for_status()
+        active = self.api.post(single, json={}).raise_for_status().json()["id"]
+        first = self.api.get(route).json()["shots"][0]
+        self.assertEqual((first["existing"], first["active"]), (old, active))
+        choices = [{"generate":False}, {"generate":True,"tail":True,"motion":True,"source_job":active}]
+        self.assertEqual(self.api.post(route, json={"shots": [choices[0], {**choices[1], "source_job":"missing"}]}).status_code, 400)
+        run = self.api.post(route, json={"shots":choices}).raise_for_status().json()["run"]
+        self.assertEqual(run["items"][0]["job"], active)
+
+        def step():
+            advance_batches(self.store, self.service.config)
+            return self.api.get(route).json()["run"]["items"][1]
+
+        with patch("videoreplicator.mv_batch.extract_frame", return_value=({}, b"png")) as frame, \
+                patch("videoreplicator.mv_batch.media.motion_tail", return_value=b"mp4"):
+            self.assertEqual(step()["state"], "waiting_source")
+            self.store.update_job(active, status="running")
+            self.assertIsNone(step()["job"])
+            self.store.update_job(active, status="failed", error="test failure")
+            self.assertEqual(step()["state"], "source_failed")
+            frame.assert_not_called()
+            self.store.update_job(active, status="succeeded")
+            self.api.post(route + "/" + run["id"] + "/resume").raise_for_status()
+            request = self.store.job(step()["job"])["request"]
+            self.assertEqual(request["first_frame"]["job_id"], active)
+            self.assertEqual(request["video_url"]["job_id"], active)
+
+    def test_replace_board_image_preserves_takes_custom_slots_and_other_versions(self):
+        original = "data:image/png;base64,AAAA"
+        body = {"duration": 3, "max_shot": 1, "instruction": "", "pcm": "AAAA", "images": [original, original]}
+        clips = [{"start": i, "end": i+1, "prompt": "pan <Picture 1>", "picture": 1} for i in range(3)]
+        with patch("videoreplicator.web.generate_mv_prompt", return_value=clips):
+            board = self.api.post("/api/mv/storyboard", json=body).json()
+            owner = "/api/mv/records/" + board["record_id"]
+            self.assertEqual(self.api.post(owner + "/versions", json=body).status_code, 200)
+        version = owner + "/versions/1"
+        original_url = board["images"][0]["url"]
+        custom = self.api.put(version + "/clips/2", json={"expected": 0, "prompt": clips[2]["prompt"],
+            "images": {"1": {"name": "custom.png", "data": "data:image/png;base64,AQID"}}}).json()
+        take = self.api.post(version + "/clips/0/videos", json={}).json()
+        pending = self.api.post(version + "/clips/1/videos", json={}).json()
+        with self.store.connect() as con:
+            con.execute("UPDATE jobs SET status='succeeded' WHERE id=?", (take["id"],))
+            con.execute("UPDATE jobs SET request=json_remove(request,'$.clip_inputs') WHERE id=?", (pending["id"],))
+        self.api.post(version + "/clips/0/adopt/" + take["id"]).raise_for_status()
+        upload = {"expected_url": original_url, "name": "new.png",
+                  "data": "data:image/png;base64," + base64.b64encode(self.png.read_bytes()).decode()}
+        route = version + "/images/1"
+        self.assertEqual(self.api.put(route, json={**upload, "expected_url": "stale"}).status_code, 400)
+        changed = self.api.put(route, json=upload).json()
+        self.assertEqual(self.api.put(route, json=upload).json(), changed)
+        self.assertEqual(changed["images"][1], board["images"][1])
+        self.assertEqual(changed["clips"][2]["image_overrides"], custom["image_overrides"])
+        self.assertEqual(changed["clips"][0]["selected_video"], take["id"])
+        self.assertEqual(self.api.get(owner + "?version=2").json()["snapshot"]["images"], board["images"])
+        self.assertEqual(self.store.job(pending["id"])["request"]["clip_inputs"]["images"], board["images"])
+        self.assertEqual(self.store.job(take["id"])["request"], take["request"])
+        self.assertEqual(self.api.get(original_url).content, bytes(3))
+        self.assertEqual(self.api.post(version + "/clips/0/videos", json={"edit_number": 0}).status_code, 400)
+        current = self.api.post(version + "/clips/0/videos", json={
+            "source_job_id": take["id"], "use_current_clip_inputs": True}).json()
+        self.assertEqual(current["request"]["clip_inputs"]["images"], changed["images"])
+        with self.store.connect() as con:
+            con.execute("UPDATE jobs SET status='succeeded' WHERE id=?", (current["id"],))
+        replay = self.api.post(version + "/clips/0/videos", json={"source_job_id": take["id"]}).json()
+        self.assertEqual(replay["request"]["clip_inputs"], take["request"]["clip_inputs"])
+        other = self.api.post(version + "/clips/2/videos", json={}).json()
+        self.assertEqual(other["request"]["clip_inputs"]["images"][0], custom["image_overrides"]["1"])
 
     def test_delete_mv_version_and_confirm_last_record(self):
         body = {"duration": 1, "max_shot": 1, "instruction": "", "pcm": "AAAA",

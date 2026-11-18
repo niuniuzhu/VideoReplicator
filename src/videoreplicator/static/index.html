@@ -11,6 +11,7 @@
     <script src="/static/media-player.js?v=1" defer></script>
     <link rel="stylesheet" href="/static/mv.css?v=9" />
     <link rel="stylesheet" href="/static/mv-workspace.css" />
+    <link rel="stylesheet" href="/static/mv-batch.css" />
     <script type="module" src="/static/mv.js?v=21"></script>
     <script src="/static/assets.js?v=3" defer></script>
     <script src="/static/candidate-edit.js?v=4" defer></script>
@@ -60,6 +61,9 @@
         <symbol id="i-headphones" viewBox="0 0 24 24"><path d="M4 14v-3a8 8 0 0 1 16 0v3"/><rect x="3" y="12" width="4" height="8" rx="2"/><rect x="17" y="12" width="4" height="8" rx="2"/></symbol>
         <symbol id="i-edit" viewBox="0 0 24 24">
           <path d="m15 5 4 4M4 20l4-1L19 8a2.1 2.1 0 0 0-3-3L5 16l-1 4Z" />
+        </symbol>
+        <symbol id="i-wand" viewBox="0 0 24 24">
+          <path d="m13 8 3 3M4 19l1-4L15 5l4 4L9 19l-5 1ZM6 3v4M4 5h4m12 9v6m-3-3h6" />
         </symbol>
         <symbol id="i-plus" viewBox="0 0 24 24">
           <path d="M12 4v16M4 12h16" />
@@ -222,6 +226,7 @@
           <h1 id="mv-title" tabindex="-1">新建 MV</h1>
           <div id="mv-name-editor" hidden><input id="mv-name" maxlength="255" aria-label="记录名称" autocomplete="off" /></div>
           <div id="mv-detail-tools" class="mv-title-tools" hidden>
+            <button id="mv-batch" type="button" class="secondary" aria-haspopup="dialog">批量生成</button>
             <button id="mv-edit-name" class="icon-button" type="button" aria-label="编辑记录名称" title="编辑记录名称" hidden><svg aria-hidden="true"><use href="#i-edit" /></svg></button>
             <button type="button" class="icon-button" popovertarget="mv-project-menu" aria-label="更多项目操作" title="更多项目操作"><svg aria-hidden="true"><use href="#i-more" /></svg></button>
             <div id="mv-project-menu" class="mv-file-actions" popover>
@@ -233,6 +238,7 @@
         <div class="section-heading mv-result-heading">
           <label id="mv-version-label" for="mv-version">分镜方案</label>
           <select id="mv-version"></select>
+          <button id="mv-replace-reference" class="secondary" type="button" aria-haspopup="dialog" title="替换本版参考图">替换参考图</button>
           <button class="secondary" type="button" id="mv-materials" aria-controls="mv-composer" aria-expanded="false" hidden>素材与设置</button>
           <button type="button" class="icon-button" popovertarget="mv-version-menu" aria-label="更多方案操作" title="更多方案操作"><svg aria-hidden="true"><use href="#i-more" /></svg></button>
           <div id="mv-version-menu" class="mv-file-actions" popover>
@@ -247,14 +253,15 @@
           </div>
           <div class="mv-row">
             <div class="mv-media-field mv-reference-field">
-              <span class="mv-field-label">参考画面 <span id="mv-image-count" aria-live="polite">0 / 9</span></span>
+              <span class="mv-field-label">参考画面 <span id="mv-image-count" aria-live="polite">0 / 9</span>
+                <button id="mv-edit-reference" type="button" class="icon-button" aria-label="替换本版参考图" title="替换本版参考图" aria-haspopup="dialog" hidden><svg aria-hidden="true"><use href="#i-refresh" /></svg></button></span>
               <div class="mv-anchor"><div class="mv-images" id="mv-images">
                 <input id="mv-image-input" hidden type="file" multiple accept="image/png,image/jpeg,image/webp" />
                 <button id="mv-stack" class="mv-stack" type="button" aria-expanded="false" aria-controls="mv-gallery" hidden></button>
                 <div id="mv-gallery" class="mv-gallery" inert></div>
                 <button id="mv-close-images" class="secondary" type="button" aria-controls="mv-gallery">收起参考图</button>
-                <button class="mv-slot" id="mv-add" type="button" aria-label="添加参考图"><span aria-hidden="true">＋</span>参考图</button>
-                <button id="mv-add-more" type="button" aria-label="添加参考图" hidden>＋</button>
+                <button class="mv-slot mv-add-photo" id="mv-add" type="button" aria-label="添加参考图"><span aria-hidden="true">＋</span>参考图</button>
+                <button class="mv-add-photo-more" id="mv-add-more" type="button" aria-label="添加参考图" hidden>＋</button>
               </div></div>
             </div>
             <div class="mv-media-field mv-song">
@@ -294,7 +301,14 @@
             </div>
             <div class="mv-prompt-field">
               <label for="mv-prompt">画面与演唱提示词</label>
-              <textarea id="mv-prompt" placeholder="描述画面、运镜或演唱方式。可用 &lt;Picture 1&gt; 引用第一张参考图。"></textarea>
+              <div class="mv-prompt-editor">
+                <textarea id="mv-prompt" name="direction" maxlength="20000" autocomplete="off" placeholder="描述画面、运镜或演唱方式。可用 &lt;Picture 1&gt; 引用第一张参考图。"></textarea>
+                <div class="mv-prompt-actions">
+                  <span id="mv-direction-status" role="status"></span>
+                  <button id="mv-direction-undo" type="button" class="text-button" hidden>撤销</button>
+                  <button id="mv-direction-generate" type="button" class="icon-button mv-direction-generate" aria-label="自动生成画面与演唱提示词" title="自动生成提示词"><svg aria-hidden="true"><use href="#i-wand" /></svg></button>
+                </div>
+              </div>
             </div>
           </div>
           <div class="mv-settings">
@@ -322,6 +336,7 @@
                 <option value="5">5 秒</option>
                 <option value="10">10 秒</option>
                 <option value="15" selected>15 秒</option>
+                <option value="30">30 秒</option>
               </select>
             </div>
             <div class="mv-setting-field">
@@ -712,5 +727,41 @@
       </p>
       <textarea id="copy-text" rows="12" readonly aria-label="待复制的提示词"></textarea>
     </dialog>
+    <template id="mv-output-options">
+      <label>分辨率 <select name="resolution" data-resolution>
+        <option>240p</option><option>360p</option><option>416p</option><option>480p</option><option>540p</option><option>640p</option>
+        <option selected>720p</option><option>768p</option><option>832p</option><option>928p</option><option>1024p</option><option>1080p</option>
+      </select></label>
+      <label>画面比例 <select name="ratio" data-ratio>
+        <option value="adaptive">自适应</option><option>16:9</option><option>3:2</option><option>4:3</option><option>1:1</option>
+        <option>3:4</option><option>2:3</option><option>9:16</option><option>21:9</option>
+      </select></label>
+    </template>
+    <template id="mv-batch-template">
+      <dialog class="batch" aria-labelledby="batch-heading">
+        <header><div><p data-project></p><h2 id="batch-heading">批量生成分镜</h2></div>
+          <button type="button" class="icon-button" data-close aria-label="关闭批量生成" title="关闭" autofocus><svg aria-hidden="true"><use href="#i-close" /></svg></button></header>
+        <div class="toolbar"><strong data-summary role="status">读取分镜中…</strong>
+          <button class="primary" data-action disabled>开始生成</button></div>
+        <div class="batch-body">
+          <div class="output-options" data-output role="group" aria-label="本批生成参数" hidden></div>
+          <p id="batch-motion-hint" data-motion-hint hidden>接尾帧会等待上一镜正在生成的任务完成。延续运镜还会参考上一镜最后 1 秒。</p>
+          <p data-error role="alert" hidden></p><button class="text-button" data-reset hidden>重新配置队列</button>
+          <div data-shots></div>
+        </div>
+      </dialog>
+    </template>
+    <template id="mv-batch-shot-template">
+      <div class="shot">
+        <img alt="" width="72" height="45" />
+        <div class="caption"><strong></strong><small></small></div>
+        <div class="choices">
+          <label><input type="checkbox" name="generate" /></label>
+          <label><input type="checkbox" name="tail" />接上一镜尾帧</label>
+          <label><input type="checkbox" name="motion" />延续运镜</label>
+          <label class="ending">片尾延长（秒）<input type="number" name="ending_seconds" min="0" step="0.1" autocomplete="off" inputmode="decimal" /><small></small></label>
+        </div>
+      </div>
+    </template>
   </body>
 </html>

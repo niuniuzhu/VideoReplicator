@@ -17,7 +17,9 @@ from starlette.background import BackgroundTask
 
 from .config import Config
 from . import mv_records as mv_records_store
-from .mv import MVInput, generate_mv_prompt, rewrite_one_clip
+from . import mv_batch
+from .mv import MVDirection, MVDirectionInput, MVInput, generate_mv_direction, generate_mv_prompt, rewrite_one_clip
+from .mv_clip import MVOutputOptions
 from .music_listening import analyze_song
 from .schema import h3_prompt
 from .service import Service
@@ -43,8 +45,19 @@ class ClipFrame(BaseModel):
     edge: Literal["first_frame", "last_frame"]
 
 
-class MVVideoOptions(BaseModel):
+class SavedFrame(BaseModel):
+    media_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class BoardImageReplacement(UploadedFrame):
+    expected_url: str = Field(min_length=1, max_length=512)
+
+
+class MVVideoOptions(MVOutputOptions):
+    excluded_images: list[int] | None = Field(default=None, max_length=9)
+    ending_seconds: float | None = Field(default=None, ge=0, le=30, allow_inf_nan=False)
     source_job_id: str | None = None
+    use_current_clip_inputs: bool = False
     prompt: str | None = Field(default=None, min_length=1, max_length=20000)
     images: dict[int, UploadedFrame] = Field(default_factory=dict, max_length=9)
     random_seed: bool = False
@@ -53,19 +66,21 @@ class MVVideoOptions(BaseModel):
     seed: str | None = Field(default=None, pattern=r"^\d{1,20}$")
     first_frame: ClipFrame | UploadedFrame | None = None
     last_frame: ClipFrame | UploadedFrame | None = None
-    resolution: Literal["240p", "360p", "416p", "480p", "540p", "640p", "720p",
-                        "768p", "832p", "928p", "1024p", "1080p"] = "720p"
-    ratio: Literal["adaptive", "16:9", "3:2", "4:3", "1:1", "3:4", "2:3", "9:16", "21:9"] = "adaptive"
 
 
 class ClipInputs(BaseModel, extra="forbid"):
+    excluded_images: list[int] | None = Field(default=None, max_length=9)
     prompt: str | None = Field(default=None, max_length=20000)
     expected: int = Field(ge=0)
     images: dict[int, UploadedFrame | None] = Field(default_factory=dict, max_length=9)
+    image_count: int | None = Field(default=None, ge=1, le=9)
 
 
 class ClipRewrite(ClipInputs):
+    ending_seconds: float = Field(default=0, ge=0, le=30, allow_inf_nan=False)
     requirements: str = Field(default="", max_length=4000)
+    first_frame: UploadedFrame | ClipFrame | SavedFrame | None = None
+    last_frame: UploadedFrame | ClipFrame | SavedFrame | None = None
 
 
 class ClipEdit(ClipInputs):
@@ -172,6 +187,27 @@ def create_app(config_path="config.toml", start_worker=True):
                 raise ValueError("相同素材和设置的 MV 分镜正在生成")
             return generate_version(None, body, request)
 
+    @app.post("/api/mv/direction")
+    def mv_direction(body: MVDirectionInput, request: Request) -> MVDirection:
+        current = Config(config.path)
+        owner = body.record_id or identifier("mv")
+        music = {}
+        if body.record_id:
+            board = mv_records_store.get_record(service.store, owner, body.version)["snapshot"]
+            if body.listening_version is not None:
+                report = None
+                if body.listening_version:
+                    digest = board["song"]["url"].split("/")[-1]
+                    report = mv_records_store.saved_analysis(service.store.root, digest, body.listening_version)
+                music = {"duration_seconds": board["duration"],
+                         "music_listening": (report or {}).get("text", "")[:12000],
+                         "lyrics": "\n".join(row["text"] for row in (board.get("lyric_ranges") or []))[:6000]}
+        with submission_lock("mv-direction", body.model_dump_json().encode()) as acquired:
+            if not acquired:
+                raise ValueError("相同素材的提示词正在生成，请稍候。")
+            return run_operation(owner, None, request,
+                                 lambda folder: generate_mv_direction(current, body, music, call_folder=folder))
+
     def generate_version(record_id, body, request):
         current = Config(config.path)
         owner = record_id or identifier("mv")
@@ -191,35 +227,20 @@ def create_app(config_path="config.toml", start_worker=True):
                 raise ValueError("无法锁定本次 MV 调用记录")
             if scope is None:
                 return execute(folder)
-            # Reconcile a worker that stopped while its model request was in flight.
-            mv_records_store.operations(store, owner)
-            with store.connect() as con:
-                con.execute("BEGIN IMMEDIATE")
-                if not con.execute("SELECT 1 FROM mv_records WHERE id=?", (owner,)).fetchone():
-                    raise KeyError("找不到 MV 制作记录")
-                previous = con.execute("SELECT trace,status FROM mv_operations WHERE record_id=? AND scope=?",
-                                       (owner, scope)).fetchone()
-                expected = request.headers.get("X-MV-Previous")
-                if previous and (previous["status"] == "running" or
-                                 (expected is not None and expected != previous["trace"])):
-                    request.state.call_trace = previous["trace"]
-                    return JSONResponse({"detail":"已有同类任务，请查看最新任务状态。",
-                                         "task_id":previous["trace"]}, status_code=409)
-                con.execute("INSERT OR REPLACE INTO mv_operations VALUES (?,?,?,'running',NULL,NULL)",
-                            (owner, scope, trace))
+            conflict = mv_records_store.claim_operation(store, owner, scope, trace, request.headers.get("X-MV-Previous"))
+            if conflict is not None:
+                request.state.call_trace = conflict
+                return JSONResponse({"detail": "已有同类任务，请查看最新任务状态。",
+                                     "task_id": conflict}, status_code=409)
             try:
                 result = execute(folder)
                 if scope == "version":
                     return result  # save_version commits the status alongside the new version.
                 summary = {"prompt": result["prompt"]} if scope.startswith("rewrite/") else {"version": result["version"]}
-                with store.connect() as con:
-                    con.execute("UPDATE mv_operations SET status='succeeded', result=? WHERE trace=?",
-                                (json.dumps(summary, ensure_ascii=False), trace))
+                mv_records_store.finish_operation(store, trace, summary)
                 return result
             except Exception as exc:
-                with store.connect() as con:
-                    con.execute("UPDATE mv_operations SET status='failed', error=? WHERE trace=? AND status='running'",
-                                (config.redact(str(exc))[:1000], trace))
+                mv_records_store.fail_operation(store, trace, config.redact(str(exc))[:1000])
                 raise
 
     @app.get("/api/mv/records/{record_id}/operations")
@@ -256,9 +277,15 @@ def create_app(config_path="config.toml", start_worker=True):
             if (source["kind"] != "video_generation" or source["status"] != "succeeded" or previous.get("upscale_of")
                     or any(previous.get(k) != request[k] for k in ("mv_record_id", "version", "clip_index"))):
                 raise ValueError("参数来源与当前分镜不匹配")
-            if previous.get("clip_inputs"):
+            if previous.get("clip_inputs") and not body.use_current_clip_inputs:
                 request["clip_inputs"] = previous["clip_inputs"]
             request["source_job_id"] = body.source_job_id
+            if previous.get("ending_seconds"):
+                request["ending_seconds"] = previous["ending_seconds"]
+        if body.ending_seconds is not None:
+            request["ending_seconds"] = body.ending_seconds
+        if body.excluded_images is not None:
+            request["excluded_images"] = body.excluded_images
         if body.prompt is not None:
             request["prompt_override"] = body.prompt
         if body.random_seed:
@@ -266,7 +293,7 @@ def create_app(config_path="config.toml", start_worker=True):
         if body.edit_number is not None:
             request["edit_number"] = body.edit_number
         images = []
-        for slot, image in body.images.items():
+        for slot, image in sorted(body.images.items()):
             mime, data = mv_records_store.uploaded_frame(image.data)
             images.append((slot, image.name, mime, data, {}))
         if body.seed is not None:
@@ -300,6 +327,26 @@ def create_app(config_path="config.toml", start_worker=True):
 
     clip_path = "/api/mv/records/{record_id}/versions/{version}/clips/{clip_index}"
     take_path = clip_path + "/videos/{job_id}"
+    batch_path = "/api/mv/records/{record_id}/versions/{version}/batch"
+
+    @app.get(batch_path)
+    def get_batch(record_id: str, version: int):
+        return mv_batch.view(service.store, record_id, version)
+
+    @app.post(batch_path)
+    def start_batch(record_id: str, version: int, body: mv_batch.BatchPlan):
+        mv_batch.start(service.store, record_id, version, body)
+        return mv_batch.view(service.store, record_id, version)
+
+    @app.post(batch_path + "/{run_id}/resume")
+    def resume_batch(record_id: str, version: int, run_id: str):
+        mv_batch.resume(service.store, record_id, version, run_id)
+        return mv_batch.view(service.store, record_id, version)
+
+    @app.put("/api/mv/records/{record_id}/versions/{version}/images/{slot}")
+    def replace_mv_board_image(record_id: str, version: int, slot: int, body: BoardImageReplacement):
+        return mv_records_store.replace_board_image(service.store, record_id, version, slot, body,
+                                                    Config(config.path).app.max_model_file_mb)
 
     @app.get(take_path + "/upscale")
     def preview_mv_upscale(record_id: str, version: int, clip_index: int, job_id: str,

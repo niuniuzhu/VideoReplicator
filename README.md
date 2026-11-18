@@ -1,17 +1,13 @@
 # VideoReplicator
 
-本地视频分析与 MiniMax H3 分镜提示词工作台。每次导入一段视频，各步骤独立保存：
+VideoReplicator 是一个通过浏览器操作的本地视频创作工作台，提供两条独立流程。
 
 ```text
-文件 / HTTP(S) 视频直链
-  → 保存原文件、预览及元数据 → video_id
-  → Qwen 视觉分析 + 非实时 ASR → analysis_id
-  → 改写要求 + 分析 + 关键帧 → story_id（剧情、视觉风格、公共资产设定）
-      ├─ 选择该版资产 → 参考图
-      └─ 根据该版故事生成分镜 → storyboard_id → H3 提示词
+视频库  本地文件或 HTTP(S) 视频直链 → 分析轮次 → 故事版本 → 资产候选与分镜 → Pika 成片
+MV 制作 歌曲、参考图与创作方向 → 歌词与可选听感 → 分镜方案 → H3 单镜或批量成片 → 超分、连看与合并下载
 ```
 
-日常操作通过浏览器页面完成，命令行用于启动本地服务。分镜页可将单个片段的提示词和该版选用的参考图发给 Pika Flex 生成视频，并将 MP4 保存到本地。
+两个流程都保留版本、任务进度和脱敏调用记录。命令行负责初始化工作区并启动服务。浏览器使用原生 HTML、CSS 和 JavaScript，后端由 FastAPI、SQLite 和 FFmpeg 提供接口、持久化和媒体处理。[架构与数据归属](docs/ARCHITECTURE-AUDIT.md)
 
 ## 安装和启动
 
@@ -60,13 +56,14 @@ python3 -m venv .venv
 | `models.asr` | `qwen-audio-3.1-asr-flash` | 非实时对白转写 |
 | `models.rewrite` | 留空，由你填写 | 故事改写和分镜规划，分别调用 |
 | `models.image` | 可选，由你填写 | 根据所选故事版本生成公共资产参考图 |
-| `models.video` | `Pika_Flex_Ref2VA_FirstLast` | 按分镜片段生成带音频的 MP4 |
+| `models.video` | `Pika_Flex_Ref2VA_FirstLast` | 普通故事片段的生成模型。MV 成片和超分复用该段的服务地址、密钥和超时设置，分别走 H3 与 ReCaVSR 工作流 |
+| `models.gemini` | `gemini-3.8-flash` | 可选的整曲听感分析。默认配置通过 `GEMINI_API_KEY` 或本段的 `api_key` 启用 |
 
 视频生成默认使用项目指定的工作流服务。已有配置文件缺少 `[models.video]` 时自动采用随程序提供的默认值。更换服务地址时可从 `src/videoreplicator/defaults/config.toml` 复制该段，`base_url` 填服务根地址。客户密钥可留空；仅在 `api_key` 或 `VIDEOREPLICATOR_VIDEO_KEY` 非空时发送 `X-API-Key`。
 
 `base_url` 填接口前缀，例如 `https://your-gateway.example/v1`；`endpoint` 填相对路径，例如 `chat/completions`。应用将两者拼接。不要把完整接口地址重复填写两次。
 
-密钥可以写在 `api_key`，也可以通过 `api_key_env` 指定的环境变量读取；非空环境变量优先。配置中没有默认服务地址，不会自动向任何模型服务发送请求。配置文件已加入 `.gitignore`。
+密钥可以写在 `api_key`，也可以通过 `api_key_env` 指定环境变量，非空环境变量优先。视觉、ASR、改写和生图的服务地址默认留空。视频工作流和 Gemini 带默认服务地址，发起相关功能时会使用配置的服务。`config.toml` 已加入 `.gitignore`。
 
 ```toml
 [models.rewrite]
@@ -115,7 +112,7 @@ endpoint = "images/generations"
 
 Chat Completions 模式默认传裸 Base64；若中转要求 `data:audio/wav;base64,...`，将 `audio_data_uri = true`。视频库分析时，完整音轨转为 16 kHz 单声道 WAV，一次提交。`models.asr.max_duration_seconds` 默认 300 秒，应按服务商限制设置；超限直接报错，不自动分段。
 
-ASR 只用于还原对白，不识别原片的音乐或音效。程序读取接口返回的句级或稳定词级时间戳，按句展示并支持点击定位原视频。词级时间按句末标点合并，保留原始对白；时间缺失、不完整、未稳定或越界时明确显示“未提供时间戳”，不会估算。带时间的对白会用于分镜改写。没有音轨时自动跳过 ASR；有音轨但 ASR 失败则本轮失败，成功的视觉结果仍会保留。
+普通视频分析的 ASR 用于还原对白。程序读取接口返回的句级或稳定词级时间戳，按句展示并支持点击定位原视频。词级时间按句末标点合并，保留原始对白。时间缺失、不完整、未稳定或越界时显示「未提供时间戳」。带时间的对白会用于分镜改写。无音轨时自动跳过 ASR。有音轨且 ASR 失败时，该轮标记失败并保留成功的视觉结果。MV 还使用 ASR 转写歌词。
 
 ### 提示词
 
@@ -130,19 +127,13 @@ ASR 只用于还原对白，不识别原片的音乐或音效。程序读取接�
 | 场景机位规划、当前机位说明、已有机位参考图说明 | `scene-plan.txt`、`scene-view.txt`、`scene-reference.txt` |
 | 角色、场景、道具生图 | `character.txt`、`scene.txt`、`prop.txt` |
 | 编辑候选图、限定遮罩修改范围 | `asset-edit.txt`、`asset-mask.txt` |
-| **MV 制作 → 生成分镜** | `mv-cut-plan.txt` 规划全曲切点、构图和切镜理由，`mv-h3-prompt.txt` 根据锁定的计划写逐镜提示词，输出语言由模型根据创作要求和素材选择。每镜的音乐落点由程序从原曲时间换算为镜内秒数。`picture.txt` 标注参考图。MV 制作中的模型请求、生成提交、状态查询和成片下载遇到失败即停止，由用户决定是否重新发起 |
+| MV 创作方向 | `mv-direction.txt` 供「画面与演唱提示词」旁的自动生成按钮使用，生成结果可以编辑和撤销 |
+| MV 经典直出 | `mv-storyboard.txt` 生成全曲分镜，`mv-shot.txt` 格式化单镜 |
+| MV 先规划切镜、视觉模型规划 | `mv-cut-plan.txt` 生成切镜计划，`mv-h3-prompt.txt` 按锁定的计划写逐镜提示词。程序把原曲音乐落点换算成镜内秒数 |
+| MV 单镜改写与素材说明 | `mv-shot-rewrite.txt` 改写当前镜头，`picture.txt` 标注参考图 |
+| MV 听感 | `music-listening.txt` 提供给 Gemini 分析歌曲 |
 | 故事分镜的 H3 输出格式 | `h3-clip.txt` 组织整段，`h3-shot.txt` 格式化单镜，`h3-cut.txt` 格式化切镜时间，`h3-reference.txt` 标注视频生成请求中的参考图 |
 | 告知模型所需的 JSON 结构 | `json-schema.txt`；程序将当前任务的结构定义填入 `{schema}` |
-
-MV 制作默认分析整首歌曲。超过 ASR 单次时长或文件大小上限时，后台分段转写并合并到全曲时间线；分镜模型结合全曲歌词、声音强弱变化和参考图统一规划，每镜受页面的「每段分镜最长时间」约束。歌曲总时长遵循 `app.max_duration_seconds`。
-
-在 MV 首页生成成功后，页面下方的「制作记录」会新增一条以歌曲命名的记录，首次结果为 V1。点击「进入编辑」可以重命名、切换版本，或修改素材和参数后点击「生成新版本」。每版保存当时的歌曲、参考图及顺序、参数和分镜；失败的生成不会新增版本。删除记录会一并删除该记录的全部版本和素材副本。
-
-每个 MV 分镜可独立选择分辨率（240p、360p、416p、480p、540p、640p、720p、768p、832p、928p、1024p、1080p，默认 720p）和画面比例（自适应、16:9、3:2、4:3、1:1、3:4、2:3、9:16、21:9）。默认自适应取第一张普通参考图的显示比例。点击「生成视频」后，服务复用 `models.video` 的地址和密钥，按分镜起止时间从原曲截取 WAV，将音频片段、参考图和本段提示词提交到 `/v1/h3/music-video/jobs`。请求体上限为 32 MiB。成功后 MP4 保存到本地，分镜默认显示最新成片，可切换历史成片查看参数、播放或下载。删除制作记录会同时删除其成片。
-
-配置 `[models.gemini]` 的 API Key 后，三种分镜方案共用 Gemini 的整曲听感报告。`prompts/music-listening.txt` 控制听辨要求。系统按歌曲文件内容保存报告到 `data/music-listening/`；同一文件改名、另建记录或切换版本都可复用，重新编码的文件会重新分析。在分镜版本下展开「整曲听感分析 · Gemini」即可查看。时间点为模型估计。未配置 Gemini 时仍可使用原有歌词与重音分析。
-
-在 MV 制作工具栏的「分镜方案」中直接选择，旁边的问号可查看方案说明。「经典直出」使用改写模型和 `mv-storyboard.txt`、`mv-shot.txt` 一次出稿。「先规划切镜」和「视觉模型规划」使用相同的两阶段提示词，分别调用配置的 rewrite 和 vision 模型。每次成功生成都会把所选方案记入该版本。
 
 例如，要调整 MV 的运镜风格，编辑 `prompts/mv-h3-prompt.txt` 后再次点击「生成分镜」。模板里的 `{picture}`、`{start:f}` 等占位符会在运行时填入实际值，修改周围文字时请保留所需占位符。每段分镜的时长上限仍由页面参数和服务端校验控制。
 
@@ -150,8 +141,10 @@ MV 制作默认分析整首歌曲。超过 ASR 单次时长或文件大小上限
 
 ## 网页操作
 
-1. 选择单个文件或输入视频直链；点击“分析”才上传或下载并保存，完成后留在首页。
-2. 下方视频库每页 12 条，支持列表和卡片模式，记住显示偏好；点击“开始分析”或“继续分析”进入详情。
+### 视频库、故事和分镜
+
+1. 选择单个文件或输入视频直链，确认导入后由服务保存原视频、副本预览和元数据。
+2. 视频库默认每页 12 条，支持列表和卡片模式，浏览器会记住显示偏好。打开视频记录进入分析详情。
 3. 在详情页点击“新一轮分析”提交完整视频。用下拉框切换历史轮次，成功时查看结果，失败或中断时点击“继续分析”。
 4. 分析结果包含概述、关键帧、镜头拆解、运镜、画面文字、对白与不确定项；点击关键帧或镜头时间可定位原视频。
 5. 打开“改写故事”，填写改写要求和目标时长，点击“生成故事版本”。留空可沿用原故事。每版保存完整剧情、视觉风格和公共资产设定。每个版本有独立的正文、资产和分镜页签。资产可逐项生成多张候选图并选用；分镜页可生成多个版本。每次分镜任务记录提交时选用的参考图，重试继续使用同一组选择。两种操作可以独立进行。切换版本会同时切换资产与分镜记录。
@@ -162,17 +155,41 @@ MV 制作默认分析整首歌曲。超过 ASR 单次时长或文件大小上限
 
 删除视频会删除程序保存的副本、预览、全部轮次和关联分镜；最初上传的源文件不受影响。删除单轮会删除该轮和关联分镜，保留原视频和其他轮次。删除前有确认，排队或运行中的任务不能删除。
 
-网页提供视频库、分析轮次、分镜生成和复制、调用信息。结构化结果编辑及文件导出仍保留后端 API，接口说明见下文。命令行不再提供导入、分析、改写、查询、重试、编辑或导出操作。
+结构化结果修订和 Markdown、JSON、纯文本导出可通过 API 使用。
 
-### MV 分镜和成片
+### MV 创作方向和分镜版本
 
-打开 MV 制作记录，选择分镜版本，再在对应镜头上查看或生成成片。在生成对话框中可以切换参数来源、改写提示词和替换参考图。「保存为本镜默认内容」会更新该镜头的默认输入。确认生成后，卡片显示任务进度。历史成片可预览、选用、下载，也可从更多操作查看该次调用。
+1. 从「MV 制作」选择歌曲和 1–9 张参考图。可直接填写创作方向，也可用提示词旁的自动生成按钮。它使用草稿、参考图及适用的已保存歌词或听感来填写草稿。可继续编辑或撤销，点击「生成分镜」才创建分镜版本。
+2. 选择分镜方案。「经典直出」由改写模型一次出稿。「先规划切镜」先锁定切镜计划、再撰写逐镜提示词，使用改写模型。「视觉模型规划」沿用两阶段结构，改用视觉模型。方案和素材保存到各自的版本中。
+3. 分镜生成默认分析整首歌曲。MV 歌词可按单次时长和文件大小限制分段转写，结果合并到原曲时间线。规划结合歌词、声音重音和参考图。歌曲总时长遵循 `app.max_duration_seconds`，每镜受所选时长上限约束。
+4. 配置 Gemini 密钥后可生成整曲听感。报告按歌曲文件内容哈希缓存，同一音频可跨制作记录复用。已保存的报告可在版本上下文查看或重新分析，时间点为模型估计。未启用听感时，分镜仍可使用歌词和重音。
+5. 首次成功时创建 V1。打开制作记录可重命名、切换方案版本、修改素材后生成新版本，或更换本版参考图。分镜生成失败会留下对应调用跟踪。删除整个记录会清理该记录的版本、素材副本、批量计划和成片。
+
+### MV 单镜和批量成片
+
+从分镜目录选择镜头，查看原曲区间、提示词、参考图和历史成片。在生成对话框可切换参数来源、改写提示词、替换参考图及设置首尾帧。提示词菜单里的「设为本镜默认内容」保存后续生成使用的输入。历史成片可预览、选用、下载，或从更多操作打开对应的调用记录。
+
+单镜和批量支持 240p 至 1080p 的预设分辨率，默认 720p。比例可选自适应、16:9、3:2、4:3、1:1、3:4、2:3、9:16 或 21:9。服务将对应原曲区间截成 WAV，连同提示词和参考素材发给 `/v1/h3/music-video/jobs`。编码后的请求最多 32 MiB，成功下载的 MP4 存在本地任务目录。
+
+生成弹窗可为当前镜头添加或替换 PNG、JPEG、WebP 参考图，每镜最多 9 个普通参考图位。展开参考图后可移除或恢复图片，至少保留一张普通参考图参与生成。页面保留图号，提示词引用已移除的图时会提示修正，也可用「改写」清理相关描述。视频提交按实际发送图片的顺序转换引用编号。通过「设为本镜默认内容」可将改动用于后续单镜和批量生成，已有成片继续使用各自的输入快照。
+
+项目标题旁的「批量生成」打开当前方案的队列。已有成片或正在生成的镜头默认跳过。勾选「接上一镜尾帧」时，使用本批新生成的上一镜。若上一镜本批跳过，队列可以等待提交时已存在的单镜任务，也可使用已选用的成片或最新成功版。「延续运镜」额外使用来源成片最后一秒的无声视频。队列按镜号推进，关闭弹窗后仍可重新打开查看。队列暂停时可点「从当前镜继续」。外部来源失败时，根据提示先恢复来源或重新配置队列。已完成的镜头会保留。
+
+最后一个分镜支持「片尾延长（秒）」，单镜生成和批量生成均可设置，默认 0，按 0.1 秒调节，末镜画面总时长最多 30 秒。设置延长后，单镜改写按延长后的画面总时长撰写提示词，同时保留原曲区间。提交成片时在该段音频末尾补静音，提示模型在歌声结束后继续表演。批量中已有末镜需勾选「重新生成」才会应用新设置。复用历史成片参数时会带回该版的延长时间，可以设回 0。连看和合并下载使用成片的完整收尾。
+
+点击分镜方案版本旁的「替换参考图」，选择图号即可预览新图和影响镜数。跟随本版的镜头在下次生成时使用新图，单镜自定义图、已有成片和进行中的任务保留原图。再次生成时可在「参数来源」中选回某条历史成片，复用当时的参考图。
+
+在单镜生成弹窗里，可以用参考图右下角的「＋」一次添加多张图，也可展开逐张替换、预览或移除，最多使用 9 张普通参考图。新增图随本次成片保留；需要给本镜后续生成使用时，可选择「保存为本镜默认内容」。
+
+### MV 播放、超分与恢复
 
 在分镜卡片选择一条成片，点击「生成超分」，选择自动、预设或自定义倍率（0.5–8 倍）。弹窗显示原片和目标尺寸，编码要求宽高均为偶数。自动模式以短边 1080p 为目标，短边已达 1080p 时提升到 2160p。点击「开始超分」后，工作台通过配置的视频服务提交 ReCaVSR 任务，上传表单限 32 MiB。同一倍率已有结果时，可直接预览。播放器控制栏显示当前分辨率。点击分辨率可切换原片和已生成的超分版，沿用当前播放位置。点击播放器画质菜单右侧的下载图标，即可保存当前预览的 MP4。「连看改用」将预览画质保存到这条成片，供连看、接点预览和合并下载使用。首尾帧和运镜参考继续取自原片。
 
-连看时，点缩略图跳到对应分镜，点缩略图下方的版本和画质可选择该镜的原片或已完成的超分结果。播放器的画质菜单切换当前成片版本的画质。连看、接点预览和导出共用各镜的选择，浏览器会按分镜方案记住选择。起始镜使用当前查看的成片版本。
+连看时，点缩略图跳到对应分镜，点缩略图下方的版本和画质可选择该镜的原片或已完成的超分结果。播放器的画质菜单切换当前成片版本的画质。连看、接点预览和导出共用各镜的选择，浏览器会按分镜方案记住选择。从任一镜进入时，播放器暂停在该镜当前查看的成片版本，镜头条展示整套分镜。可以跳回前面的镜头，也可以预览任意两条相邻成片的接点。尚无成片的镜头标为待生成，跨过缺口点击已有成片可开始另一段连看。
 
 MV 分镜卡片中的「首尾帧」可分别设置。可上传 PNG、JPEG、WebP，或从同一制作记录任意分镜版本的成功成片中选择首帧或尾帧。预览使用配置的 FFmpeg 和 ffprobe，通过内存输出图片。提交任务时选定图片随任务入库，在同一记录内按内容去重，删除记录时一并清理。H3 的首尾帧不参与普通参考图编号。使用成片尾帧作为首帧时，默认勾选「延续上一镜运镜」。工作台提取来源视频最后一秒的无声 MP4（不足一秒则取整段），作为独立运镜参考随任务保存并提交。取消勾选即可仅使用尾帧。
+
+已有远端任务 ID 的 MV 成片和超分任务可继续查询。连接失败或遇到 HTTP 408、429、5xx 时，查询或下载间隔按 5、10、20、40、60 秒递增，上限为 60 秒。需要人工处理时，工作台会提供继续查询或取消入口；以接口返回和最新任务状态为准。提交响应丢失时，工作台保留调用记录用于核对，避免自动重复提交。
 
 ## 数据与处理规则
 
@@ -180,7 +197,7 @@ MV 分镜卡片中的「首尾帧」可分别设置。可上传 PNG、JPEG、Web
 
 打开「模型调用」后，首次查询全部历史记录会在当前服务进程内建立索引。之后翻页、按状态筛选或折叠轮询时，服务核对磁盘上的文件版本，只重新解析发生变化的日志。其他进程写入、更新或删除记录后，下次查询即可反映变化。按任务、轮次或 MV 记录查看时直接读取对应目录。
 
-索引由服务自动维护，重启后在首次全局查询时重建。Windows 本地实测，10 万条日志的首次全局查询约 21 秒，后续首页查询中位数为 0.93 秒。实际耗时取决于文件系统和历史规模。[基准数据与复测命令](docs/REFACTORING.md#call-index-benchmark)
+索引由服务自动维护，重启后在首次全局查询时重建。2026-11-15 的 Windows 合成数据实测中，10 万条日志的首次全局查询约 21 秒，后续首页查询的中位数为 0.93 秒。实际耗时取决于文件系统和历史规模。[基准数据与复测命令](docs/REFACTORING.md#call-index-benchmark)
 
 ### 工作区文件
 
@@ -188,14 +205,17 @@ MV 分镜卡片中的「首尾帧」可分别设置。可上传 PNG、JPEG、Web
 config.toml
 prompts/
 data/
-  library.sqlite3       # SQLite：records、jobs；video/analysis/story/asset/storyboard 是记录类型
-  videos/<video_id>/    # 原视频（不修改）和浏览器兼容预览
-  uploads/              # 待入库上传文件；成功入库后清理
-  jobs/<job_id>/         # 整段模型输入、WAV、关键帧、调用日志、结果缓存和参数/提示词快照
-  mv-calls/<mv_id>/<跟踪ID>/  # MV 分镜调用的脱敏详情和摘要，包括未生成制作记录的尝试
+  library.sqlite3                 # 视频和故事记录、任务、MV 记录/版本/素材/操作/批量计划
+  videos/<video_id>/              # 原视频副本、浏览器兼容预览和封面
+  uploads/                       # 待入库上传文件，成功入库后清理
+  jobs/<job_id>/                  # 模型输入、关键帧、快照、调用日志和成片 result.mp4
+  mv-calls/<owner>/<trace>/       # 同步 MV 模型调用，包含尚未创建制作记录的尝试
+  mv-transcripts/                # MV 歌词转写缓存
+  music-listening/               # 按歌曲内容及报告版本组织的听感缓存
+  mv-reference-cache/            # 发送给模型的参考图转换缓存
 ```
 
-数据库与所有文件均留在本地；发起分析/改写时，对应媒体会发送给配置的模型服务。相对路径以配置文件所在目录为基准。备份时停止程序，复制配置、提示词和整个 data 目录。
+工作区的数据库和文件由本地服务保存。调用模型时，所选媒体和文本会发送给对应的模型服务。相对路径以配置文件所在目录为基准。备份时停止服务，复制 `config.toml`、`prompts/` 和 `data_dir` 指向的整个目录。[数据归属、并发和恢复边界](docs/ARCHITECTURE-AUDIT.md)
 
 - 默认上限：500 MB、600 秒；配置可调整。单次提交一个视频，但视频库保留多个历史视频。
 - 每轮视觉一次调用，整段视频默认降采样为 2 fps、960 像素宽；有音轨时 ASR 再一次调用。不自动分段，也不自动重试分析调用。视觉镜头时间是模型估计，短促镜头可能遗漏。
@@ -205,14 +225,16 @@ data/
 - `app.clip_seconds` 默认 15 秒。例如镜头边界为 0、6、9、15.081 秒时，算法分为 0–9 和 9–15.081，6–9 秒镜头保持完整。默认目标总时长则会把原视频 15.081 秒取整为 15 秒，由模型生成精确覆盖 15 秒的完整分镜，可以容纳在一个片段内。各片段使用本地时间线：第一镜头不添加切换时间，后续镜头使用递增本地时间。
 - 如果单个镜头超出上限，任务明确失败，完整分镜与原始响应仍保存。可调整 `clip_seconds` 后重试，不额外调用模型；超过 15 秒的镜头需修改要求重新生成。必须保留的短尾段会显示说明。
 - 提示词使用三个 H3 核心字段：`integrated_multimodal_description`、`overall_soundscape`、`non_diegetic_music`。音乐、音效是创作建议；对白和画面文字默认保留原语言。
-- 同一工作目录由跨进程文件锁保证同时执行一个耗时任务，网页提交的任务进入持久化队列。已排队任务重启后继续；执行中异常退出的任务标记为 interrupted，不会自动重复付费调用。
+- 同一数据目录的后台 worker 通过跨进程文件锁串行推进持久化队列。已排队任务重启后继续，异常退出时按任务种类处理恢复。同步 MV 模型操作通过提交锁及操作跟踪记录协调。[任务状态与恢复](docs/ARCHITECTURE-AUDIT.md#task-lifecycle)
 - 分析失败后手动“继续分析”沿用原轮次，保留已成功的视觉或 ASR 结果，仅重试失败调用；新一轮则重新调用。请求超时后重试可能重复产生服务商费用。格式不合格的输出保留原文并失败。
 - 导入和改写的重试仍创建新任务；改写每个任务最多调用模型一次，HTTP 或网络故障需手动重试。旧版 `vision_chunk_seconds` / `audio_chunk_seconds` 配置兼容读取，但不再用于分析。
-- 哈希用于记录和核验来源，初版重复导入会创建新记录，不进行跨记录文件去重。
+- 视频已完成导入后，再次导入同一内容可以建立新记录。导入中的相同请求会去重，MV 素材在同一制作记录内按内容去重。
 
 ## API
 
-交互式 API 文档：<http://127.0.0.1:8765/docs>（文档界面依赖 CDN，工作台不依赖 CDN）。所有写请求带 `X-VideoReplicator: 1`，用于阻止其他网页向本地服务提交操作；API 文档中的请求头参数已预填为 `1`。
+完整接口和请求体以服务生成的 [OpenAPI](http://127.0.0.1:8765/openapi.json) 为准，可在 [Swagger UI](http://127.0.0.1:8765/docs) 或 [ReDoc](http://127.0.0.1:8765/redoc) 阅读。两个文档界面从 CDN 加载资源，工作台资源由本地服务提供。写请求带 `X-VideoReplicator: 1`，浏览器请求的 `Origin` 如有提供须与当前服务同源。
+
+### 视频库、故事与任务
 
 | 接口 | 用途 |
 | --- | --- |
@@ -220,34 +242,59 @@ data/
 | `POST /api/videos/url` | `{"url":"https://..."}` |
 | `POST /api/analyses` | `{"video_id":"video_..."}` |
 | `GET /api/videos?page=1&page_size=12` | 分页视频库及分析状态 |
-| `GET /api/videos/{id}/rounds` | 视频的分析轮次 |
-| `GET /api/rounds/{id}` | 轮次状态、保留的结果与完整分析 |
-| `POST /api/rounds/{id}/continue` | 继续失败或中断的原轮次 |
-| `DELETE /api/rounds/{id}`、`DELETE /api/videos/{id}` | 删除轮次或视频及关联数据 |
+| `GET /api/videos/{video_id}/rounds` | 视频的分析轮次 |
+| `GET /api/rounds/{job_id}` | 轮次状态、保留的结果与完整分析 |
+| `POST /api/rounds/{job_id}/continue` | 继续失败或中断的原轮次 |
+| `DELETE /api/rounds/{job_id}`、`DELETE /api/videos/{video_id}` | 删除轮次或视频及关联数据 |
 | `GET /api/calls` | 分页摘要，默认每页 20 条。可用 `job_id`（包括 `X-Call-Trace` 返回的跟踪 ID）、`round_id` 或 `mv_record_id` 限定范围，并按 `status` 筛选。`fold_polls=true` 按任务折叠成功的视频轮询。 |
-| `GET /api/rounds/{id}/calls?page=1` | 当前分析轮次的分析、故事改写、资产生图和分镜调用（含失败请求） |
-| `GET /api/jobs/{id}/calls/{call_id}` | 脱敏后的单次调用详情 |
+| `GET /api/rounds/{job_id}/calls?page=1` | 当前分析轮次的分析、故事改写、资产生图和分镜调用（含失败请求） |
+| `GET /api/jobs/{job_id}/calls/{call_id}` | 脱敏后的单次调用详情 |
 | `POST /api/stories` | 依据 analysis_id、instruction、target_duration 生成独立故事版本 |
-| `GET /api/analyses/{id}/stories` | 该轮次的故事版本和改写任务 |
+| `GET /api/analyses/{analysis_id}/stories` | 该轮次的故事版本和改写任务 |
 | `POST /api/stories/{story_id}/storyboards` | 根据指定的已保存故事生成分镜 |
 | `POST /api/stories/{story_id}/assets/{index}` | 根据该版故事的资产设定生成参考图，序号从 0 开始。可选查询参数 `quality=low/medium/high`；省略时沿用配置 |
 | `GET /api/assets/{asset_id}/image` | 读取已生成的 PNG |
 | `POST /api/assets/{asset_id}/edits` | 基于现有候选图创建编辑任务。JSON 包含 `instruction`，可选 `quality` 和 `region`（左、上、右、下，取值 0–1）。场景还需传 `source_group`。 |
-| `GET /api/stories/{id}/workspace` | 本故事的候选图、选图、分镜版本和任务历史 |
-| `POST /api/stories/{id}/assets/{index}/select/{image_id}` | 选用该故事资产的一张候选图 |
-| `DELETE /api/stories/{id}/assets/{index}/select/{image_id}` | 取消选用并保留候选图；已有分镜和已提交任务继续使用原图 |
-| `DELETE /api/stories/{id}` | 删除本故事及其资产、分镜和任务 |
+| `GET /api/stories/{story_id}/workspace` | 本故事的候选图、选图、分镜版本和任务历史 |
+| `POST /api/stories/{story_id}/assets/{index}/select/{image_id}`、`DELETE /api/stories/{story_id}/assets/{index}/select/{image_id}` | 选用或取消单张候选图。已有分镜和已提交任务继续使用各自的快照 |
+| `POST /api/stories/{story_id}/assets/{index}/groups/{group_id}/select`、`DELETE /api/stories/{story_id}/assets/{index}/groups/{group_id}/select` | 选用或取消场景候选组 |
+| `DELETE /api/stories/{story_id}` | 删除本故事及其资产、分镜和任务 |
 | `GET /api/records?kind=video` | 记录列表，可按 parent_id 过滤 |
-| `GET /api/records/{id}` | 完整记录；分镜含编译后的 h3_prompts |
-| `POST /api/records/{id}/revisions` | result JSON 创建新版本 |
-| `GET /api/jobs`、`GET /api/jobs/{id}` | 任务状态和 result_id |
-| `POST /api/jobs/{id}/retry` | 重试失败或中断任务 |
-| `GET /api/jobs/{id}/artifacts` | 原始响应和快照文件列表 |
-| `GET /api/storyboards/{id}/export?format=markdown` | 导出，支持 markdown/json/txt |
-| `POST /api/storyboards/{id}/clips/{clip_index}/videos` | 为指定分镜片段排队生成视频，片段序号从 0 开始 |
-| `GET /api/jobs/{id}/video` | 下载该视频任务已保存的 MP4 |
+| `GET /api/records/{record_id}` | 完整记录。故事分镜含编译后的 `h3_prompts` |
+| `POST /api/records/{record_id}/revisions` | 从 `result` JSON 创建结构化结果修订版，返回 HTTP 201 |
+| `GET /api/jobs`、`GET /api/jobs/{job_id}` | 任务状态、进度和可用的 `result_id` |
+| `POST /api/jobs/{job_id}/retry`、`POST /api/jobs/{job_id}/resume-query` | 重试适用任务，或继续查询已知远端任务 |
+| `POST /api/jobs/{job_id}/cancel` | 请求取消可取消的视频任务 |
+| `GET /api/jobs/{job_id}/artifacts` | 原始响应和快照文件列表 |
+| `GET /api/storyboards/{record_id}/export?format=markdown` | 导出故事分镜，格式支持 `markdown`、`json` 或 `txt` |
+| `POST /api/storyboards/{board_id}/clips/{clip_index}/videos` | 为指定故事分镜片段排队生成 Pika 视频 |
+| `GET /api/jobs/{job_id}/video` | 读取已保存的 MP4。`preview=true` 请求内联预览 |
 
-创建任务返回 HTTP 202。通过任务的 `result_id` 获取最终记录。
+### MV 和连续片段
+
+下表中的 `{version}` 从 1 开始，`{clip_index}` 从 0 开始，参考图 `{slot}` 从 1 开始。创建分镜、自动生成方向、单镜提示词改写和重新分析听感在各自请求中同步完成。可通过响应头 `X-Call-Trace` 定位调用日志。排队生成视频和超分返回 HTTP 202，批量接口返回持久化计划与当前状态。
+
+| 接口 | 用途 |
+| --- | --- |
+| `POST /api/mv/direction` | 返回创作方向 `prompt` 草稿 |
+| `POST /api/mv/storyboard`、`GET /api/mv/records` | 创建制作记录和 V1，或列出制作记录 |
+| `GET /api/mv/records/{record_id}?version=1` | 读取指定分镜版本。省略版本时返回最新版 |
+| `PATCH /api/mv/records/{record_id}`、`DELETE /api/mv/records/{record_id}` | 重命名或删除制作记录 |
+| `POST /api/mv/records/{record_id}/versions`、`DELETE /api/mv/records/{record_id}/versions/{version}` | 生成新方案或删除指定方案 |
+| `GET /api/mv/records/{record_id}/operations` | 读取分镜、改写和听感操作的跟踪与状态 |
+| `POST /api/mv/records/{record_id}/versions/{version}/listening`、`GET /api/mv/records/{record_id}/versions/{version}/listening/{number}` | 重新分析听感或读取该曲已有报告 |
+| `PUT /api/mv/records/{record_id}/versions/{version}/images/{slot}` | 替换本版普通参考图 |
+| `PUT /api/mv/records/{record_id}/versions/{version}/clips/{clip_index}` | 保存本镜默认提示词及参考图设置，`expected` 用于核对编辑版本。新增图按顺序提供槽位和图片 |
+| `POST /api/mv/records/{record_id}/versions/{version}/clips/{clip_index}/rewrite` | 返回单镜改写提示词。末镜可传 `ending_seconds`，让改写使用延长后的画面总时长 |
+| `POST /api/mv/records/{record_id}/versions/{version}/clips/{clip_index}/videos`、`GET /api/mv/records/{record_id}/versions/{version}/videos` | 排队生成单镜，或读取该版任务与成片历史 |
+| `POST /api/mv/records/{record_id}/versions/{version}/clips/{clip_index}/adopt/{job_id}`、`DELETE /api/mv/records/{record_id}/versions/{version}/clips/{clip_index}/adopt/{job_id}` | 选用或取消选用某条成片 |
+| `GET /api/mv/records/{record_id}/frame-sources`、`GET /api/mv/records/{record_id}/frame-sources/{job_id}/{edge}` | 列出可选的成片帧来源，或读取指定首帧/尾帧 |
+| `GET /api/mv/records/{record_id}/versions/{version}/batch`、`POST /api/mv/records/{record_id}/versions/{version}/batch`、`POST /api/mv/records/{record_id}/versions/{version}/batch/{run_id}/resume` | 查看、启动或恢复批量计划 |
+| `GET /api/mv/records/{record_id}/versions/{version}/clips/{clip_index}/videos/{job_id}/upscale`、`POST /api/mv/records/{record_id}/versions/{version}/clips/{clip_index}/videos/{job_id}/upscale` | 预估尺寸或排队生成超分版 |
+| `PUT /api/mv/records/{record_id}/versions/{version}/clips/{clip_index}/videos/{job_id}/sequence-quality/{video_id}` | 保存本成片在连看中使用的画质 |
+| `POST /api/videos/junction-preview`、`POST /api/videos/export-sequence` | 以有序任务 ID 数组预览接点或导出同一方案的连续成片 |
+
+一般异步任务可轮询 `GET /api/jobs/{job_id}`。分析、故事和资产等结构化结果通过 `result_id` 获取。视频任务成功后使用同一 `job_id` 读取 MP4。
 
 ## 验证与限制
 
@@ -255,11 +302,11 @@ data/
 python -m unittest discover -s tests -v
 ```
 
-测试生成本地视频，通过 FFmpeg 实际导入、抽帧、整段转码与提取音频，以模拟 HTTP 模型响应验证三步流程、ASR 三种协议、单次调用、原轮继续与提示词快照、脱敏日志、分页、级联删除及删除失败回滚、编辑版本、导出、上传和视频范围请求。不会调用真实模型或产生费用。
+测试使用临时 SQLite、本地合成媒体、真实 FFmpeg 和模拟 HTTP 模型调用。覆盖普通视频流程、三种 ASR 协议、原轮继续和快照、MV 版本与批量恢复、超分、连看导出、调用日志、API / SQLite 契约和删除回滚。
 
 当前已在 Windows + Python 3.12 上验证；代码采用跨平台路径、进程锁和子进程调用，macOS/Linux 的实机验证尚未执行。中转服务的实际视频/音频支持与模型输出质量，需要填写真实配置后验证。
 
-前端回归使用 Node.js 22、已安装的 Chrome 和本地模拟 API。运行 `node tests/frontend.cjs` 检查交互，已有布局基线时运行 `node tests/frontend.cjs --compare` 对照 70 组布局。基线位置、桌面和手机覆盖范围见[布局复查记录](docs/REFACTORING.md#layout-review-70)。
+前端回归使用 Node.js 22、本机 Chromium 系浏览器和本地模拟 API。Windows 上默认使用已安装的 Chrome，可用 `CHROME_PATH` 指定可执行文件。布局快照随测试范围演进，生成、对照和截图命令见[维护与复验](docs/REFACTORING.md#current-verification)。
 
 模型协议参考：
 
@@ -274,3 +321,4 @@ python -m unittest discover -s tests -v
 - [分阶段重构、回归测试与性能实测](docs/REFACTORING.md)
 - [工作台交互与响应式布局](docs/UI-UX-REDESIGN.md)
 - [排版与可读性审查](docs/TYPOGRAPHY-AUDIT.md)
+- [主设计规范](design-system/videoreplicator/MASTER.md)

@@ -2,9 +2,12 @@ import {createWorkspace} from "./mv-workspace.js";
 import {bindClipEditor, effectivePrompt, storedBlob} from "./mv-editor.js";
 import {operationButton} from "./mv-tasks.js";
 import {bindUpscale} from "./mv-upscale.js";
+import {openBoardImage} from "./mv-board-image.js";
 
 const get = id => document.getElementById("mv-" + id);
 export {get as mvElement};
+import {openBatch} from "./mv-batch.js";
+
 let closeBoardSequence;
 
 function createClipCard(clip, index, heading) {
@@ -12,17 +15,18 @@ function createClipCard(clip, index, heading) {
   card.className = "panel prompt-card";
   card.dataset.clipIndex = index;
   const duration = Math.max(0, Number(clip.end) - Number(clip.start)).toFixed(2).replace(/\.?0+$/, "");
-  card.innerHTML = `<header class="clip-heading"><div class="mv-shot-title"><h3 tabindex="-1">${heading}</h3>${clip.plan ? `<details class="mv-cut-reason"><summary><span></span></summary><p>${esc([clip.plan.opening, clip.plan.entry, clip.plan.reason].filter(Boolean).join(" · "))}</p></details>` : ""}<button type="button" class="secondary mv-recovery-toggle" data-recovery-toggle aria-expanded="false" aria-controls="mv-recovery-panel-${index}" hidden>任务中断 · 处理</button></div>
+  card.innerHTML = `<header class="clip-heading"><div class="mv-shot-title"><h3 tabindex="-1">${heading}</h3>${clip.plan ? `<details class="mv-cut-reason"><summary><span></span></summary><p>${esc([clip.plan.opening, clip.plan.entry, clip.plan.reason].filter(Boolean).join(" · "))}</p></details>` : ""}<span class="mv-shot-duration muted">${duration} 秒</span><button type="button" class="icon-button" data-audition aria-label="试听${heading}原曲，${formatClipTime(clip.start)}–${formatClipTime(clip.end)}，${duration} 秒" title="试听原曲 ${formatClipTime(clip.start)}–${formatClipTime(clip.end)} · ${duration} 秒">${icon("headphones")}</button><div data-rewrite-feedback hidden><span class="muted" role="status"></span> <button type="button" class="text-button" data-open-draft hidden>查看草稿</button></div><button type="button" class="secondary mv-recovery-toggle" data-recovery-toggle aria-expanded="false" aria-controls="mv-recovery-panel-${index}" hidden>任务中断 · 处理</button></div>
     <div class="mv-shot-status">
     <span class="clip-status" data-clip-status data-state="loading">读取生成状态…</span>
-    <button class="text-button danger" type="button" data-cancel-running hidden>取消生成</button>
     </div>
+    <div class="mv-shot-actions">
+    <button class="icon-button" type="button" data-task-toggle aria-label="本次任务详情" title="本次任务详情" aria-expanded="false" aria-controls="mv-task-details-${index}" hidden>${icon("list")}</button>
+    <button class="icon-button danger" type="button" data-cancel-running aria-label="取消生成" title="取消生成" hidden>${icon("close")}</button>
         <div class="mv-view-modes" role="group" aria-label="审片模式">
           <button class="secondary" type="button" data-single-mode aria-pressed="true">单镜</button>
           <button class="secondary" type="button" data-sequence aria-pressed="false">连看分镜</button>
         </div>
-    <p class="clip-meta muted"><span>原曲 ${formatClipTime(clip.start)}–${formatClipTime(clip.end)} · ${duration} 秒</span><button class="icon-button" data-audition aria-label="试听${heading}原曲" title="试听${heading}原曲">${icon("headphones")}</button></p></header>
-    <div data-rewrite-feedback hidden><span class="muted" role="status"></span> <button type="button" class="text-button" data-open-draft hidden>查看草稿</button></div>
+    </div></header>
     <details id="mv-task-details-${index}" class="mv-metadata" data-task-details hidden><summary>本次任务详情</summary><div class="mv-metadata-groups"></div></details>
 
 
@@ -35,6 +39,7 @@ function createClipCard(clip, index, heading) {
           <span data-single-version hidden></span>
           <button class="secondary" data-adopt>选用</button>
           <span class="mv-desk-adopted muted" title="从前镜连看时，依次使用上次连看的选择、已选用版或最新版。"></span>
+          <span data-old-images class="muted" hidden></span>
         </div>
         <div class="mv-history-actions">
           <button type="button" class="primary" data-video-preview aria-expanded="false" aria-controls="mv-player-${index}">预览</button>
@@ -62,28 +67,36 @@ function createClipCard(clip, index, heading) {
         <div data-source-field><span data-source-caption></span><label>参数来源<select data-source></select></label><details data-source-change><summary>切换来源</summary></details></div>
         <div class="mv-review-materials">
           <div class="mv-media-field mv-reference-field" data-review-photos>
-            <span class="mv-field-label">参考画面 <span class="mv-image-count"></span></span>
+            <span class="mv-field-label">参考画面 <span class="mv-image-count" aria-live="polite"></span></span>
             <div class="mv-anchor"><div class="mv-images">
+              <input data-add-reference-file type="file" accept="image/png,image/jpeg,image/webp" multiple hidden>
               <button type="button" class="mv-stack" aria-expanded="false" aria-controls="mv-run-images-${index}"></button>
               <div class="mv-gallery" data-run-images id="mv-run-images-${index}" inert></div>
               <button type="button" class="secondary mv-close-images">收起参考图</button>
+              <button type="button" class="mv-slot mv-add-photo" aria-label="添加参考图"><span aria-hidden="true">＋</span>参考图</button>
+              <button type="button" class="mv-add-photo-more" aria-label="添加参考图" hidden>＋</button>
             </div></div>
           </div>
         <section data-content>
+          <div class="mv-clip-prompt-actions">
+            <button type="button" class="text-button" data-discard-draft hidden aria-label="撤销草稿并恢复来源提示词">撤销</button>
+            <button type="button" class="icon-button" popovertarget="mv-prompt-menu-${index}" title="提示词操作" aria-label="提示词操作">${icon("more")}</button>
+            <div class="mv-file-actions" popover id="mv-prompt-menu-${index}"><button type="button" class="secondary" data-save-default>设为本镜默认内容</button></div>
+          </div>
           <details data-prompt-editor open><summary data-prompt-label>分镜提示词</summary>
           <textarea id="mv-run-prompt-${index}" data-run-prompt aria-label="分镜提示词" rows="5" maxlength="20000"></textarea>
           <label>改写要求<textarea data-requirements rows="2" maxlength="4000" placeholder="例如：保留舞台和人物，改为固定近景"></textarea></label>
           <button type="button" data-rewrite class="secondary">改写</button>
+          <small class="muted" data-rewrite-frames role="status" hidden></small>
           <button type="button" data-undo-rewrite class="text-button" hidden>撤销本次改写</button>
           <details data-revisions hidden><summary>提示词修订</summary>
             <select aria-label="选择历史提示词"></select><button type="button" data-restore class="text-button">载入修订</button></details>
           <button type="button" data-draft class="text-button" hidden>载入上次重写草稿</button>
         </details></section>
-        </div><label>分辨率 <select data-resolution>${["240p","360p","416p","480p","540p","640p","720p","768p","832p","928p","1024p","1080p"].map(r => `<option${r === "720p" ? " selected" : ""}>${r}</option>`).join("")}</select></label>
-        <label>画面比例 <select data-ratio><option value="adaptive">自适应</option>${["16:9","3:2","4:3","1:1","3:4","2:3","9:16","21:9"].map(r => `<option>${r}</option>`).join("")}</select></label>
+        </div>${get("output-options").innerHTML}
         <label data-seed-choice>种子策略<select data-reuse-seed><option value="">随机种子</option><option>沿用来源种子</option></select></label>
+        <label data-ending-field hidden>片尾延长（秒）<input data-ending name="ending_seconds" type="number" min="0" step="0.1" value="0" autocomplete="off" inputmode="decimal" aria-describedby="mv-ending-hint-${index}"><small class="muted" data-ending-hint id="mv-ending-hint-${index}"></small></label>
         <div class="mv-frame-slots" data-frames id="mv-frames-${index}"></div>
-          <button type="button" class="secondary" data-save-default hidden>保存为本镜默认内容</button>
         </div></div>
         <p data-rewrite-wait role="status" hidden>正在改写提示词，完成后可查看草稿。</p>
         <p data-editor-status role="status"></p>
@@ -100,6 +113,13 @@ function renderClipJobs(card, index, clip, history, updateJumpStatus) {
   const recoveryToggle = card.querySelector("[data-recovery-toggle]");
   const taskDetails = document.getElementById("mv-task-details-" + index);
   showVideoMetadata(taskDetails, latest?.status === "succeeded" ? null : latest?.request, false);
+  const taskToggle = card.querySelector("[data-task-toggle]");
+  taskToggle.hidden = taskDetails.hidden || latest?.status === "interrupted" || Boolean(latest?.can_resume_query);
+  taskToggle.setAttribute("aria-expanded", String(taskDetails.open));
+  taskToggle.onclick = () => {
+    taskDetails.open = !taskDetails.open;
+    taskToggle.setAttribute("aria-expanded", String(taskDetails.open));
+  };
   const pending = ["queued", "running"].includes(latest?.status);
   const cancel = card.querySelector("[data-cancel-running]");
   cancel.hidden = !(pending && (latest.request.remote_id || latest.status === "queued") && !latest.cancel_state && latest.progress !== "正在下载 MP4");
@@ -174,6 +194,7 @@ function renderClipJobs(card, index, clip, history, updateJumpStatus) {
   if (pending || latest?.error) status.setAttribute("role", "status");
   else status.removeAttribute("role");
   const select = card.querySelector("[data-history]");
+  select.failedTake = latest?.status === "failed" ? latest : null;
   select.takes = new Map(videos.map(job => [job.id, job]));
   if (!videos.length && select.options.length) {
     select.replaceChildren();
@@ -191,7 +212,8 @@ function renderClipJobs(card, index, clip, history, updateJumpStatus) {
     player.removeAttribute("src");
     player.load();
   }
-  if (videos.length && (select.dataset.latest !== videos[0].id || select.options.length !== videos.length)) {
+  const restoredInputs = videos.some(job => job.request.clip_inputs && !select.videoRequests?.get(job.id)?.clip_inputs);
+  if (videos.length && (select.dataset.latest !== videos[0].id || select.options.length !== videos.length || restoredInputs)) {
     select.parentElement.hidden = videos.length === 1;
     card.querySelector("[data-single-version]").hidden = videos.length !== 1;
     const caption = document.createElement("button");
@@ -240,6 +262,7 @@ function showVideoMetadata(details, request, saved) {
     ["分辨率", params.resolution ?? request.resolution], ["画面比例", (params.ratio ?? request.ratio) === "adaptive" ? "自适应" : params.ratio ?? request.ratio],
     ["比例来源", sources[params.ratio_source] ?? params.ratio_source], ["画布尺寸", dimensions(params)],
     ["原曲起点", withUnit(params.start, "秒")], ["片段时长", withUnit(params.duration, "秒")],
+    ["片尾延长", request.ending_seconds ? withUnit(request.ending_seconds, "秒") : ""],
     ["帧率", withUnit(params.fps, "fps")], ["种子", request.result_seed]
   ]) + group("成片规格", [
     ["画面尺寸", dimensions(video)], ["成片时长", withUnit(video.duration_seconds, "秒")],
@@ -260,8 +283,9 @@ function showVideoMetadata(details, request, saved) {
   details.querySelector(".mv-metadata-groups").innerHTML = groups;
 }
 
-export function displayBoard(board, {tasks, currentOwner, nameBusy, refreshRecords}) {
+export function displayBoard(board, {tasks, currentOwner, nameBusy, refreshRecords, syncImages}) {
   closeBoardSequence?.();
+  get("batch").onclick = () => openBatch(board.record_id, board.number);
   get("calls-link").href = callsHref("mv_record_id", board.record_id);
   get("listening").hidden = !board.music_listening;
   get("listening-text").textContent = board.music_listening?.text || "";
@@ -384,6 +408,22 @@ export function displayBoard(board, {tasks, currentOwner, nameBusy, refreshRecor
     }
   }
   let snapshotRead = 0;
+  function applySnapshot(snapshot) {
+    if (snapshot.images.some((image, i) => image.url !== board.images[i].url)) syncImages(board.images, snapshot.images);
+    board.images = snapshot.images;
+    board.image_history = snapshot.image_history;
+    snapshot.clips.forEach((updated, index) => syncClips[index]?.(updated));
+    tasks.refreshEditor?.();
+  }
+  const replaceImage = event => {
+    openBoardImage(board, path, snapshot => {
+      if (!active()) return;
+      snapshotRead++;
+      applySnapshot(snapshot);
+      void refresh();
+    }, event.currentTarget);
+  };
+  get("replace-reference").onclick = get("edit-reference").onclick = replaceImage;
   async function refreshSnapshot(path) {
     if (!active() || (path && path !== "/mv/records/" + board.record_id && !path.startsWith("/mv/records/" + board.record_id + "/"))) return;
     const read = ++snapshotRead;
@@ -400,8 +440,7 @@ export function displayBoard(board, {tasks, currentOwner, nameBusy, refreshRecor
           picker.value = board.number;
         }
       }
-      record.snapshot.clips.forEach((updated, index) => syncClips[index]?.(updated));
-      tasks.refreshEditor?.();
+      applySnapshot(record.snapshot);
       void refresh();
     } catch (error) {
       if (!active() || read !== snapshotRead || error.status !== 404) return;
@@ -675,6 +714,15 @@ export function displayBoard(board, {tasks, currentOwner, nameBusy, refreshRecor
       }
     });
     function markSelected() {
+      const oldSlots = Object.entries(board.image_history || {}).filter(([slot, history]) => {
+        const used = select.takes?.get(select.value)?.request.clip_inputs?.images[slot - 1]?.url;
+        const current = clip.image_overrides?.[slot] || board.images[slot - 1];
+        return used !== current.url && history.some(image => image.url === used);
+      }).map(([slot]) => slot);
+      const note = card.querySelector("[data-old-images]");
+      note.hidden = !oldSlots.length;
+      const text = oldSlots.length ? "使用替换前的图 " + oldSlots.join("、") : "";
+      if (note.textContent !== text) note.textContent = text;
       for (const option of select.options) {
         const text = option.dataset.label + (option.value === clip.selected_video ? " · ✓ 已选用" : "") +
           (select.length > 1 ? option.dataset.created : "");
@@ -738,6 +786,7 @@ export function displayBoard(board, {tasks, currentOwner, nameBusy, refreshRecor
       inputsToggle.textContent = inputs.revision == null ? "生成输入" : "生成输入 R" + inputs.revision;
       provenance.querySelector("pre").textContent = inputs.prompt ?? "此成片未保存提示词。";
       (inputs.images || []).forEach((pic, i) => {
+        if (inputs.excluded_images?.includes(i + 1)) return;
         const img = new Image();
         img.src = pic.url;
         img.alt = img.title = "图 " + (i + 1) + " · " + pic.name;

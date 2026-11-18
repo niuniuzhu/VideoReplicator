@@ -1,6 +1,6 @@
 import {displayBoard, mvElement as get} from "./mv-results.js";
 import {createMVTasks} from "./mv-tasks.js";
-import {asDataURL, storedBlob, bindPhotoStack, positionPhoto} from "./mv-editor.js";
+import {asDataURL, storedBlob, bindPhotoStack, positionPhoto, readReference} from "./mv-editor.js";
 
 
 const workspacePage = location.pathname === "/mv-workspace" ||
@@ -44,7 +44,8 @@ function layout() {
   images.forEach((card, i) => {
     positionPhoto(card,i);
     card.title = "<Picture " + (i + 1) + "> " + card.firstChild.alt;
-    card.querySelector(".mv-photo-change").setAttribute("aria-label", "替换参考图 " + (i + 1) + "：" + card.firstChild.alt);
+    const change = card.querySelector(".mv-photo-change");
+    change.title = change.ariaLabel = (currentRecord ? "为新版分镜替换图 " : "替换参考图 ") + (i + 1) + "：" + card.firstChild.alt;
     card.lastChild.setAttribute("aria-label", "移除参考图 " + (i + 1) + "：" + card.firstChild.alt);
   });
   add.style.setProperty("--col", images.length);
@@ -80,7 +81,7 @@ function appendPhoto(file, savedUrl) {
   const change = document.createElement("button");
   change.type = "button";
   change.className = "mv-photo-change";
-  change.innerHTML = "<span>替换</span>";
+  change.innerHTML = currentRecord ? "<span>为新版换图</span>" : "<span>替换</span>";
   change.onclick = () => picker.click();
   picker.onchange = async () => {
     const replacement = picker.files[0];
@@ -89,11 +90,11 @@ function appendPhoto(file, savedUrl) {
     if (!/\.(png|jpe?g|webp)$/i.test(replacement.name)) return notice("请选择 PNG、JPEG 或 WebP 参考图。", true);
     change.disabled = true;
     try {
-      const preview = new Image();
-      preview.alt = replacement.name;
-      preview.src = await asDataURL(replacement);
-      await preview.decode();
+      const photo = await readReference(replacement);
       if (!images.includes(card)) return;
+      const preview = new Image();
+      preview.alt = photo.name;
+      preview.src = photo.data;
       card.firstChild.replaceWith(preview);
       layout();
       notice(currentRecord ? "参考图已替换，生成新版本分镜后生效。" : "参考图已替换。");
@@ -209,9 +210,20 @@ async function songPCM(file) {
 }
 const generate = get("generate");
 const promptField = get("prompt");
+const directionButton = get("direction-generate");
+const directionUndo = get("direction-undo");
+const directionStatus = get("direction-status");
+let directionRequest;
+let directionBefore;
 let promptKey;
 let savedInstruction;
+function showDirectionStatus(message = "", error = false) {
+  directionStatus.textContent = message;
+  directionStatus.classList.toggle("is-error", error);
+}
 function restorePrompt(scope, instruction) {
+  directionUndo.hidden = true;
+  showDirectionStatus();
   promptKey = "vr-mv-prompt:" + scope;
   savedInstruction = instruction;
   promptField.value = instruction;
@@ -220,6 +232,8 @@ function restorePrompt(scope, instruction) {
   } catch {}
 }
 promptField.addEventListener("input", () => {
+  directionUndo.hidden = true;
+  if (!directionRequest) showDirectionStatus();
   if (!promptKey) return;
   try {
     if (promptField.value === savedInstruction) localStorage.removeItem(promptKey);
@@ -228,6 +242,75 @@ promptField.addEventListener("input", () => {
     notice("浏览器无法保存本地草稿，请在刷新前复制提示词。", true);
   }
 });
+function updatePrompt(text) {
+  promptField.value = text;
+  promptField.scrollTop = 0;
+  promptField.dispatchEvent(new Event("input", {bubbles:true}));
+}
+directionUndo.onclick = () => {
+  updatePrompt(directionBefore);
+  showDirectionStatus("已恢复原提示词。");
+  promptField.focus();
+};
+
+async function referenceInputs(pictures) {
+  const image_names = pictures.map(img => img.alt);
+  const data = await Promise.all(pictures.map(async img => img.src.startsWith("data:") ? img.src : asDataURL(await storedBlob(img.src))));
+  return {image_names, images:data};
+}
+directionButton.onclick = async () => {
+  if (directionRequest) return;
+  const instruction = promptField.value;
+  const pictures = images.map(card => card.firstChild);
+  const urls = pictures.map(img => img.src);
+  const source = song || savedSong;
+  if (!instruction.trim() && !pictures.length && !savedSong) {
+    showDirectionStatus("请先添加参考图或写一句创作方向。", true);
+    return;
+  }
+  const listening = savedSong ? Number(get("analysis-version").value) : null;
+  const hash = location.hash;
+  const generation = viewGeneration;
+  const current = () => location.hash === hash && viewGeneration === generation;
+  const controller = directionRequest = new AbortController();
+  directionButton.disabled = true;
+  directionButton.setAttribute("aria-busy", "true");
+  showDirectionStatus("正在生成提示词…");
+  try {
+    if (gallery.querySelector(".mv-photo-change:disabled") || pictures.some(img => !img.naturalWidth)) {
+      throw new Error("参考图正在加载或替换，请稍候重试。");
+    }
+    const body = {instruction, song_name:source?.name || "", record_id:currentRecord,
+      version:currentRecord ? Number(get("version").value) : null, listening_version:listening,
+      ...await referenceInputs(pictures)};
+    const result = await api("/mv/direction", {method:"POST", headers:{"Content-Type":"application/json"},
+      body:JSON.stringify(body), signal:controller.signal});
+    if (!current()) return;
+    if (promptField.value !== instruction || source !== (song || savedSong) ||
+        (savedSong && listening !== Number(get("analysis-version").value)) ||
+        urls.length !== images.length || urls.some((url, i) => images[i].firstChild.src !== url)) {
+      showDirectionStatus("内容已更改，已保留当前草稿。");
+      return;
+    }
+    updatePrompt(result.prompt);
+    directionBefore = instruction;
+    directionUndo.hidden = instruction === result.prompt;
+    showDirectionStatus("提示词已生成，可继续编辑。");
+  } catch (error) {
+    if (!current()) return;
+    showDirectionStatus(error.message, true);
+    if (error.callTrace) {
+      const link = document.createElement("a");
+      link.href = callsHref("job_id", error.callTrace);
+      link.textContent = "查看本次调用";
+      directionStatus.append(" ", link);
+    }
+  } finally {
+    directionRequest = undefined;
+    directionButton.disabled = false;
+    directionButton.removeAttribute("aria-busy");
+  }
+};
 function resetForm() {
   get("analysis-options").hidden = true;
   resetNameEditor();
@@ -379,6 +462,7 @@ get("version").onchange = () => {
 get("retry-load").onclick = () => window.openMVView(location.hash.slice(1));
 
 window.openMVView = async hash => {
+  directionRequest?.abort();
   tasks.reset();
   get("operation-status").replaceChildren();
   const generation = ++viewGeneration;
@@ -396,6 +480,7 @@ window.openMVView = async hash => {
   get("back").hidden = !id;
   get("detail-tools").hidden = true;
   get("materials").hidden = true;
+  get("edit-reference").hidden = true;
   get("materials").setAttribute("aria-expanded","false");
   get("title").textContent = id ? "MV 制作" : "新建 MV";
   get("edit-name").hidden = true;
@@ -438,7 +523,10 @@ window.openMVView = async hash => {
     return option;
   }));
   get("version").value = record.number;
-  for (const picture of snapshot.images) appendPhoto(picture, picture.url);
+  for (const [slot, picture] of snapshot.images.entries()) {
+    appendPhoto(picture, picture.url);
+    images.at(-1).dataset.boardSlot = slot;
+  }
   layout();
   savedSong = snapshot.song;
   storedBlob(snapshot.song.url).then(file => {
@@ -457,8 +545,20 @@ window.openMVView = async hash => {
   validate();
   tasks.states = record.operations || {};
   displayBoard({...snapshot, record_id:id, number:record.number}, {
-    tasks, currentOwner:() => currentRecord, nameBusy:() => nameEditing || nameSaving, refreshRecords
+    tasks, currentOwner:() => currentRecord, nameBusy:() => nameEditing || nameSaving, refreshRecords,
+    syncImages(previous, updated) {
+      for (const card of images) {
+        const slot = card.dataset.boardSlot;
+        const img = card.firstChild;
+        if (slot === undefined || previous[slot].url === updated[slot].url ||
+            img.getAttribute("src") !== previous[slot].url) continue;
+        img.src = updated[slot].url;
+        img.alt = updated[slot].name;
+      }
+      layout();
+    }
   });
+  get("edit-reference").hidden = !snapshot.images.length;
   get("result").hidden = get("detail-tools").hidden = get("materials").hidden = false;
 
   if (restoreVersionFocus) {
@@ -469,6 +569,10 @@ window.openMVView = async hash => {
 
 async function generateStoryboard() {
   if (!validate()) return;
+  if (directionRequest) {
+    get("feedback").textContent = "请等待提示词生成完成，再生成分镜。";
+    return;
+  }
   if ((!song && !savedSong) || !images.length) {
     const missingSong = !song && !savedSong;
     get("feedback").textContent = !images.length && missingSong ? "请先添加参考图并选择歌曲。" :
@@ -493,9 +597,8 @@ async function generateStoryboard() {
     const songName = song?.name || savedSong.name;
     const body = {strategy: strategy.value, max_shot: Number(shotMenu.value),
       instruction:get("prompt").value, seed:get("seed").value.trim(), song_name:songName,
-      image_names:pictures.map(img => img.alt)};
+      ...await referenceInputs(pictures)};
     if (savedSong && !get("analysis-options").hidden) body.listening_version = Number(get("analysis-version").value);
-    body.images = await Promise.all(pictures.map(async img => img.src.startsWith("data:") ? img.src : asDataURL(await storedBlob(img.src))));
     Object.assign(body, await songPCM(source));
     body.song_data = (await asDataURL(source)).split(",")[1];
     const result = id ? await tasks.submit("/mv/records/" + id + "/versions", body, previous)

@@ -169,13 +169,12 @@ function sequenceMediaChoice(candidates, remembered) {
     || candidates.find(item => item.id === item.preferred) || candidates[0];
 }
 
-function showClipSequence(ids, start, title = "分镜", histories = [], storageKey = "", inlineHost = null) {
-  if (!ids[start]) return;
+function showClipSequence(ids, initial, title = "分镜", histories = [], storageKey = "", inlineHost = null) {
+  if (!ids[initial]) return;
   const workspace = inlineHost?.closest(".mv-desk");
-  const gap = ids.findIndex((id, i) => i >= start && !id);
-  const limit = gap < 0 ? ids.length - 1 : gap - 1;
-  let end = limit;
-  let current = start;
+  const firstTile = workspace ? 0 : initial;
+  let start = initial, limit, end;
+  let current = initial;
   let player = $("modal-video");
   let buffer = $("sequence-buffer");
   let pending = null;
@@ -183,7 +182,8 @@ function showClipSequence(ids, start, title = "分镜", histories = [], storageK
   const exportStatus = $("sequence-export-status");
   let exporting = false;
   const choices = [], selected = [];
-  for (let i = start; i <= limit; i++) {
+  for (let i = firstTile; i < ids.length; i++) {
+    if (!ids[i]) continue;
     const key = storageKey + ":" + i;
     let savedTake, remembered;
     if (storageKey) {
@@ -195,7 +195,7 @@ function showClipSequence(ids, start, title = "分镜", histories = [], storageK
     if (workspace) {
       choices[i] = sequenceChoices(histories[i]);
       const take = remembered?.take || savedTake;
-      const useSaved = i !== start && choices[i].some(item => item.take === take);
+      const useSaved = i !== initial && choices[i].some(item => item.take === take);
       const candidates = choices[i].filter(item => item.take === (useSaved ? take : ids[i]));
       selected[i] = sequenceMediaChoice(candidates, remembered);
     } else if (storageKey) {
@@ -273,7 +273,7 @@ function showClipSequence(ids, start, title = "分镜", histories = [], storageK
         try {
           localStorage.setItem(storageKey + ":" + index + ":quality", JSON.stringify({take:item.take, id:item.id, preferred:item.preferred}));
         } catch {}
-        strip.children[index-start].querySelector("video").src = url(index) + "#t=0.01";
+        strip.children[index-firstTile].querySelector("video").src = url(index) + "#t=0.01";
         if (index === current) {
           const position = sameTake ? player.currentTime : 0;
           const paused = player.paused;
@@ -295,9 +295,18 @@ function showClipSequence(ids, start, title = "分镜", histories = [], storageK
     menu.querySelector('[aria-pressed="true"]').focus({preventScroll:true});
   }
   const range = $("sequence-end");
-  range.replaceChildren(...ids.slice(start, limit + 1).map((_, offset) =>
-    new Option("分镜 " + (start + offset + 1), start + offset)));
-  range.value = String(end);
+  function setPlaybackRange(index) {
+    start = index;
+    if (workspace) while (start > 0 && ids[start - 1]) start--;
+    limit = index;
+    while (limit + 1 < ids.length && ids[limit + 1]) limit++;
+    end = limit;
+    range.replaceChildren(...ids.slice(start, end + 1).map((_, offset) =>
+      new Option("分镜 " + (start + offset + 1), start + offset)));
+    range.value = String(end);
+    $("sequence-limit").textContent = end < ids.length - 1 ? "分镜 " + (end + 2) + " 尚无成片，连看到上一镜结束。" : "";
+  }
+  setPlaybackRange(initial);
   const optionsDialog = $("sequence-options-dialog");
   const compact = matchMedia("(max-width: 600px)");
   const rangeLabel = range.closest("label");
@@ -340,11 +349,14 @@ function showClipSequence(ids, start, title = "分镜", histories = [], storageK
   let leaveJunction;
   const pairs = $("junction-pair");
   function updatePairs() {
-    const previous = Number(pairs.value);
-    pairs.replaceChildren(...ids.slice(start, end).map((_, offset) =>
-      new Option(`分镜 ${start + offset + 1} → ${start + offset + 2}`, start + offset)));
-    pairs.value = String(Math.min(Math.max(previous, start), end - 1));
-    $("junction-controls").hidden = end <= start;
+    const previous = pairs.value;
+    const options = [];
+    for (let i = firstTile; i < (workspace ? ids.length - 1 : end); i++) {
+      if (ids[i] && ids[i+1]) options.push(new Option(`分镜 ${i + 1} → ${i + 2}`, i));
+    }
+    pairs.replaceChildren(...options);
+    if (options.some(option => option.value === previous)) pairs.value = previous;
+    $("junction-controls").hidden = !options.length;
   }
   pairs.replaceChildren();
   updatePairs();
@@ -425,7 +437,6 @@ function showClipSequence(ids, start, title = "分镜", histories = [], storageK
       if (!controller.signal.aborted) status.textContent = error.message;
     }
   }, events);
-  $("sequence-limit").textContent = gap < 0 ? "" : "分镜 " + (gap + 1) + " 尚无成片，连看到上一镜结束。";
   document.addEventListener("vr-task-state", update, events);
   void syncBrowserTasks();
   range.addEventListener("change", () => {
@@ -444,10 +455,10 @@ function showClipSequence(ids, start, title = "分镜", histories = [], storageK
     $("sequence-prev").disabled = current <= start;
     $("sequence-next").disabled = current >= end;
     strip.querySelectorAll(":scope > div > button:first-child").forEach((button, offset) => {
-      const index = start + offset;
+      const index = firstTile + offset;
       button.setAttribute("aria-pressed", String(index === current));
       button.toggleAttribute("data-current", index === current);
-      button.disabled = index > end;
+      button.disabled = !ids[index] || (!workspace && index > end);
       const picker = button.parentElement.querySelector("select");
       if (picker) picker.disabled = button.disabled;
       const item = selected[index];
@@ -468,7 +479,8 @@ function showClipSequence(ids, start, title = "分镜", histories = [], storageK
     if (visibleIndex !== current) {
       visibleIndex = current;
       if (workspace) {
-        pairs.value = String(Math.min(current, end - 1));
+        if (ids[current + 1]) pairs.value = String(current);
+        else if (ids[current - 1]) pairs.value = String(current - 1);
         const rows = workspace.querySelectorAll(".mv-directory nav button");
         rows.forEach((row, index) => row.toggleAttribute("data-playing", index === current));
         const row = rows[current];
@@ -476,7 +488,7 @@ function showClipSequence(ids, start, title = "分镜", histories = [], storageK
         const delta = row.getBoundingClientRect().top - list.getBoundingClientRect().top;
         if (delta < 0 || delta + row.offsetHeight > list.clientHeight) list.scrollTop += delta;
       }
-      const cell = strip.children[current - start].getBoundingClientRect();
+      const cell = strip.children[current - firstTile].getBoundingClientRect();
       const view = strip.getBoundingClientRect();
       if (cell.right > view.right) strip.scrollLeft += cell.right - view.right + 4;
       else if (cell.left < view.left) strip.scrollLeft -= view.left - cell.left + 4;
@@ -528,6 +540,7 @@ function showClipSequence(ids, start, title = "分镜", histories = [], storageK
     prepareNext();
   }
   function loadClip(index, autoplay = true) {
+    if (workspace && (index < start || index > end)) setPlaybackRange(index);
     pending = null;
     player.onloadedmetadata = null;
     current = index;
@@ -550,10 +563,11 @@ function showClipSequence(ids, start, title = "分镜", histories = [], storageK
       if (video === player || pending !== null) showLoadError(video === player ? current : pending);
     }, events);
   }
-  for (let i = start; i <= (gap < 0 ? limit : gap); i++) {
+  const lastTile = workspace ? ids.length - 1 : Math.min(limit + 1, ids.length - 1);
+  for (let i = firstTile; i <= lastTile; i++) {
     const button = document.createElement("button");
     button.className = "secondary";
-    button.disabled = i > limit;
+    button.disabled = !ids[i];
     button.textContent = "分镜 " + (i + 1) + (button.disabled ? " · 待生成" : "");
     if (!button.disabled) {
       const frame = document.createElement("video");
@@ -638,7 +652,7 @@ function showClipSequence(ids, start, title = "分镜", histories = [], storageK
   }, events);
   $("sequence-controls").hidden = false;
   if (!inlineHost) dialog.showModal();
-  loadClip(start, false);
+  loadClip(initial, false);
   if (inlineHost) return () => {
     session.abort();
     leaveJunction?.();

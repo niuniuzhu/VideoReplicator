@@ -35,6 +35,7 @@ export function bindUpscale(card, video, {path, refresh, sequenceKey}) {
   scales.add(new Option("自定义…", "custom"));
   let take, viewingEnhanced = false, restore = null, dialogTake, spec, busy = false, previewRead = 0;
   let variantId, previewTimer, originalPixels, menuKey;
+  const measuredSizes = new Map();
   const endpoint = id => path + "/videos/" + encodeURIComponent(id);
   const jobs = () => take?.upscales || (take?.upscale ? [take.upscale] : []);
   const completed = () => jobs().filter(job => job.status === "succeeded");
@@ -66,7 +67,12 @@ export function bindUpscale(card, video, {path, refresh, sequenceKey}) {
 
   function render() {
     controls.hidden = entry.hidden = download.hidden = quality.hidden = !take;
-    if (!take) return;
+    if (!take) {
+      delete card.dataset.previewResolution;
+      delete card.dataset.previewDimensions;
+      card.dispatchEvent(new Event("previewresolution"));
+      return;
+    }
     const job = variant();
     if (!job) viewingEnhanced = false;
     entry.textContent = label(take.upscale);
@@ -123,6 +129,13 @@ export function bindUpscale(card, video, {path, refresh, sequenceKey}) {
     quality.value = currentId;
     quality.disabled = !available.length;
     quality.title = "预览画质：" + (viewingEnhanced ? enhancedLabel(job) : originalLabel);
+    const recorded = viewingEnhanced ? job.request.remote_metadata?.video : take.request.remote_metadata?.video;
+    const dimensions = measuredSizes.get(currentId) || [recorded?.width || (viewingEnhanced ? job.request.target_width : source?.width),
+      recorded?.height || (viewingEnhanced ? job.request.target_height : source?.height)];
+    const pixels = Math.min(...dimensions);
+    card.dataset.previewResolution = pixels > 0 ? pixels + "p" : "";
+    card.dataset.previewDimensions = pixels > 0 ? "成片 V" + (history.length - history.selectedIndex) + " · " + dimensions.join(" × ") + " · " + (viewingEnhanced ? "超分" : "原片") : "";
+    card.dispatchEvent(new Event("previewresolution"));
     syncDialog();
   }
 
@@ -136,8 +149,9 @@ export function bindUpscale(card, video, {path, refresh, sequenceKey}) {
   }
   quality.onchange = () => choose(quality.value !== take.id, quality.value);
   video.addEventListener("loadedmetadata", () => {
-    if (take && !viewingEnhanced && video.videoWidth && video.videoHeight) {
-      originalPixels = Math.min(video.videoWidth, video.videoHeight);
+    if (take && video.videoWidth && video.videoHeight) {
+      measuredSizes.set(viewingEnhanced ? variant().id : take.id, [video.videoWidth,video.videoHeight]);
+      if (!viewingEnhanced) originalPixels = Math.min(video.videoWidth, video.videoHeight);
       render();
     }
   });

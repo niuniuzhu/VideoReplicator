@@ -44,7 +44,7 @@ function upscaleStatus(takes) {
       interrupted:"M17 15.5v4m3-4v4",cancelled:"M16.5 17.5h4"}[state];
     badge = `<circle class="upscale-badge" cx="18.5" cy="17.5" r="5"/><path d="${glyph}"/>`;
   }
-  return {icon:`<i data-mark="upscale" data-upscale-state="${state}"><svg aria-hidden="true" viewBox="0 0 24 24"><use href="#i-upscale"/>${badge}</svg></i>`,
+  return {state, icon:`<i data-mark="upscale" data-upscale-state="${state}"><svg aria-hidden="true" viewBox="0 0 24 24"><use href="#i-upscale"/>${badge}</svg></i>`,
     details:details.join("\n")};
 }
 
@@ -63,6 +63,7 @@ export function createWorkspace(board, cards) {
   rail.setAttribute("aria-label", "分镜目录");
   rail.innerHTML = '<header><h2>分镜目录</h2><select aria-label="筛选分镜"></select></header><p class="muted" data-summary></p><nav aria-label="选择工作分镜"></nav><p data-empty hidden>没有符合条件的分镜</p>';
   shell.prepend(rail);
+  rail.querySelector("h2").textContent = "分镜目录 · " + board.clips.length;
   const filter = rail.querySelector("select");
   const labels = {idle:"待生成",queued:"排队中",running:"生成中",ready:"已有成片",failed:"失败",interrupted:"任务中断",cancelled:"已取消"};
   for (const [value,label] of Object.entries({all:"全部",...labels})) filter.add(new Option(label,value));
@@ -136,6 +137,10 @@ export function createWorkspace(board, cards) {
       const takes = card.querySelector("[data-history]");
       const hasVideo = takes.options.length > 0;
       const thumbnail = row.querySelector("img");
+      const resolution = row.querySelector("[data-resolution-badge]");
+      resolution.textContent = hasVideo ? ["V" + (takes.length - takes.selectedIndex), card.dataset.previewResolution].filter(Boolean).join(" · ") : "";
+      resolution.hidden = !hasVideo || !resolution.textContent;
+      resolution.title = card.dataset.previewDimensions || "";
       const clip = board.clips[index];
       const reference = (clip.image_overrides?.[clip.picture] || board.images?.[clip.picture - 1])?.url || "";
       const source = takes.value ? "/api/mv/records/" + encodeURIComponent(board.record_id) +
@@ -157,9 +162,9 @@ export function createWorkspace(board, cards) {
       const label = labels[kind];
       const status = row.lastElementChild;
       const upscale = upscaleStatus(takes);
-      const icons = (hasVideo ? mark("ready",takes.length > 1 ? takes.length + " 版" : "") : "") + (kind ? mark(kind,kind === "running" ? feedback.dataset.percent || "" : "") : "") + upscale.icon;
+      const icons = (kind ? mark(kind) : "") + (upscale.state === "succeeded" ? "" : upscale.icon);
       if (status.dataset.icons !== icons) { status.innerHTML = icons; status.dataset.icons = icons; }
-      row.title = [row.dataset.description, row.querySelector("time").textContent, hasVideo && takes.length+" 版成片", kind && (feedback.textContent || label), upscale.details].filter(Boolean).join(" · ");
+      row.title = [row.dataset.description, formatClipTime(clip.start), hasVideo && takes.length+" 版成片", hasVideo && card.dataset.previewDimensions, kind && (feedback.textContent || label), upscale.details].filter(Boolean).join(" · ");
       row.ariaLabel = "分镜 " + (index+1) + "，" + row.title;
       if (row === document.activeElement && tip.matches(":popover-open")) showFocusTip(row);
       row.hidden = filter.value !== "all" && !(filter.value === "ready" && hasVideo)
@@ -171,6 +176,7 @@ export function createWorkspace(board, cards) {
     rail.querySelector("[data-summary]").textContent = filter.value === "all"
       ? cards.length + " 镜 · " + ready + " 镜有成片" + (attention ? " · " + attention + " 镜待处理" : "")
       : "显示 " + matches.length + " / " + cards.length + " 镜";
+    rail.querySelector("[data-summary]").hidden = filter.value === "all" && ready === cards.length && !attention;
     rail.querySelector("[data-empty]").hidden = matches.length > 0;
     if (!matches.includes(current)) select(matches[0] ?? -1);
     updateToggle();
@@ -187,7 +193,11 @@ export function createWorkspace(board, cards) {
       previous.querySelectorAll("video").forEach(video => video.pause());
     }
     current = i;
-    if (i >= 0) cards[i].querySelector(".mv-desk-player video").preload = "auto";
+    if (i >= 0) {
+      const video = cards[i].querySelector(".mv-desk-player video");
+      video.preload = "auto";
+      video.currentTime = 0;
+    }
     cards.forEach((card, index) => {
       card.hidden = index !== i;
       rows[index].setAttribute("aria-current", index === i ? "true" : "false");
@@ -202,7 +212,7 @@ export function createWorkspace(board, cards) {
     mount(index, card, player, prompt) {
       const row = document.createElement("button");
       row.type = "button";
-      row.innerHTML = `<b></b><span class="mv-shot-cover">${icon("video")}<img alt="" width="256" height="144" loading="lazy" decoding="async" hidden><em>参考图</em></span><time></time><small></small>`;
+      row.innerHTML = `<b></b><span class="mv-shot-cover">${icon("video")}<img alt="" width="256" height="144" loading="lazy" decoding="async" hidden><em>参考图</em><span data-resolution-badge hidden></span></span><time></time><small></small>`;
       const thumbnail = row.querySelector("img");
       thumbnail.onerror = () => {
         const reference = thumbnail.dataset.reference;
@@ -224,7 +234,8 @@ export function createWorkspace(board, cards) {
         shotSummary.title = description;
       }
       row.dataset.description = description;
-      row.querySelector("time").textContent = formatClipTime(clip.start);
+      row.querySelector("time").textContent = formatClipTime(Math.floor(clip.start));
+      row.querySelector("time").title = formatClipTime(clip.start);
       row.onclick = () => {
         select(index);
         if (rail.hasAttribute("data-open")) { expand(false); toggle.focus(); }
@@ -240,6 +251,7 @@ export function createWorkspace(board, cards) {
       excerpt.textContent = prompt.querySelector("pre").textContent;
       actions.before(excerpt);
       card.querySelector("[data-history]").addEventListener("change", update);
+      card.addEventListener("previewresolution", update);
     },
     restore() {
       let saved = 0;

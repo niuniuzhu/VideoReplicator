@@ -840,6 +840,7 @@ dialog {
   width: min(480px, calc(100vw - 32px));
   max-height: 90vh;
   overflow: auto;
+  overscroll-behavior: contain;
   padding: 28px;
   color: var(--ink);
   background: var(--card);
@@ -861,9 +862,6 @@ dialog p {
 }
 .wide-dialog {
   width: min(960px, calc(100vw - 32px));
-}
-.wide-dialog .dialog-heading {
-  margin-bottom: var(--space-4);
 }
 .wide-dialog video {
   width: 100%;
@@ -1488,6 +1486,7 @@ dialog h2 {
   background: var(--card);
   z-index: 1;
   padding: 8px 0;
+  margin-bottom: var(--space-4);
 }
 .dialog-heading h2 {
   flex: 1;
@@ -1645,7 +1644,7 @@ dialog h2 {
   vertical-align: middle;
 }
 .generation-history label { width: 100%; margin: 0; }
-.generation-history { align-items: center; gap: var(--action-gap); }
+.generation-history { align-items: center; }
 #story-content {
   overflow-wrap: anywhere;
   display: grid;
@@ -1903,7 +1902,15 @@ summary.more-icon { display: inline-flex; list-style: none; }
 summary.more-icon::-webkit-details-marker { display: none; }
 details[open] > summary.more-icon { color: var(--brand); background: var(--tint); }
 
-.call-filters { display: flex; flex-wrap: wrap; align-items: end; gap: var(--action-gap); margin-bottom: var(--space-4); }
+.call-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: var(--action-gap);
+  margin-bottom: var(--space-4);
+  padding-block: var(--space-4);
+  border-block: 1px solid var(--line);
+}
 .call-filters label { display: grid; gap: var(--space-1); min-width: 0; margin: 0; }
 .call-filters select, .call-filters input:not([type="checkbox"]), .call-filters button {
   min-height: var(--control-height);
@@ -1961,8 +1968,6 @@ details[open] > summary.more-icon { color: var(--brand); background: var(--tint)
 .state-message, #import-progress { background: var(--feedback-info-bg); color: var(--pending); }
 .state-message.is-error, #import-error, #import-progress:has(.error) { color: var(--danger); background: var(--feedback-error-bg); }
 #dropzone[aria-invalid="true"], input[aria-invalid="true"] { border-color: var(--danger); }
-.call-filters { padding-block: var(--space-4); border-block: 1px solid var(--line); }
-dialog { overscroll-behavior: contain; }
 h1, h2 { text-wrap: balance; }
 @media (max-width: 520px) {
   .topbar nav { padding-block: var(--space-1); }

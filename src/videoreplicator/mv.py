@@ -15,8 +15,8 @@ from .models import ModelClient
 from .storage import process_lock, read_json, write_json
 from .music_listening import analyze_song
 from .mv_reference import model_image_uri
-from .mv_clip import clip_inputs, validate_prompt
-from .mv_records import get_media, song_bytes, uploaded_frame
+from .mv_clip import clip_inputs, reference_count, validate_ending, validate_prompt, validate_excluded_images
+from .mv_records import extract_frame, get_media, song_bytes, uploaded_frame
 from .schema import StrictModel
 from .transcripts import transcript_rows
 
@@ -35,6 +35,50 @@ class MVInput(StrictModel):
     song_data: str | None = None
     image_names: list[str] = Field(default_factory=list, max_length=9)
     seed: str = Field(default="", pattern=r"^\d{0,20}$")
+
+
+class MVDirectionInput(StrictModel):
+    instruction: str = Field(default="", max_length=20000)
+    images: list[str] = Field(default_factory=list, max_length=9)
+    image_names: list[str] = Field(default_factory=list, max_length=9)
+    song_name: str = Field(default="", max_length=255)
+    record_id: str | None = Field(default=None, max_length=100)
+    version: int | None = Field(default=None, ge=1)
+    listening_version: int | None = Field(default=None, ge=0)
+
+
+class MVDirection(StrictModel, str_strip_whitespace=True):
+    prompt: str = Field(min_length=1, max_length=20000)
+
+
+def picture_content(config, images, names):
+    content = []
+    for i, uri in enumerate(images, 1):
+        mime, data = uploaded_frame(uri)
+        name = names[i-1] if i <= len(names) else ""
+        uri = model_image_uri(config.data, mime, data, name)
+        content.extend([{"type": "text", "text": config.prompts["picture"].format(number=i)},
+                        {"type": "image_url", "image_url": {"url": uri}}])
+    return content
+
+
+def generate_mv_direction(config, request, music, *, call_folder):
+    if not (request.instruction.strip() or request.images or music.get("music_listening") or music.get("lyrics")):
+        raise ValueError("请先添加参考图或写一句创作方向。")
+    if sum(map(len, request.images)) > config.app.max_model_file_mb * 1024**2 * 4 / 3 + 300:
+        raise ValueError("参考图总大小超出模型输入上限")
+    brief = {"current_direction": request.instruction.strip(), "song_name": request.song_name,
+             "picture_count": len(request.images), **music}
+    content = [{"type": "text", "text": json.dumps(brief, ensure_ascii=False)},
+               *picture_content(config, request.images, request.image_names)]
+    settings = {**config.model("rewrite"), "system_prompt": config.prompts["mv-direction"], "retries": 0}
+    with tempfile.TemporaryDirectory() as tmp:
+        client = ModelClient(config, "rewrite", tmp, settings=settings, call_folder=call_folder)
+        try:
+            return client.chat_result("mv-direction", content, MVDirection)
+        except ValueError as error:
+            client.validation_failed(error)
+            raise
 
 
 class ClassicShot(StrictModel):
@@ -143,11 +187,7 @@ class RewrittenShot(WrittenShot):
     duration_seconds: Decimal = Field(gt=0)
 
 
-def rewrite_one_clip(config, store, owner, board, index, body, folder):
-    current = clip_inputs(board, index)
-    clips = board["clips"]
-    if clips[index].get("edit_number", 0) != body.expected:
-        raise ValueError("此镜已更新，请重新打开")
+def _rewrite_shot_plan(clips):
     plan = []
     for number, shot in enumerate(clips, 1):
         start = Decimal(str(shot["start"]))
@@ -159,29 +199,96 @@ def rewrite_one_clip(config, store, owner, board, index, body, folder):
         else:
             item["prompt"] = shot["prompt"]
         plan.append(item)
-    locked = Decimal(str(current["end"])) - Decimal(str(current["start"]))
+    return plan
+
+
+def _rewritten_prompt(result, index, locked, clip, image_count, excluded):
+    if result.number != index + 1:
+        raise ValueError(f"改写返回了分镜 {result.number}，当前是分镜 {index + 1}")
+    if result.duration_seconds != locked:
+        raise ValueError(f"改写返回时长 {result.duration_seconds:f} 秒，当前画面总时长为 {locked:f} 秒")
+    prose = result.prompt.strip()
+    # Legacy prompts may put the shot heading before or after the duration.
+    while prose:
+        heading = re.match(r"^#{1,6}[^\S\n]*(?:分镜\s*)?\d+[ \t]*(?:\r?\n|$)", prose)
+        if heading:
+            prose = prose[heading.end():].lstrip()
+            continue
+        header = re.match(r"^(?:0(?:\.0+)?\s*[-–—]\s*|时长\s*)(\d+(?:\.\d+)?)\s*(?:s|秒)\s*[:：,，。]\s*", prose, re.I)
+        if not header:
+            break
+        if Decimal(header[1]) != locked:
+            raise ValueError("改写提示词的时长与本镜不一致")
+        prose = prose[header.end():]
+    for start, end in re.findall(r"(\d+(?:\.\d+)?)\s*[-–—]\s*(\d+(?:\.\d+)?)\s*(?:s\b|seconds?\b|秒)", prose, re.I):
+        if not Decimal(start) <= Decimal(end) <= locked:
+            raise ValueError("改写提示词的时间范围无效")
+    for timestamp in re.findall(r"(?<![\d.])(\d+(?:\.\d+)?)\s*(?:s\b|seconds?\b|秒)", prose, re.I):
+        if Decimal(timestamp) > locked:
+            raise ValueError("改写提示词的时间超出本镜时长")
+    validate_prompt(prose, clip, image_count, excluded)
+    return f"0–{locked:f}s: {prose}"
+
+
+def rewrite_one_clip(config, store, owner, board, index, body, folder):
+    current = clip_inputs(board, index)
+    clips = board["clips"]
+    if clips[index].get("edit_number", 0) != body.expected:
+        raise ValueError("此镜已更新，请重新打开")
+    plan = _rewrite_shot_plan(clips)
+    audio_duration = Decimal(str(current["end"])) - Decimal(str(current["start"]))
+    locked = audio_duration + validate_ending(board, index, body.ending_seconds, current)
+    plan[index]["duration"] = float(locked)
+    excluded = current.get("excluded_images", []) if body.excluded_images is None else body.excluded_images
+    count = reference_count(len(current["images"]), body.images, body.image_count, len(board["images"]))
+    validate_excluded_images(excluded, count)
     brief = {"direction": board["instruction"], "planned_shots": plan, "number": index + 1,
-             "duration_seconds": float(locked), "primary_picture": clips[index]["picture"],
+             "duration_seconds": float(locked), "audio_duration_seconds": float(audio_duration),
+             "primary_picture": clips[index]["picture"],
              "current_prompt": body.prompt if body.prompt is not None else current["prompt"],
              "rewrite_requirements": body.requirements, "music_listening": (board.get("music_listening") or {}).get("text")}
+    if excluded:
+        brief["removed_pictures"] = excluded
+        brief["available_pictures"] = [i for i in range(1, count+1) if i not in excluded]
+        brief["reference_instruction"] = "仅使用 available_pictures 中的图号；删去或改写与已移除图片相关的描述，不得再引用 removed_pictures。"
     content = [{"type": "text", "text": json.dumps(brief, ensure_ascii=False)}]
-    if any(slot < 1 or slot > len(current["images"]) for slot in body.images):
-        raise ValueError("参考图编号无效")
     total_size = 0
-    for number, image in enumerate(current["images"], 1):
+
+    def add_image(label, name, mime, data):
+        nonlocal total_size
+        if mime not in ("image/png", "image/jpeg", "image/webp"):
+            raise ValueError("请选择 PNG、JPEG 或 WebP 图片")
+        total_size += len(data)
+        if total_size > config.app.max_model_file_mb * 1024**2:
+            raise ValueError("本镜参考图和首尾帧总大小超限")
+        url = model_image_uri(config.data, mime, data, name)
+        content.extend([{"type": "text", "text": label}, {"type": "image_url", "image_url": {"url": url}}])
+
+    for number in range(1, count + 1):
+        if number in excluded:
+            continue
         if body.images.get(number):
             name = body.images[number].name
             mime, data = uploaded_frame(body.images[number].data)
         else:
-            if number in body.images:
-                image = board["images"][number-1]
+            images = board["images"] if number in body.images else current["images"]
+            if number > len(images):
+                raise ValueError("新增参考图没有对应的整版图")
+            image = images[number-1]
             name = image["name"]
             mime, data = get_media(store, owner, image["url"].split("/")[-1])
-        total_size += len(data)
-        if total_size > config.app.max_model_file_mb * 1024**2:
-            raise ValueError("本镜参考图总大小超限")
-        content.extend([{"type":"text", "text":config.prompts["picture"].format(number=number)},
-                        {"type":"image_url", "image_url":{"url":model_image_uri(config.data, mime, data, name)}}])
+        add_image(config.prompts["picture"].format(number=number), name, mime, data)
+    for frame, label in ((body.first_frame, "首帧（本镜起始画面）"), (body.last_frame, "尾帧（本镜结束画面）")):
+        if frame is None:
+            continue
+        if hasattr(frame, "media_digest"):
+            mime, data = get_media(store, owner, frame.media_digest)
+        elif hasattr(frame, "job_id"):
+            _, data = extract_frame(store, config.app, owner, frame.job_id, frame.edge)
+            mime = "image/png"
+        else:
+            mime, data = uploaded_frame(frame.data)
+        add_image(label, getattr(frame, "name", label), mime, data)
     role = "vision" if board["strategy"] == "vision_planned" else "rewrite"
     settings = {**config.model(role), "retries": 0}
     if board.get("writer_model"):
@@ -191,32 +298,10 @@ def rewrite_one_clip(config, store, owner, board, index, body, folder):
         client = ModelClient(config, role, tmp, settings=settings, call_folder=folder)
         try:
             result = client.chat_result("mv-rewrite-clip", content, RewrittenShot)
-            if result.number != index + 1 or result.duration_seconds != locked:
-                raise ValueError("改写返回的镜号或时长与当前分镜不一致")
-            prose = result.prompt.strip()
-            # Legacy prompts may put the shot heading before or after the duration.
-            while prose:
-                heading = re.match(r"^#{1,6}[^\S\n]*(?:分镜\s*)?\d+[ \t]*(?:\r?\n|$)", prose)
-                if heading:
-                    prose = prose[heading.end():].lstrip()
-                    continue
-                header = re.match(r"^(?:0(?:\.0+)?\s*[-–—]\s*|时长\s*)(\d+(?:\.\d+)?)\s*(?:s|秒)\s*[:：,，。]\s*", prose, re.I)
-                if not header:
-                    break
-                if Decimal(header[1]) != locked:
-                    raise ValueError("改写提示词的时长与本镜不一致")
-                prose = prose[header.end():]
-            for start, end in re.findall(r"(\d+(?:\.\d+)?)\s*[-–—]\s*(\d+(?:\.\d+)?)\s*(?:s\b|seconds?\b|秒)", prose, re.I):
-                if not Decimal(start) <= Decimal(end) <= locked:
-                    raise ValueError("改写提示词的时间范围无效")
-            for timestamp in re.findall(r"(?<![\d.])(\d+(?:\.\d+)?)\s*(?:s\b|seconds?\b|秒)", prose, re.I):
-                if Decimal(timestamp) > locked:
-                    raise ValueError("改写提示词的时间超出本镜时长")
-            validate_prompt(prose, clips[index], len(current["images"]))
+            return _rewritten_prompt(result, index, locked, clips[index], count, excluded)
         except ValueError as error:
             client.validation_failed(error)
             raise
-        return f"0–{locked:f}s: {prose}"
 
 
 def cached_lyrics(config, pcm, asr, frames_per_call, folder):
@@ -312,13 +397,7 @@ def generate_from_brief(config, request, brief, folder, *, call_folder=None):
         request.listening_version = 0
     if analysis:
         brief = {**brief, "music_listening": analysis["text"]}
-    images = []
-    for i, uri in enumerate(request.images, 1):
-        mime, data = uploaded_frame(uri)
-        name = request.image_names[i-1] if i <= len(request.image_names) else ""
-        uri = model_image_uri(config.data, mime, data, name)
-        images.extend([{"type": "text", "text": config.prompts["picture"].format(number=i)},
-                       {"type": "image_url", "image_url": {"url": uri}}])
+    images = picture_content(config, request.images, request.image_names)
 
     role = "vision" if request.strategy == "vision_planned" else "rewrite"
 
