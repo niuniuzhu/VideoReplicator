@@ -166,6 +166,7 @@ class VideoGenerationTest(unittest.TestCase):
         owner = "/api/mv/records/" + board["record_id"]
         version = owner + "/versions/1"
         route = version + "/clips/0/videos"
+        self.assertEqual(self.api.post(route, json={"model": "unknown"}).status_code, 422)
         movie = self.store.root / "mv-test.mp4"
         subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=blue:s=64x64:d=1",
                         "-c:v", "libx264", str(movie)], check=True)
@@ -181,6 +182,7 @@ class VideoGenerationTest(unittest.TestCase):
             self.transport = lambda request: next(responses)
             options = {"resolution":resolution, "ratio":ratio}
             if ids:
+                options["model"] = "pi-H3"
                 options["deflicker"] = False
                 options["first_frame"] = {"job_id":ids[0], "edge":"last_frame"}
                 options["last_frame"] = {"name":"end.png", "data":body["images"][0]}
@@ -198,6 +200,7 @@ class VideoGenerationTest(unittest.TestCase):
             self.assertEqual(self.requests[-1].url.path, "/v1/h3/music-video/jobs")
             self.assertNotIn("start", sent)
             self.assertNotIn("duration", sent)
+            self.assertEqual(sent["model"], options.get("model", "h3"))
             self.assertIs(sent["deflicker"], options.get("deflicker", True))
             self.assertEqual((sent["resolution"], sent["ratio"], sent["seed"]), (resolution, ratio, "42"))
             audio_url = sent["content"][2]["audio_url"]["url"]
@@ -300,6 +303,11 @@ class VideoGenerationTest(unittest.TestCase):
         restore = {"expected": 1, "prompt": clips[0]["prompt"], "images": {"1": None}}
         self.assertEqual(self.api.put(clip, json=restore).status_code, 200)
         payload = json.loads(build_mv_request(self.store, job["request"], self.service.config.app))
+        legacy = dict(job["request"])
+        legacy.pop("model")
+        self.assertEqual(json.loads(build_mv_request(self.store, legacy, self.service.config.app)), payload)
+        alternate = json.loads(build_mv_request(self.store, {**legacy, "model": "pi-H3"}, self.service.config.app))
+        self.assertEqual(alternate, {**payload, "model": "pi-H3"})
         self.assertEqual(payload["content"][0]["text"], edited["prompt"])
         self.assertEqual(payload["content"][1]["image_url"]["url"], edited["images"]["1"]["data"])
         self.assertEqual(job["request"]["clip_inputs"]["revision"], 2)
@@ -529,7 +537,7 @@ class VideoGenerationTest(unittest.TestCase):
         route = version + "/batch"
         take = self.api.post(version + "/clips/0/videos", json={}).json()
         self.store.update_job(take["id"], status="succeeded")
-        choices = {"resolution":"1080p","ratio":"9:16","deflicker":False,
+        choices = {"model":"pi-H3","resolution":"1080p","ratio":"9:16","deflicker":False,
                    "shots":[{"generate":False},{"generate":True,"tail":True},{"generate":True,"tail":True,"motion":True,"ending_seconds":2}]}
         invalid = {**choices, "shots":[{"generate":False},{"generate":False},choices["shots"][2]]}
         self.assertEqual(self.api.post(route, json=invalid).status_code, 400)
@@ -561,6 +569,7 @@ class VideoGenerationTest(unittest.TestCase):
             self.assertEqual(self.store.job(retried)["request"]["ending_seconds"], 2)
             for job in (second, third, retried):
                 request = self.store.job(job)["request"]
+                self.assertEqual(request["model"], "pi-H3")
                 self.assertIs(request["deflicker"], False)
                 self.assertEqual((request["resolution"], request["ratio"]), ("1080p", "9:16"))
             self.store.update_job(retried,status="succeeded")
@@ -590,6 +599,8 @@ class VideoGenerationTest(unittest.TestCase):
             board = self.api.post("/api/mv/storyboard", json=body).raise_for_status().json()
         route = f"/api/mv/records/{board['record_id']}/versions/1/batch"
         started = self.api.post(route, json={"shots": [{"generate": True}]}).raise_for_status().json()
+        with self.store.connect() as con:
+            con.execute("UPDATE mv_batches SET plan=json_remove(plan, '$.model')")
         enqueue = self.store.enqueue
 
         def stop_after_commit(*args, **kwargs):
@@ -601,6 +612,7 @@ class VideoGenerationTest(unittest.TestCase):
                 advance_batches(self.store, self.service.config)
         self.assertEqual(self.api.get(route).json()["run"]["items"][0]["state"], "waiting")
         committed = self.store.jobs()[0]
+        self.assertEqual(committed["request"]["model"], "h3")
         self.assertEqual(committed["request"]["batch_token"], f"{started['run']['id']}/0/1")
 
         advance_batches(self.store, self.service.config)

@@ -7,6 +7,7 @@ from pydantic import BaseModel
 
 
 class MVOutputOptions(BaseModel):
+    model: Literal["h3", "pi-H3"] = "h3"
     deflicker: bool = True
     resolution: Literal["240p", "360p", "416p", "480p", "540p", "640p", "720p",
                         "768p", "832p", "928p", "1024p", "1080p"] = "720p"

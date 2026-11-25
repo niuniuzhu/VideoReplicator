@@ -729,6 +729,9 @@
       <textarea id="copy-text" rows="12" readonly aria-label="待复制的提示词"></textarea>
     </dialog>
     <template id="mv-output-options">
+      <label>生成模型 <select name="model" data-model>
+        <option value="h3">H3 原版（6 步）</option><option value="pi-H3">pi-H3（4 步）</option>
+      </select></label>
       <label>分辨率 <select name="resolution" data-resolution>
         <option>240p</option><option>360p</option><option>416p</option><option>480p</option><option>540p</option><option>640p</option>
         <option selected>720p</option><option>768p</option><option>832p</option><option>928p</option><option>1024p</option><option>1080p</option>

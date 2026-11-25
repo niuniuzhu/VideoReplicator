@@ -196,7 +196,7 @@ async function main() {
             for await (const chunk of req) chunks.push(chunk);
             batchSubmission = JSON.parse(Buffer.concat(chunks));
             batchFixture.state = 'running';
-            batchFixture.run = {id:'batch_test', resolution:batchSubmission.resolution, ratio:batchSubmission.ratio, deflicker:batchSubmission.deflicker,
+            batchFixture.run = {id:'batch_test', model:batchSubmission.model, resolution:batchSubmission.resolution, ratio:batchSubmission.ratio, deflicker:batchSubmission.deflicker,
               items:batchSubmission.shots.map(shot => ({...shot, state:shot.generate ? 'running' : 'skipped'}))};
           }
           result = batchFixture;
@@ -858,6 +858,7 @@ async function main() {
         await evaluate("document.documentElement.dataset.theme='light'");
         await until("document.querySelector('#mv-output article:nth-of-type(2) [data-clip-status]').dataset.state === 'succeeded' && document.querySelector('#mv-output article:nth-of-type(2) [data-single-version]').textContent === '成片 V1' && !document.querySelector('#mv-output article:nth-of-type(2) [data-clip-status]').textContent");
         await evaluate(`document.querySelector('${entry}').click();
+          document.querySelector('${review} [data-model]').value='pi-H3';
           document.querySelector('${review} [data-resolution]').value='240p';
           document.querySelector('${review} [data-deflicker]').value='false';
           document.querySelector('${review} [data-ratio]').value='3:2';
@@ -866,6 +867,7 @@ async function main() {
           confirmVersion.click(); confirmVersion.click()`);
         await until("document.querySelector('#mv-output article:nth-of-type(2) [data-history]').value === 'mvvideo1'");
         assert.equal(videoPosts(), beforeReview + 1);
+        assert.equal(mvVideos[0].request.model, 'pi-H3');
         assert.equal(mvVideos[0].request.resolution, '240p');
         assert.equal(mvVideos[0].request.deflicker, false);
         assert.equal(mvVideos[0].request.seed, '8486851881558870193');
@@ -2027,6 +2029,7 @@ async function main() {
       await batchClick(tail);
       await batchClick(motion);
       await evaluate(`{
+        ${batchControl('[name=model]')}.value = 'pi-H3';
         ${batchControl('[name=resolution]')}.value = '832p';
         ${batchControl('[name=deflicker]')}.value = 'false';
         const ending = ${batchControl('[name=ending_seconds]')};
@@ -2035,6 +2038,7 @@ async function main() {
       await capture('batch-draft-' + width);
       await batchClick('[data-action]');
       await until(`${batchControl('[data-action]')}?.textContent === '生成中…'`);
+      assert.equal(batchSubmission.model, 'pi-H3');
       assert.equal(batchSubmission.resolution, '832p');
       assert.equal(batchSubmission.deflicker, false);
       assert.equal(await evaluate(`${batchControl('[name=deflicker]')}.value`), 'false');

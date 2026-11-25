@@ -8,7 +8,7 @@ export function openBatch(owner, version) {
   const shots = $("shots");
   const shotTemplate = document.getElementById("mv-batch-shot-template").content.firstElementChild;
   $("output").append(document.getElementById("mv-output-options").content.cloneNode(true));
-  const outputFields = [$("resolution"), $("ratio"), $("deflicker")];
+  const outputFields = [$("model"), $("resolution"), $("ratio"), $("deflicker")];
   const path = "/api/mv/records/" + encodeURIComponent(owner) + "/versions/" + version + "/batch";
   const draftKey = owner + ":" + version;
   const close = () => dialog.close();
@@ -17,7 +17,7 @@ export function openBatch(owner, version) {
   dialog.onclose = () => {
     window.removeEventListener("hashchange", close);
     clearTimeout(timer);
-    if (editing && board && !busy) drafts.set(draftKey, {choices, resolution:$("resolution").value, ratio:$("ratio").value,
+    if (editing && board && !busy) drafts.set(draftKey, {choices, model:$("model").value, resolution:$("resolution").value, ratio:$("ratio").value,
       deflicker:$("deflicker").value === "true", run:board.run?.id, state:board.state});
     dialog.remove();
     if (location.hash === hash && trigger.isConnected) trigger.focus({preventScroll:true});
@@ -92,6 +92,7 @@ export function openBatch(owner, version) {
     $("reset").textContent = editing ? "重置选择" : "重新配置队列";
     $("project").textContent = board.name + " · 分镜方案 V" + version;
     $("output").hidden = false;
+    $("model").value = board.run?.model ?? "h3";
     $("resolution").value = board.run?.resolution || "720p";
     $("ratio").value = board.run?.ratio || "adaptive";
     $("deflicker").value = String(board.run?.deflicker ?? true);
@@ -137,6 +138,7 @@ export function openBatch(owner, version) {
     else draft();
     render();
     if (restore) {
+      $("model").value = saved.model ?? "h3";
       $("resolution").value = saved.resolution;
       $("ratio").value = saved.ratio;
       $("deflicker").value = String(saved.deflicker);
@@ -153,7 +155,7 @@ export function openBatch(owner, version) {
     if (editing && [...shots.querySelectorAll("input")].some(input => !input.reportValidity())) return;
     busy = true; clearTimeout(timer); summary(); shots.inert = true;
     try {
-      load(editing ? await request("",{previous:board.run?.id || "",resolution:$("resolution").value,ratio:$("ratio").value,
+      load(editing ? await request("",{previous:board.run?.id || "",model:$("model").value,resolution:$("resolution").value,ratio:$("ratio").value,
         deflicker:$("deflicker").value === "true",
         shots:choices.map((shot, i) => {
           if (!shot.generate) return {...shot, ending_seconds:0};

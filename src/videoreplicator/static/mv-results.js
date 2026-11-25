@@ -259,6 +259,7 @@ function showVideoMetadata(details, request, saved) {
     ["排队耗时", withUnit(metadata.queue_seconds, "秒")], ["生成耗时", withUnit(metadata.generation_seconds, "秒")],
     ["总耗时", withUnit(metadata.total_seconds, "秒")], ["远端到期时间", localTime(metadata.expires_at)]
   ]) + group("实际生成参数", [
+    [params.model ? "实际模型" : "提交模型", params.model ?? request.model ?? (request.mv_record_id && !request.upscale_of ? "h3" : "")],
     ["分辨率", params.resolution ?? request.resolution], ["画面比例", (params.ratio ?? request.ratio) === "adaptive" ? "自适应" : params.ratio ?? request.ratio],
     ["去闪烁", params.deflicker == null ? "" : params.deflicker ? "开启" : "关闭"],
     ["比例来源", sources[params.ratio_source] ?? params.ratio_source], ["画布尺寸", dimensions(params)],

@@ -85,7 +85,7 @@ def start(store, owner, version, body):
             items.append({**choice.model_dump(exclude={"source_job"}), "state": "waiting" if choice.generate else "skipped",
                           "job": None if choice.generate else shot["existing"], "attempt": 1})
         plan = {"id": identifier("batch"), "items": items, "error": "",
-                "resolution": body.resolution, "ratio": body.ratio, "deflicker": body.deflicker}
+                "model": body.model, "resolution": body.resolution, "ratio": body.ratio, "deflicker": body.deflicker}
         con.execute("INSERT OR REPLACE INTO mv_batches VALUES (?,?,?,?)",
                     (owner, version, "running", json.dumps(plan)))
 

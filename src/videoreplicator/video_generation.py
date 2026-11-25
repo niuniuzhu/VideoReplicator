@@ -152,7 +152,7 @@ def build_mv_request(store, request, app):
                 content.append({"type": "image_url", "role": kind, "image_url": {"url": url}})
             else:
                 content.append({"type": kind, kind: {"url": url}})
-    body = {"model": "H3_Multi_Reference_Music_Video", "content": content,
+    body = {"model": request.get("model", "h3"), "content": content,
             "resolution": request["resolution"], "ratio": request["ratio"],
             "deflicker": request.get("deflicker", True)}
     seed = request.get("seed", snapshot.get("seed"))
@@ -261,7 +261,7 @@ def _advance_video(store, job, config, folder):
             return
 
         endpoint = "v1/jobs/" + remote_id
-        model = "H3_Multi_Reference_Music_Video" if "mv_record_id" in request else settings["model"]
+        model = request.get("model", "h3") if "mv_record_id" in request else settings["model"]
         if request.get("upscale_of"):
             model = "ReCaVSR"
         if job.get("cancel_state") == "pending":

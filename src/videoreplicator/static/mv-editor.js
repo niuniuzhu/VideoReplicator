@@ -496,7 +496,7 @@ export function bindClipEditor(card, board, index, {path, refresh, updateJumpSta
   };
   review.addEventListener("close",() => { if (!review.open && tasks.refreshEditor === syncEditor) tasks.refreshEditor = null; });
   const resetters = [];
-  for (const [key,label] of [["resolution","分辨率"],["ratio","画面比例"],["deflicker","去闪烁"]]) {
+  for (const [key,label] of [["model","生成模型"],["resolution","分辨率"],["ratio","画面比例"],["deflicker","去闪烁"]]) {
     const field = review.querySelector("[data-"+key+"]");
     const undo = document.createElement("button");
     undo.type = "button";
@@ -645,10 +645,11 @@ export function bindClipEditor(card, board, index, {path, refresh, updateJumpSta
     const version = source.selectedOptions[0].text.match(/V\d+/)?.[0];
     inherit.textContent = version ? "沿用 " + version + " 的种子" : "沿用来源种子";
     reuseSeed.selectedIndex = seed ? 1 : 0;
+    review.querySelector("[data-model]").value = settings.remote_metadata?.effective_params?.model ?? settings.model ?? "h3";
     review.querySelector("[data-resolution]").value = settings.resolution || "720p";
     review.querySelector("[data-ratio]").value = settings.ratio || "adaptive";
     review.querySelector("[data-deflicker]").value = String(settings.remote_metadata?.effective_params?.deflicker ?? settings.deflicker ?? true);
-    for (const field of review.querySelectorAll("[data-resolution],[data-ratio],[data-deflicker]")) field.dataset.original = field.value;
+    for (const field of review.querySelectorAll("[data-model],[data-resolution],[data-ratio],[data-deflicker]")) field.dataset.original = field.value;
     picker.restore(settings);
     ending.value = settings.ending_seconds || 0;
     showEnding();
@@ -861,6 +862,7 @@ export function bindClipEditor(card, board, index, {path, refresh, updateJumpSta
         images:await imageChanges(false), excluded_images:[...excluded],
         prompt:prompt.value,
         ...await picker.submission(), edit_number:expectedEdit, resolution:review.querySelector("[data-resolution]").value, ratio:review.querySelector("[data-ratio]").value,
+        model:review.querySelector("[data-model]").value,
         deflicker:review.querySelector("[data-deflicker]").value === "true",
         ...(isLast ? {ending_seconds:Number(ending.value)} : {})
       });

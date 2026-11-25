@@ -271,7 +271,7 @@ def create_app(config_path="config.toml", start_worker=True):
         settings = current.model("video")
         request = {"mv_record_id": record_id, "version": version, "clip_index": clip_index,
                    "base_url": settings["base_url"].rstrip("/"), "resolution": body.resolution,
-                   "ratio": body.ratio, "deflicker": body.deflicker}
+                   "model": body.model, "ratio": body.ratio, "deflicker": body.deflicker}
         if body.source_job_id:
             source = service.store.job(body.source_job_id)
             previous = source["request"]

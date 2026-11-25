@@ -4279,6 +4279,15 @@
       },
       "BatchPlan": {
         "properties": {
+          "model": {
+            "type": "string",
+            "enum": [
+              "h3",
+              "pi-H3"
+            ],
+            "title": "Model",
+            "default": "h3"
+          },
           "deflicker": {
             "type": "boolean",
             "title": "Deflicker",
@@ -4777,6 +4786,15 @@
       },
       "MVVideoOptions": {
         "properties": {
+          "model": {
+            "type": "string",
+            "enum": [
+              "h3",
+              "pi-H3"
+            ],
+            "title": "Model",
+            "default": "h3"
+          },
           "deflicker": {
             "type": "boolean",
             "title": "Deflicker",
