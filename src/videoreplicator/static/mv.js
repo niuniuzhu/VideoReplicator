@@ -1,6 +1,6 @@
 import {displayBoard, mvElement as get} from "./mv-results.js";
 import {createMVTasks} from "./mv-tasks.js";
-import {asDataURL, storedBlob, bindPhotoStack, positionPhoto, readReference} from "./mv-editor.js";
+import {asDataURL, storedBlob, bindPhotoStack, positionPhoto} from "./mv-editor.js";
 
 
 const workspacePage = location.pathname === "/mv-workspace" ||
@@ -64,11 +64,10 @@ function appendPhoto(file, savedUrl) {
   card.className = "mv-photo";
   const img = document.createElement("img");
   img.alt = file.name;
-  const reader = new FileReader();
-  reader.onload = () => { img.src = reader.result; };
-  reader.onerror = img.onerror = () => {
+  img.onerror = () => {
     const index = images.indexOf(card);
     if (index < 0 || card.firstChild !== img) return;
+    if(savedUrl){img.alt="缺失资产 · "+file.name;validate();return;}
     images.splice(index, 1);
     card.remove();
     layout();
@@ -90,11 +89,13 @@ function appendPhoto(file, savedUrl) {
     if (!/\.(png|jpe?g|webp)$/i.test(replacement.name)) return notice("请选择 PNG、JPEG 或 WebP 参考图。", true);
     change.disabled = true;
     try {
-      const photo = await readReference(replacement);
+      const asset = await AssetLibrary.uploadFile(replacement);
       if (!images.includes(card)) return;
       const preview = new Image();
-      preview.alt = photo.name;
-      preview.src = photo.data;
+      preview.alt = replacement.name;
+      preview.src = "/api/catalog/"+asset.id+"/image";
+      await preview.decode();
+      if(!images.includes(card))return;
       card.firstChild.replaceWith(preview);
       layout();
       notice(currentRecord ? "参考图已替换，生成新版本分镜后生效。" : "参考图已替换。");
@@ -112,7 +113,6 @@ function appendPhoto(file, savedUrl) {
     const index = images.indexOf(card);
     images.splice(index, 1);
     card.remove();
-    if (reader.readyState === FileReader.LOADING) reader.abort();
     layout();
     if (event.detail) images[index]?.classList.add("mv-replacement");
     else (images[index]?.lastChild || images.at(-1)?.lastChild || add).focus();
@@ -121,13 +121,28 @@ function appendPhoto(file, savedUrl) {
   gallery.append(card);
   images.push(card);
   if (savedUrl) img.src = savedUrl;
-  else reader.readAsDataURL(file);
+  else AssetLibrary.uploadFile(file).then(asset=>{
+    img.src="/api/catalog/"+asset.id+"/image";
+  }).catch(error=>{
+    const index=images.indexOf(card);
+    if(index>=0){images.splice(index,1);card.remove();layout();validate();}
+    notice(error.message,true);
+  });
 }
 
 bindPhotoStack(group,gallery,stack,get("close-images"),showImages);
 document.addEventListener("pointerdown", event => {
   if (expanded && !group.contains(event.target)) showImages(false);
 });
+get("catalog").onclick=()=>{
+  const limit=9-images.length;
+  if(limit<1)return notice("最多可添加 9 张参考图",true);
+  void AssetLibrary.pick("选择 MV 参考图",async selected=>{
+    if(images.length+selected.length>9)throw Error("最多可添加 9 张参考图");
+    for(const a of selected)appendPhoto({name:a.name},"/api/catalog/"+a.id+"/image");
+    layout();validate();
+  },limit);
+};
 add.onclick = get("add-more").onclick = () => get("image-input").click();
 get("image-input").onchange = event => {
   const files = Array.from(event.target.files);
@@ -256,7 +271,8 @@ directionUndo.onclick = () => {
 async function referenceInputs(pictures) {
   const image_names = pictures.map(img => img.alt);
   const data = await Promise.all(pictures.map(async img => img.src.startsWith("data:") ? img.src : asDataURL(await storedBlob(img.src))));
-  return {image_names, images:data};
+  const image_asset_ids=pictures.map(img=>new URL(img.src).pathname.match(/^\/api\/catalog\/([a-f0-9]{32})\/image$/)?.[1]||null);
+  return {image_names,images:data,...(image_asset_ids.some(Boolean)?{image_asset_ids}:{})};
 }
 directionButton.onclick = async () => {
   if (directionRequest) return;

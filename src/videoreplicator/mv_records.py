@@ -10,7 +10,7 @@ import wave
 from PIL import Image
 
 from . import media
-from .mv_clip import clip_inputs, get_clip, legacy_clip_inputs, reference_count, validate_prompt, validate_excluded_images
+from .mv_clip import sync_vocal_revision, clip_inputs, get_clip, legacy_clip_inputs, reference_count, validate_prompt, validate_excluded_images
 from .music_listening import saved_analysis, report_versions
 from .storage import decode_job, identifier, now, process_lock
 
@@ -49,9 +49,17 @@ def save_version(store, record_id, request, clips, max_upload_mb, *, create=Fals
             raise KeyError("MV 制作记录已删除")
         number = row[0]
 
-        def save_media(data, media_type, name):
-            digest = hashlib.sha256(data).hexdigest()
-            con.execute("INSERT OR IGNORE INTO mv_media VALUES (?,?,?,?)", (record_id, digest, media_type, data))
+        def save_media(data, media_type, name, selected=None):
+            if selected and hasattr(store,"catalog"):
+                # The model may have finished after a permanent deletion.
+                row=con.execute("SELECT id,deleted FROM pictures WHERE id=?",(selected,)).fetchone()
+                if row and row["deleted"]:
+                    key=hashlib.sha256(("deleted:"+selected).encode()).hexdigest()
+                    url=f"/api/mv/records/{record_id}/media/{key}"
+                    con.execute("INSERT OR IGNORE INTO picture_sources VALUES(?,?,?,?,?)",
+                                (url,selected,record_id,"旧版 MV",""))
+                    return {"name":name,"url":url}
+            digest = store.save_mv_media(con,record_id,media_type,data,name)
             return {"name": name, "url": f"/api/mv/records/{record_id}/media/{digest}"}
 
         song = save_media(audio, mime, request.song_name)
@@ -59,7 +67,8 @@ def save_version(store, record_id, request, clips, max_upload_mb, *, create=Fals
         for i, uri in enumerate(request.images):
             header, encoded = uri.split(",", 1)
             name = request.image_names[i] if i < len(request.image_names) else f"参考图 {i+1}"
-            images.append(save_media(base64.b64decode(encoded, validate=True), header[5:-7], name))
+            images.append(save_media(base64.b64decode(encoded, validate=True), header[5:-7], name,
+                                     request.image_asset_ids[i] if request.image_asset_ids else None))
         snapshot = {"strategy": request.strategy, "listening_version": request.listening_version, "song": song, "images": images, "instruction": request.instruction,
                     "duration": request.duration, "max_shot": request.max_shot, "seed": request.seed,
                     "clips": clips, "prompt": "\n".join(c["prompt"] for c in clips)}
@@ -77,6 +86,9 @@ def save_version(store, record_id, request, clips, max_upload_mb, *, create=Fals
 
 
 def attach_listening(store, snapshot):
+    if "script_version" in snapshot:
+        snapshot.update(listening_versions=[], music_listening={"text": snapshot["listening"]} if snapshot["listening"] else None)
+        return
     digest = snapshot["song"]["url"].split("/")[-1]
     versions = report_versions(store.root, digest)
     number = snapshot.get("listening_version", 1 if 1 in versions else 0)
@@ -89,7 +101,7 @@ def list_records(store):
         return [dict(row) for row in con.execute("""
             SELECT r.id, r.name, r.created_at, COUNT(v.number) AS versions, MAX(v.created_at) AS updated_at
             FROM mv_records r JOIN mv_versions v ON v.record_id=r.id
-            GROUP BY r.id ORDER BY updated_at DESC, r.id DESC""")]
+            WHERE r.id NOT GLOB 'mv2_*' GROUP BY r.id ORDER BY updated_at DESC, r.id DESC""")]
 
 
 def operations(store, record_id):
@@ -181,14 +193,18 @@ def replace_board_image(store, owner, version, slot, body, limit):
             image.verify()
     except (OSError, SyntaxError, Image.DecompressionBombError) as exc:
         raise ValueError("无法读取参考图，请重新选择图片") from exc
-    digest = hashlib.sha256(data).hexdigest()
-    replacement = {"name": body.name, "url": f"/api/mv/records/{owner}/media/{digest}"}
     with store.connect() as con:
         con.execute("BEGIN IMMEDIATE")
+        digest=store.save_mv_media(con,owner,mime,data,body.name)
+        replacement={"name":body.name,"url":f"/api/mv/records/{owner}/media/{digest}"}
         board = read_board(con, owner, version)
         if not 1 <= slot <= len(board["images"]):
             raise ValueError("参考图编号无效")
         original = board["images"][slot - 1]
+        affected = [i for i,c in enumerate(board["clips"]) if str(slot) not in c.get("image_overrides", {})
+                    and slot not in c.get("excluded_images", [])]
+        if getattr(body, "expected_shots", None) is not None and affected != body.expected_shots:
+            raise ValueError("引用镜头已变更，请重新打开")
         if original["url"] != replacement["url"]:
             if original["url"] != body.expected_url:
                 raise ValueError("这张参考图已更新，请重新打开后核对")
@@ -196,10 +212,9 @@ def replace_board_image(store, owner, version, slot, body, limit):
             if not any(item["url"] == original["url"] for item in history):
                 history.append(original)
             board["images"][slot - 1] = replacement
-            con.execute("INSERT OR IGNORE INTO mv_media VALUES (?,?,?,?)", (owner, digest, mime, data))
             sizes = dict(con.execute("SELECT digest,length(content) FROM mv_media WHERE record_id=?", (owner,)))
             def check_size(images):
-                if sum(sizes[img["url"].rsplit("/", 1)[-1]] for img in images) > limit * 1024**2:
+                if sum(sizes.get(img["url"].rsplit("/", 1)[-1],0) for img in images) > limit * 1024**2:
                     raise ValueError("替换后参考图总大小超过模型输入上限，请缩小图片")
             check_size(board["images"])
             for i, clip in enumerate(board["clips"]):
@@ -219,7 +234,7 @@ def replace_board_image(store, owner, version, slot, body, limit):
         return {key: board[key] for key in ("images", "clips", "image_history") if key in board}
 
 
-def edit_clip(store, owner, version, index, body, limit):
+def edit_clip(store, owner, version, index, body, limit, *, opening=None):
     with store.connect() as con:
         con.execute("BEGIN IMMEDIATE")
         board = read_board(con, owner, version)
@@ -231,7 +246,11 @@ def edit_clip(store, owner, version, index, body, limit):
         excluded = current.get("excluded_images", []) if body.excluded_images is None else sorted(set(body.excluded_images))
         validate_excluded_images(excluded, count)
         validate_prompt(body.prompt, clip, count, excluded)
+        if opening is not None:
+            clip.setdefault("plan", {})["opening"] = opening
         if body.prompt.strip() != current["prompt"]:
+            if "script_version" in board:
+                sync_vocal_revision(clip, body.prompt)
             clip.setdefault("revisions", []).append(body.prompt.strip())
         if body.excluded_images is not None:
             clip["excluded_images"] = excluded
@@ -245,12 +264,17 @@ def edit_clip(store, owner, version, index, body, limit):
                 overrides.pop(str(slot), None)
                 continue
             mime, data = uploaded_frame(image.data)
-            digest = hashlib.sha256(data).hexdigest()
-            con.execute("INSERT OR IGNORE INTO mv_media VALUES (?,?,?,?)", (owner, digest, mime, data))
+            digest=store.save_mv_media(con,owner,mime,data,image.name)
             overrides[str(slot)] = {"name": image.name, "url": f"/api/mv/records/{owner}/media/{digest}"}
-        sizes = [con.execute("SELECT length(content) FROM mv_media WHERE record_id=? AND digest=?",
-                             (owner, image["url"].split("/")[-1])).fetchone()[0]
-                 for slot, image in enumerate(clip_inputs(board, index)["images"], 1) if slot not in excluded]
+        sizes = []
+        for slot,image in enumerate(clip_inputs(board,index)["images"],1):
+            if slot in excluded:
+                continue
+            row=con.execute("SELECT length(content) FROM mv_media WHERE record_id=? AND digest=?",
+                            (owner,image["url"].rsplit("/",1)[-1])).fetchone()
+            if not row:
+                raise ValueError(f"图 {slot} 缺失资产，请重新选图或取消选用")
+            sizes.append(row[0])
         if sum(sizes) > limit * 1024**2:
             raise ValueError("本镜参考图总大小超过模型输入上限")
         clip["edit_number"] = body.expected + 1
@@ -474,7 +498,15 @@ def get_media(store, record_id, digest):
         row = con.execute("SELECT mime, content FROM mv_media WHERE record_id=? AND digest=?",
                           (record_id, digest)).fetchone()
         if not row:
-            raise KeyError("找不到此版本的素材")
+            raise KeyError("缺失资产：找不到此版本的素材")
+        expected = digest
+        if row["mime"].startswith("image/") and hasattr(store,"catalog"):
+            key=f"/api/mv/records/{record_id}/media/{digest}"
+            if con.execute("SELECT 1 FROM picture_sources WHERE source=?",(key,)).fetchone():
+                meta,_ = store.catalog.bytes(con,key)
+                expected=meta["digest"]
+        if row["mime"].startswith("image/") and hashlib.sha256(row["content"]).hexdigest()!=expected:
+            raise ValueError("缺失资产：参考图内容已损坏")
         return row["mime"], row["content"]
 
 def frame_sources(store, record_id):

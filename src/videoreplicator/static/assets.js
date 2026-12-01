@@ -105,7 +105,8 @@ function renderAssetCards(story, data, attempts) {
   const sections = Object.entries(types).map(([kind, label]) => {
     const group = cards.filter(item => item.asset.kind === kind);
     if (!group.length) return "";
-    const markup = group.map(({asset, index}) => renderAssetCard(asset, index, data, attempts));
+    const markup = group.map(({asset,index})=>renderAssetCard(asset,index,data,attempts).replace("</article>",
+      `<button class="secondary" data-library-index="${index}">从资产库选</button></article>`));
     return `<section class="asset-group"><h3>${label}</h3><div class="asset-cards">${markup.join("")}</div></section>`;
   });
   const hint = data.image_configured ? "" : '<p class="muted">生图模型尚未就绪。请检查配置文件中的 [models.image]，配置完成后刷新页面即可生成候选图。</p>';

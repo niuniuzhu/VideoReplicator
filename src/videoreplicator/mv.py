@@ -15,7 +15,7 @@ from .models import ModelClient
 from .storage import process_lock, read_json, write_json
 from .music_listening import analyze_song
 from .mv_reference import model_image_uri
-from .mv_clip import clip_inputs, reference_count, validate_ending, validate_prompt, validate_excluded_images
+from .mv_clip import vocal_footer, clip_inputs, reference_count, validate_ending, validate_prompt, validate_excluded_images
 from .mv_records import extract_frame, get_media, song_bytes, uploaded_frame
 from .schema import StrictModel
 from .transcripts import transcript_rows
@@ -34,6 +34,7 @@ class MVInput(StrictModel):
     song_name: str = Field(default="歌曲.wav", max_length=255)
     song_data: str | None = None
     image_names: list[str] = Field(default_factory=list, max_length=9)
+    image_asset_ids: list[str | None] = Field(default_factory=list, max_length=9)
     seed: str = Field(default="", pattern=r"^\d{0,20}$")
 
 
@@ -41,6 +42,7 @@ class MVDirectionInput(StrictModel):
     instruction: str = Field(default="", max_length=20000)
     images: list[str] = Field(default_factory=list, max_length=9)
     image_names: list[str] = Field(default_factory=list, max_length=9)
+    image_asset_ids: list[str | None] = Field(default_factory=list, max_length=9)
     song_name: str = Field(default="", max_length=255)
     record_id: str | None = Field(default=None, max_length=100)
     version: int | None = Field(default=None, ge=1)
@@ -93,7 +95,7 @@ class ClassicBoard(StrictModel):
     shots: list[ClassicShot] = Field(min_length=1)
 
 
-def format_classic_prompt(board, request, template):
+def format_classic_prompt(board, request, template, sections=None):
     cursor = Decimal(0)
     duration = Decimal(str(request.duration))
     limit = Decimal(str(request.max_shot))
@@ -107,6 +109,13 @@ def format_classic_prompt(board, request, template):
         prompt = template.format(start=start, end=end, picture=shot.picture,
                                  action=shot.action.strip(), camera=shot.camera.strip())
         clips.append({"start": shot.start, "end": shot.end, "picture": shot.picture, "prompt": prompt})
+        if sections:
+            section = next((i for i, row in enumerate(sections, 1)
+                            if row["start"] <= shot.start and shot.end <= row["end"]), None)
+            if section is None:
+                raise ValueError(f"镜头 {len(clips)} 跨越剧本段落，请重新生成")
+            validate_prompt(prompt, clips[-1], len(request.images))
+            clips[-1]["section"] = section
         cursor = end
     if cursor != duration:
         raise ValueError("分镜没有覆盖整首歌曲")
@@ -135,6 +144,48 @@ class MVBoard(StrictModel):
     shots: list[MVShot] = Field(min_length=1)
 
 
+class SingingInterval(StrictModel):
+    singer: str = Field(min_length=1)
+    start: float = Field(ge=0)
+    end: float = Field(gt=0)
+
+
+class ScriptShot(MVShot):
+    singing: list[SingingInterval]
+
+
+class ScriptCutPlan(MVBoard):
+    shots: list[ScriptShot] = Field(min_length=1)
+    required_cut_times: list[float]
+
+
+class StoryShot(ScriptShot):
+    section_numbers: list[int] = Field(min_length=1, description="本镜呈现的故事段落编号，按原文顺序，从 1 开始")
+
+
+class StoryCutPlan(ScriptCutPlan):
+    shots: list[StoryShot] = Field(min_length=1)
+
+
+def source_sections(board, shot):
+    indices = shot.get("section_numbers") or ([shot["section"]] if shot.get("section") else [])
+    return [board["sections"][n-1] for n in indices]
+
+
+class ContinuityRepair(StrictModel):
+    singing: list[SingingInterval] | None = None
+    number: int = Field(ge=1)
+    opening: str | None = Field(default=None, min_length=1)
+    ending: str | None = Field(default=None, min_length=1)
+    action: str | None = Field(default=None, min_length=1)
+    continuity: str | None = Field(default=None, min_length=1)
+    picture: int | None = Field(default=None, ge=1)
+
+
+class ContinuityReview(StrictModel):
+    repairs: list[ContinuityRepair]
+
+
 class WrittenShot(StrictModel):
     number: int
     prompt: str = Field(min_length=1)
@@ -156,6 +207,10 @@ def prepare_shots(board, start, end, limit, image_count):
             raise ValueError("仅全曲第一镜标记开场")
         if shot.picture > image_count:
             raise ValueError("参考图编号超出范围")
+        if isinstance(shot, ScriptShot):
+            for interval in shot.singing:
+                if not interval.singer.strip() or not Decimal(str(interval.start)) < Decimal(str(interval.end)) <= length:
+                    raise ValueError("演唱者或镜内演唱时间范围无效")
         cues = []
         for cue in shot.cues:
             offset = Decimal(str(cue.song_time)) - begin
@@ -170,21 +225,35 @@ def prepare_shots(board, start, end, limit, image_count):
     return prepared
 
 
+SHOT_HEADING = re.compile(r"^#{1,6}[^\S\n]*(?:分镜\s*)?\d+[ \t]*(?:\r?\n|$)")
+
+
 def write_clips(written, plan, image_count):
     if [s.number for s in written.shots] != list(range(1, len(plan.shots) + 1)):
         raise ValueError("提示词镜号与计划不一致")
     clips = []
     for shot, result in zip(plan.shots, written.shots):
-        refs = [int(n) for n in re.findall(r"<Picture (\d+)>", result.prompt)]
+        prompt = SHOT_HEADING.sub("", result.prompt.strip()).lstrip()
+        refs = [int(n) for n in re.findall(r"<Picture (\d+)>", prompt)]
         if shot.picture not in refs or any(not 1 <= n <= image_count for n in refs):
             raise ValueError("提示词须引用计划指定的参考图，且编号必须有效")
+        if isinstance(shot, ScriptShot):
+            prompt += "\n" + vocal_footer(shot.singing)
         clips.append({"start": shot.start, "end": shot.end, "picture": shot.picture,
-                      "plan": shot.model_dump(exclude={"start", "end", "picture"}), "prompt": result.prompt})
+                      "plan": shot.model_dump(exclude={"start", "end", "picture"}), "prompt": prompt})
     return clips
 
 
 class RewrittenShot(WrittenShot):
     duration_seconds: Decimal = Field(gt=0)
+
+
+class ScriptRewrittenShot(RewrittenShot):
+    singing: list[SingingInterval]
+
+
+class ReframedShot(ScriptRewrittenShot):
+    opening: str = Field(min_length=1, max_length=4000)
 
 
 def _rewrite_shot_plan(clips):
@@ -210,7 +279,7 @@ def _rewritten_prompt(result, index, locked, clip, image_count, excluded):
     prose = result.prompt.strip()
     # Legacy prompts may put the shot heading before or after the duration.
     while prose:
-        heading = re.match(r"^#{1,6}[^\S\n]*(?:分镜\s*)?\d+[ \t]*(?:\r?\n|$)", prose)
+        heading = SHOT_HEADING.match(prose)
         if heading:
             prose = prose[heading.end():].lstrip()
             continue
@@ -247,6 +316,10 @@ def rewrite_one_clip(config, store, owner, board, index, body, folder):
              "primary_picture": clips[index]["picture"],
              "current_prompt": body.prompt if body.prompt is not None else current["prompt"],
              "rewrite_requirements": body.requirements, "music_listening": (board.get("music_listening") or {}).get("text")}
+    if "script_version" in board:
+        brief["script_rules"] = config.prompts["mv2-shot-rewrite"]
+        brief["board_requirements"] = board.get("requirements", "")
+        brief["source_sections"] = source_sections(board, clips[index])
     if excluded:
         brief["removed_pictures"] = excluded
         brief["available_pictures"] = [i for i in range(1, count+1) if i not in excluded]
@@ -289,6 +362,11 @@ def rewrite_one_clip(config, store, owner, board, index, body, folder):
         else:
             mime, data = uploaded_frame(frame.data)
         add_image(label, getattr(frame, "name", label), mime, data)
+    return rewrite_clip_content(config, board, index, locked, count, excluded, content, folder,
+                                update_description=getattr(body, "update_description", False))
+
+
+def rewrite_clip_content(config, board, index, locked, count, excluded, content, folder, *, update_description=False):
     role = "vision" if board["strategy"] == "vision_planned" else "rewrite"
     settings = {**config.model(role), "retries": 0}
     if board.get("writer_model"):
@@ -297,8 +375,20 @@ def rewrite_one_clip(config, store, owner, board, index, body, folder):
     with tempfile.TemporaryDirectory() as tmp:
         client = ModelClient(config, role, tmp, settings=settings, call_folder=folder)
         try:
-            result = client.chat_result("mv-rewrite-clip", content, RewrittenShot)
-            return _rewritten_prompt(result, index, locked, clips[index], count, excluded)
+            scripted = "script_version" in board or "script" in board
+            schema = ScriptRewrittenShot if scripted else RewrittenShot
+            if update_description:
+                schema = ReframedShot
+            result = client.chat_result("mv-rewrite-clip", content, schema)
+            clip = board["clips"][index]
+            prompt = _rewritten_prompt(result, index, locked, clip, count, excluded)
+            if scripted:
+                duration = Decimal(str(clip["end"])) - Decimal(str(clip["start"]))
+                for span in result.singing:
+                    if not span.singer.strip() or not Decimal(str(span.start)) < Decimal(str(span.end)) <= duration:
+                        raise ValueError("演唱者或镜内演唱时间范围无效")
+                prompt += "\n" + vocal_footer(result.singing)
+            return (result.opening, prompt) if update_description else prompt
         except ValueError as error:
             client.validation_failed(error)
             raise
@@ -353,7 +443,17 @@ def cached_lyrics(config, pcm, asr, frames_per_call, folder):
         return lyrics, timed_lyrics
 
 
-def generate_mv_prompt(config, request, *, call_folder=None, planning_range=None):
+def song_lyrics(config, pcm, folder, call_folder=None):
+    asr = ModelClient(config, "asr", folder, settings={**config.model("asr"), "retries": 0}, call_folder=call_folder)
+    frames_per_call = min(int(float(asr.settings.get("max_duration_seconds", 300)) * 16000),
+                          (config.app.max_model_file_mb * 1024**2 - 44) // 2)
+    if frames_per_call < 1:
+        raise ValueError("ASR 配置的单次时长上限无效")
+    return cached_lyrics(config, pcm, asr, frames_per_call, folder)
+
+
+def generate_mv_prompt(config, request, *, call_folder=None, planning_range=None, listening_text=None,
+                       reference_bindings=None, script_brief=None, transcript=None):
     if request.duration > config.app.max_duration_seconds:
         raise ValueError(f"歌曲时长超过当前配置的 {config.app.max_duration_seconds:g} 秒上限")
     total = sum(map(len, request.images))
@@ -369,12 +469,7 @@ def generate_mv_prompt(config, request, *, call_folder=None, planning_range=None
         raise ValueError("音频数据与歌曲时长不一致")
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
-        asr = ModelClient(config, "asr", folder, settings={**config.model("asr"), "retries": 0}, call_folder=call_folder)
-        frames_per_call = min(int(float(asr.settings.get("max_duration_seconds", 300)) * 16000),
-                              (config.app.max_model_file_mb * 1024**2 - 44) // 2)
-        if frames_per_call < 1:
-            raise ValueError("ASR 配置的单次时长上限无效")
-        lyrics, timed_lyrics = cached_lyrics(config, pcm, asr, frames_per_call, folder)
+        lyrics, timed_lyrics = transcript if transcript is not None else song_lyrics(config, pcm, folder, call_folder)
         request._lyric_ranges = timed_lyrics
         # Compare mean amplitude in 100 ms windows to locate prominent accents.
         samples = array("h", pcm)
@@ -386,17 +481,23 @@ def generate_mv_prompt(config, request, *, call_folder=None, planning_range=None
         brief = {"duration_seconds": request.duration, "max_shot_seconds": request.max_shot,
                  "plan_from": start, "plan_until": end, "direction": request.instruction,
                  "lyrics": "\n".join(lyrics), "lyric_ranges": timed_lyrics, "accent_times_seconds": accents}
-        return generate_from_brief(config, request, brief, folder, call_folder=call_folder)
+        if script_brief:
+            brief["script"] = script_brief
+        if reference_bindings:
+            brief["selected_references"] = {"usage": config.prompts["mv2-board-references"],
+                                            "pictures": reference_bindings}
+        return generate_from_brief(config, request, brief, folder, call_folder=call_folder, listening_text=listening_text)
 
 
-def generate_from_brief(config, request, brief, folder, *, call_folder=None):
-    audio, _ = song_bytes(request, config.app.max_upload_mb)
-    analysis = (analyze_song(config, audio, request.duration, call_folder, version=request.listening_version)
-                if request.listening_version else None)
-    if not analysis:
+def generate_from_brief(config, request, brief, folder, *, call_folder=None, listening_text=None):
+    if listening_text is None and request.listening_version:
+        audio, _ = song_bytes(request, config.app.max_upload_mb)
+        analysis = analyze_song(config, audio, request.duration, call_folder, version=request.listening_version)
+        listening_text = analysis["text"] if analysis else None
+    if listening_text:
+        brief = {**brief, "music_listening": listening_text}
+    else:
         request.listening_version = 0
-    if analysis:
-        brief = {**brief, "music_listening": analysis["text"]}
     images = picture_content(config, request.images, request.image_names)
 
     role = "vision" if request.strategy == "vision_planned" else "rewrite"
@@ -416,12 +517,62 @@ def generate_from_brief(config, request, brief, folder, *, call_folder=None):
 
     if request.strategy == "classic":
         _, clips = stage("mv-storyboard", brief, ClassicBoard, lambda board: format_classic_prompt(
-            board, request, config.prompts["mv_shot"]))
+            board, request, config.prompts["mv_shot"], brief.get("script", {}).get("sections")))
         return clips
 
-    plan, prepared = stage("mv-cut-plan", brief, MVBoard, lambda board: prepare_shots(
-        board, brief["plan_from"], brief["plan_until"], request.max_shot, len(request.images)))
-    _, clips = stage("mv-h3-prompt", {"planned_shots": prepared, "direction": request.instruction,
-                                      "music_listening": brief.get("music_listening", "")},
-                     WrittenBoard, lambda board: write_clips(board, plan, len(request.images)))
+    script = brief.get("script")
+
+    story = bool(script and "start" not in script["sections"][0])
+
+    def prepare_plan(plan):
+        prepared = prepare_shots(plan, brief["plan_from"], brief["plan_until"],
+                                 request.max_shot, len(request.images))
+        if script:
+            if set(plan.required_cut_times).difference(shot.start for shot in plan.shots):
+                raise ValueError("切镜计划未落实剧本指定的硬切时点")
+            for shot, row in zip(plan.shots, prepared):
+                if story:
+                    numbers = shot.section_numbers
+                    if sorted(set(numbers)) != numbers or min(numbers) < 1 or max(numbers) > len(script["sections"]):
+                        raise ValueError("镜头引用的剧本段落编号无效")
+                else:
+                    numbers = [n for n, section in enumerate(script["sections"], 1)
+                               if section["start"] < shot.end and shot.start < section["end"]]
+                row.update(start=shot.start, end=shot.end, section_numbers=numbers)
+            if story and len({n for row in prepared for n in row["section_numbers"]}) != len(script["sections"]):
+                raise ValueError("分镜规划未覆盖完整剧本")
+        return prepared
+
+    plan, prepared = stage("mv-cut-plan", brief, StoryCutPlan if story else ScriptCutPlan if script else MVBoard, prepare_plan)
+    if script:
+        review_brief = {"shots": prepared, "sections": script["sections"],
+                        "requirements": script.get("requirements", ""),
+                        "references": brief.get("selected_references", {}),
+                        "music_listening": listening_text, "lyric_ranges": brief.get("lyric_ranges", [])}
+
+        def apply_repairs(review):
+            changed = list(plan.shots)
+            seen = set()
+            for repair in review.repairs:
+                if repair.number > len(changed) or repair.number in seen:
+                    raise ValueError("连戏复核返回无效或重复的镜号")
+                seen.add(repair.number)
+                fields = repair.model_dump(exclude={"number"}, exclude_none=True)
+                original = changed[repair.number - 1]
+                changed[repair.number - 1] = type(original).model_validate({**original.model_dump(), **fields})
+            revised = plan.model_copy(update={"shots": changed})
+            return revised, prepare_plan(revised)
+
+        _, (plan, prepared) = stage("mv2-continuity", review_brief, ContinuityReview, apply_repairs)
+    writer_brief = {"planned_shots": prepared, "direction": request.instruction,
+                    "music_listening": brief.get("music_listening", "")}
+    if script:
+        writer_brief["script"] = {key: value for key, value in script.items() if key != "rules"}
+    if "selected_references" in brief:
+        writer_brief["selected_references"] = brief["selected_references"]
+    _, clips = stage("mv-h3-prompt", writer_brief, WrittenBoard,
+                     lambda board: write_clips(board, plan, len(request.images)))
+    if script:
+        for clip, row in zip(clips, prepared):
+            clip["section_numbers"] = row["section_numbers"]
     return clips

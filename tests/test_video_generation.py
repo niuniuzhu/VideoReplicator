@@ -14,6 +14,7 @@ from unittest.mock import patch
 import httpx
 from fastapi.testclient import TestClient
 
+from image_fixture import png_uri
 from videoreplicator.config import initialize
 from videoreplicator.web import create_app
 
@@ -182,8 +183,8 @@ class VideoGenerationTest(unittest.TestCase):
             self.transport = lambda request: next(responses)
             options = {"resolution":resolution, "ratio":ratio}
             if ids:
-                options["model"] = "pi-H3"
-                options["deflicker"] = False
+                options["model"] = "h3"
+                options["deflicker"] = True
                 options["first_frame"] = {"job_id":ids[0], "edge":"last_frame"}
                 options["last_frame"] = {"name":"end.png", "data":body["images"][0]}
                 preview = self.api.get(owner + "/frame-sources/" + ids[0] + "/last_frame")
@@ -200,8 +201,8 @@ class VideoGenerationTest(unittest.TestCase):
             self.assertEqual(self.requests[-1].url.path, "/v1/h3/music-video/jobs")
             self.assertNotIn("start", sent)
             self.assertNotIn("duration", sent)
-            self.assertEqual(sent["model"], options.get("model", "h3"))
-            self.assertIs(sent["deflicker"], options.get("deflicker", True))
+            self.assertEqual(sent["model"], options.get("model", "pi-H3"))
+            self.assertIs(sent["deflicker"], options.get("deflicker", False))
             self.assertEqual((sent["resolution"], sent["ratio"], sent["seed"]), (resolution, ratio, "42"))
             audio_url = sent["content"][2]["audio_url"]["url"]
             self.assertTrue(audio_url.startswith("data:audio/wav;base64,"))
@@ -242,7 +243,7 @@ class VideoGenerationTest(unittest.TestCase):
     def test_clip_edits_freeze_job_inputs_and_duration(self):
         from videoreplicator.video_generation import build_mv_request
         body = {"duration": 6, "max_shot": 5, "instruction": "", "pcm": base64.b64encode(bytes(192000)).decode(),
-                "images": ["data:image/png;base64,AAAA"]}
+                "images": [png_uri()]}
         clips = [{"start": 0, "end": 3, "prompt": "3-second wide <Picture 1>", "picture": 1},
                  {"start": 3, "end": 6, "prompt": "3-second close <Picture 1>", "picture": 1}]
         with patch("videoreplicator.web.generate_mv_prompt", return_value=clips):
@@ -250,7 +251,7 @@ class VideoGenerationTest(unittest.TestCase):
         owner = "/api/mv/records/" + board["record_id"]
         clip = owner + "/versions/1/clips/0"
         edited = {"prompt": "3-second pan <Picture 1>", "expected": 0,
-                  "images": {"1": {"name": "new.png", "data": "data:image/png;base64,AQID"}}}
+                  "images": {"1": {"name": "new.png", "data": png_uri(1)}}}
         self.assertEqual(self.api.put(clip, json=edited).status_code, 200)
         self.assertEqual(self.api.put(clip, json=edited).status_code, 400)
         settings = self.path.read_text(encoding="utf-8").replace(
@@ -305,7 +306,7 @@ class VideoGenerationTest(unittest.TestCase):
         payload = json.loads(build_mv_request(self.store, job["request"], self.service.config.app))
         legacy = dict(job["request"])
         legacy.pop("model")
-        self.assertEqual(json.loads(build_mv_request(self.store, legacy, self.service.config.app)), payload)
+        self.assertEqual(json.loads(build_mv_request(self.store, legacy, self.service.config.app)), {**payload, "model": "h3"})
         alternate = json.loads(build_mv_request(self.store, {**legacy, "model": "pi-H3"}, self.service.config.app))
         self.assertEqual(alternate, {**payload, "model": "pi-H3"})
         self.assertEqual(payload["content"][0]["text"], edited["prompt"])
@@ -339,7 +340,7 @@ class VideoGenerationTest(unittest.TestCase):
 
     def test_switch_reference_in_saved_prompt_rewrite_and_generation(self):
         body = {"duration": 3, "max_shot": 3, "instruction": "", "pcm": "AAAA",
-                "images": ["data:image/png;base64,AAAA", "data:image/png;base64,AQID"]}
+                "images": [png_uri(), png_uri(1)]}
         clips = [{"start": 0, "end": 3, "prompt": "pan <Picture 1>", "picture": 1}]
         with patch("videoreplicator.web.generate_mv_prompt", return_value=clips):
             board = self.api.post("/api/mv/storyboard", json=body).json()
@@ -369,7 +370,7 @@ class VideoGenerationTest(unittest.TestCase):
         from videoreplicator.mv import RewrittenShot
         from videoreplicator.video_generation import build_mv_request
 
-        body = {"duration": 3, "max_shot": 3, "instruction": "", "images": ["data:image/png;base64,AAAA"],
+        body = {"duration": 3, "max_shot": 3, "instruction": "", "images": [png_uri()],
                 "pcm": base64.b64encode(bytes(96000)).decode()}
         clips = [{"start": 0, "end": 3, "prompt": "Pan <Picture 1>", "picture": 1}]
         with patch("videoreplicator.web.generate_mv_prompt", return_value=clips):
@@ -411,7 +412,7 @@ class VideoGenerationTest(unittest.TestCase):
 
     def test_removed_references_are_not_sent_and_numbers_remain_consistent(self):
         from videoreplicator.video_generation import build_mv_request
-        images = ["data:image/png;base64," + base64.b64encode(bytes([i])*3).decode() for i in range(3)]
+        images = [png_uri(i) for i in range(3)]
         body = {"duration": 3, "max_shot": 3, "instruction": "", "pcm": base64.b64encode(bytes(96000)).decode(), "images": images}
         prompt = "3-second shot <Picture 1> and <Picture 3>"
         clips = [{"start": 0, "end": 3, "prompt": prompt, "picture": 2}]
@@ -459,7 +460,7 @@ class VideoGenerationTest(unittest.TestCase):
     def test_rewrite_uses_extended_final_shot_timeline(self):
         from videoreplicator.mv import RewrittenShot
         body = {"duration": 20, "max_shot": 30, "instruction": "", "pcm": "AAAA",
-                "images": ["data:image/png;base64,AAAA"]}
+                "images": [png_uri()]}
         clips = [{"start": start, "end": end, "prompt": "pan <Picture 1>", "picture": 1}
                  for start, end in [(0, 2), (2, 3.88), (3.88, 20)]]
         with patch("videoreplicator.web.generate_mv_prompt", return_value=clips):
@@ -485,7 +486,7 @@ class VideoGenerationTest(unittest.TestCase):
         from videoreplicator.video_generation import build_mv_request
         pcm = b"\x12\x34" * 64000
         body = {"duration": 4, "max_shot": 2, "instruction": "", "pcm": base64.b64encode(pcm).decode(),
-                "images": ["data:image/png;base64,AAAA"]}
+                "images": [png_uri()]}
         clips = [{"start": i*2, "end": (i+1)*2, "prompt": "pan <Picture 1>", "picture": 1} for i in range(2)]
         with patch("videoreplicator.web.generate_mv_prompt", return_value=clips):
             board = self.api.post("/api/mv/storyboard", json=body).json()
@@ -529,7 +530,7 @@ class VideoGenerationTest(unittest.TestCase):
     def test_batch_follows_new_take_and_retries_only_failed_shot(self):
         from videoreplicator.mv_batch import advance_batches
         body = {"duration": 3, "max_shot": 1, "instruction": "", "pcm": "AAAA",
-                "images": ["data:image/png;base64,AAAA"]}
+                "images": [png_uri()]}
         clips = [{"start": i, "end": i+1, "prompt": "pan <Picture 1>", "picture": 1} for i in range(3)]
         with patch("videoreplicator.web.generate_mv_prompt", return_value=clips):
             board = self.api.post("/api/mv/storyboard", json=body).json()
@@ -552,7 +553,7 @@ class VideoGenerationTest(unittest.TestCase):
         def step():
             advance_batches(self.store,self.service.config)
             return self.api.get(route).json()
-        with patch("videoreplicator.mv_batch.extract_frame", return_value=({},b"png")), patch("videoreplicator.mv_batch.media.motion_tail",return_value=b"mp4"):
+        with patch("videoreplicator.mv_batch.extract_frame", return_value=({},self.png.read_bytes())), patch("videoreplicator.mv_batch.media.motion_tail",return_value=b"mp4"):
             second = step()["run"]["items"][1]["job"]
             self.assertEqual(self.store.job(second)["request"]["first_frame"]["job_id"], take["id"])
             self.assertIsNone(step()["run"]["items"][2]["job"])
@@ -593,7 +594,7 @@ class VideoGenerationTest(unittest.TestCase):
         from videoreplicator.mv_batch import advance_batches
 
         body = {"duration": 1, "max_shot": 1, "instruction": "", "pcm": "AAAA",
-                "images": ["data:image/png;base64,AAAA"]}
+                "images": [png_uri()]}
         clips = [{"start": 0, "end": 1, "prompt": "pan <Picture 1>", "picture": 1}]
         with patch("videoreplicator.web.generate_mv_prompt", return_value=clips):
             board = self.api.post("/api/mv/storyboard", json=body).raise_for_status().json()
@@ -625,7 +626,7 @@ class VideoGenerationTest(unittest.TestCase):
         from videoreplicator.mv_batch import advance_batches
 
         body = {"duration": 2, "max_shot": 1, "instruction": "", "pcm": "AAAA",
-                "images": ["data:image/png;base64,AAAA"]}
+                "images": [png_uri()]}
         clips = [{"start": i, "end": i+1, "prompt": "pan <Picture 1>", "picture": 1} for i in range(2)]
         with patch("videoreplicator.web.generate_mv_prompt", return_value=clips):
             board = self.api.post("/api/mv/storyboard", json=body).json()
@@ -647,7 +648,7 @@ class VideoGenerationTest(unittest.TestCase):
             advance_batches(self.store, self.service.config)
             return self.api.get(route).json()["run"]["items"][1]
 
-        with patch("videoreplicator.mv_batch.extract_frame", return_value=({}, b"png")) as frame, \
+        with patch("videoreplicator.mv_batch.extract_frame", return_value=({}, self.png.read_bytes())) as frame, \
                 patch("videoreplicator.mv_batch.media.motion_tail", return_value=b"mp4"):
             self.assertEqual(step()["state"], "waiting_source")
             self.store.update_job(active, status="running")
@@ -662,7 +663,7 @@ class VideoGenerationTest(unittest.TestCase):
             self.assertEqual(request["video_url"]["job_id"], active)
 
     def test_replace_board_image_preserves_takes_custom_slots_and_other_versions(self):
-        original = "data:image/png;base64,AAAA"
+        original = png_uri()
         body = {"duration": 3, "max_shot": 1, "instruction": "", "pcm": "AAAA", "images": [original, original]}
         clips = [{"start": i, "end": i+1, "prompt": "pan <Picture 1>", "picture": 1} for i in range(3)]
         with patch("videoreplicator.web.generate_mv_prompt", return_value=clips):
@@ -672,7 +673,7 @@ class VideoGenerationTest(unittest.TestCase):
         version = owner + "/versions/1"
         original_url = board["images"][0]["url"]
         custom = self.api.put(version + "/clips/2", json={"expected": 0, "prompt": clips[2]["prompt"],
-            "images": {"1": {"name": "custom.png", "data": "data:image/png;base64,AQID"}}}).json()
+            "images": {"1": {"name": "custom.png", "data": png_uri(1)}}}).json()
         take = self.api.post(version + "/clips/0/videos", json={}).json()
         pending = self.api.post(version + "/clips/1/videos", json={}).json()
         with self.store.connect() as con:
@@ -691,7 +692,7 @@ class VideoGenerationTest(unittest.TestCase):
         self.assertEqual(self.api.get(owner + "?version=2").json()["snapshot"]["images"], board["images"])
         self.assertEqual(self.store.job(pending["id"])["request"]["clip_inputs"]["images"], board["images"])
         self.assertEqual(self.store.job(take["id"])["request"], take["request"])
-        self.assertEqual(self.api.get(original_url).content, bytes(3))
+        self.assertEqual(self.api.get(original_url).content, base64.b64decode(original.split(",")[1]))
         self.assertEqual(self.api.post(version + "/clips/0/videos", json={"edit_number": 0}).status_code, 400)
         current = self.api.post(version + "/clips/0/videos", json={
             "source_job_id": take["id"], "use_current_clip_inputs": True}).json()
@@ -705,13 +706,13 @@ class VideoGenerationTest(unittest.TestCase):
 
     def test_delete_mv_version_and_confirm_last_record(self):
         body = {"duration": 1, "max_shot": 1, "instruction": "", "pcm": "AAAA",
-                "images": ["data:image/png;base64,AAAA"]}
+                "images": [png_uri()]}
         clips = [{"start": 0, "end": 1, "prompt": "test", "picture": 1}]
         self.enterContext(patch("videoreplicator.web.generate_mv_prompt", return_value=clips))
         first = self.api.post("/api/mv/storyboard", json=body).json()
         owner = "/api/mv/records/" + first["record_id"]
         versions = owner + "/versions"
-        second = self.api.post(versions, json={**body, "images": ["data:image/png;base64,AQID"]}).json()
+        second = self.api.post(versions, json={**body, "images": [png_uri(1)]}).json()
         kept = self.api.post(versions + "/1/clips/0/videos", json={}).json()
         removed = self.api.post(versions + "/2/clips/0/videos", json={}).json()
         self.assertEqual(self.api.delete(versions + "/2").status_code, 400)

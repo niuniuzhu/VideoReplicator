@@ -203,6 +203,9 @@ class Service:
         story = self.store.get(story_id, "story")
         request = {"story_id": story_id}
         if asset_index is None:
+            if hasattr(self.store,"catalog"):
+                for key in story.get("selected_images",{}).values():
+                    self.store.asset_path(self.store.get(key,"asset"))
             return self.store.enqueue("rewrite", {**request, "selected_images": story.get("selected_images", {}),
                                                   "selected_scene_groups": story.get("selected_scene_groups", {})})
         if not 0 <= asset_index < len(story["result"]["assets"]):
@@ -478,7 +481,7 @@ class Service:
         content = [{"type": "text", "text": json.dumps(prompt, ensure_ascii=False)}]
         for key, image_id in selected_images.items():
             image = self.store.get(image_id, "asset")
-            uri = media.data_uri(self.store.resolve(image["path"]), "image/png", config.app.max_model_file_mb)
+            uri = media.data_uri(self.store.asset_path(image), "image/png", config.app.max_model_file_mb)
             content.extend([{"type": "text", "text": config.prompts["story_asset"].format(key=key, view=scene_views.get(key, "")).strip()},
                             {"type": "image_url", "image_url": {"url": uri}}])
         self.store.update_job(job_id, progress="一次生成完整分镜")

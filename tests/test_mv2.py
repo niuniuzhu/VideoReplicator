@@ -1,0 +1,411 @@
+"""Regression coverage for project-scoped v2 listening reports."""
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from fastapi.testclient import TestClient
+
+from videoreplicator.config import initialize
+from videoreplicator.mv import ClassicBoard, ContinuityReview, MVInput, ScriptCutPlan, StoryCutPlan, WrittenBoard, format_classic_prompt, generate_from_brief
+from videoreplicator.mv2 import PlannedScript, PlannedReference, board_sections
+from videoreplicator.storage import read_json, write_json
+from videoreplicator.web import create_app
+
+
+class ProjectListeningTest(unittest.TestCase):
+    def test_project_rename_persists_and_rejects_stale_changes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app = create_app(initialize(Path(tmp) / "config.toml"), start_worker=False)
+            client = TestClient(app, headers={"X-VideoReplicator": "1"})
+            projects = "/api/mv2/projects"
+            original = client.post(projects, json={"name": "旧名称"}).json()
+            project = projects + "/" + original["id"]
+            revision = {"expected": original["updated"]}
+            rename = project + "/name"
+            self.assertEqual(client.post(rename, params=revision, json={"name": " "}).status_code, 400)
+            response = client.post(rename, params=revision, json={"name": "  新名称  "})
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(client.post(rename, params=revision, json={"name": "旧修改"}).status_code, 400)
+            self.assertEqual(client.get(project).json()["name"], "新名称")
+            self.assertEqual(client.get(projects).json()[0]["name"], "新名称")
+
+    def test_project_listens_once_and_passes_its_report_to_board(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app = create_app(initialize(Path(tmp) / "config.toml"), start_worker=False)
+            client = TestClient(app, headers={"X-VideoReplicator": "1"})
+            project = client.post("/api/mv2/projects", json={"name": "听感来源"}).json()
+            route = "/api/mv2/projects/" + project["id"]
+            config = app.state.service.config
+            folder = config.data / "mv2" / project["id"]
+            saved = folder / "project.json"
+            song = dict(name="audio.wav", file="song.wav", duration=1)
+            report = "项目独有的听感"
+            project.update(song=song)
+            write_json(saved, project)
+            (folder / song["file"]).write_bytes(b"fixture")
+            (folder / "audio.pcm").write_bytes(bytes(32000))
+            lines = [{"start": 0, "end": 1, "text": "月光"}]
+            with patch.object(config, "model", return_value={"api_key": "fixture"}), patch(
+                "videoreplicator.mv2.request_analysis", return_value={"text": report}
+            ) as analysis, patch("videoreplicator.mv2.song_lyrics", side_effect=[ValueError("暂不可用"), (["月光"], lines)]) as asr:
+                self.assertEqual(client.post(route + "/listen").status_code, 400)
+                self.assertEqual(client.get(route).json()["listening"], report)
+                self.assertEqual(client.post(route + "/scripts", json={}).status_code, 400)
+                for _ in range(2):
+                    self.assertEqual(client.post(route + "/listen").json()["lyric_ranges"], lines)
+                analysis.assert_called_once()
+                self.assertEqual(asr.call_count, 2)
+
+            revision = client.get(route).json()["updated"]
+            endpoint = route + "/lyrics"
+            response = client.put(endpoint, params={"expected": revision}, json=["夜光"])
+            self.assertEqual(response.status_code, 200, response.text)
+            lines = [dict(lines[0], text="夜光")]
+            self.assertEqual(response.json()["lyric_ranges"], lines)
+            self.assertEqual(client.put(endpoint, params={"expected": revision}, json=["旧稿"]).status_code, 400)
+            client.post(route + "/scripts", json={"text": "演唱"})
+            with patch.object(config, "model", return_value={}), patch(
+                "videoreplicator.mv2.song_lyrics", side_effect=AssertionError("剧本不得重复识别歌词")
+            ), patch("videoreplicator.mv2.ModelClient") as model:
+                document = PlannedScript(
+                    director={"title": "月", "concept": "寻月", "visual_style": "水墨"},
+                    sections=[{"title": "入夜", "narrative": "月亮升起"}],
+                    references=[{"subject_type": "场景", "shape": "横向", "name": "庭院", "description": "水墨庭院"}])
+                model.return_value.chat_result.return_value = document
+                response = client.post(route + "/scripts", json={"instruction": "叙事"})
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(model.call_args.kwargs["settings"]["system_prompt"],
+                                 config.prompts["mv-script"] + "\n\n" + config.prompts["mv-ref-description"])
+                reference = response.json()["scripts"][-1]["document"]["references"][0]
+                self.assertEqual(reference, document.references[0].resolve(config.prompts).model_dump())
+                args = model.return_value.chat_result.call_args.args
+                self.assertEqual(json.loads(args[1][0]["text"]), {
+                    "lyrics": "夜光", "lyric_ranges": lines, "music_listening": report,
+                    "duration_seconds": 1, "instruction": "叙事"})
+                self.assertEqual(response.json()["scripts"][0]["text"], "演唱")
+            # A planned slot keeps its format, even when the user edits the prompt.
+            from PIL import Image
+            import base64
+            import io
+            generated = read_json(saved)
+            hero = PlannedReference(name="女主", description="灰发", subject_type="人物", shape="纵向")
+            ref = hero.resolve(config.prompts)
+            generated["scripts"][-1]["document"]["references"].append(ref.model_dump())
+            write_json(saved, generated)
+            created = client.post(route + "/slots", json={"name": ref.name, "description": ref.description, "script": 2}).json()
+            self.assertEqual(created["slots"][0]["aspect_ratio"], "16:9")
+            buffer = io.BytesIO()
+            Image.new("RGBA", (16, 9), (0, 12, 0, 0)).save(buffer, "PNG")
+            with patch("videoreplicator.mv2.ModelClient") as model:
+                model.return_value.request.return_value = {"data": [{"b64_json": base64.b64encode(buffer.getvalue()).decode()}]}
+                updated = client.post(route + "/slots/1", json={"script": 2, "instruction": "编辑后的原文"}).json()
+                request = model.return_value.request.call_args.kwargs["json"]
+                self.assertEqual((request["size"], request["prompt"]), ("1536x864", "编辑后的原文"))
+            image_id = updated["slots"][0]["asset"]["id"]
+            with Image.open(folder.parent / "assets" / image_id) as image:
+                self.assertEqual(image.getpixel((0, 0)), (255, 255, 255))
+            client.delete(route + "/slots/1", params={"expected": updated["updated"]})
+            client.post(route + "/slots?version=1", json={"name": "主角"})
+            image = client.post(route + "/slots/1?version=1", json={"asset": image_id})
+            self.assertEqual(image.status_code, 200, image.text)
+            sample = dict(start=0, end=1, picture=1, section=1, prompt="<Picture 1> 演唱")
+            with patch("videoreplicator.mv2.generate_mv_prompt", return_value=[sample]) as generate:
+                response = client.post(route + "/boards", json={"script": 1, "slots": [1]})
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(generate.call_args.kwargs["listening_text"], report)
+                self.assertEqual(generate.call_args.kwargs["reference_bindings"],
+                                 [dict(picture=1, slot="主角", selected_asset="女主", subject_type=None)])
+                self.assertEqual(generate.call_args.args[1].strategy, "planned")
+                board = response.json()["boards"][0]
+                self.assertEqual(board["max_shot"], 15)
+                self.assertEqual(board["sections"][0]["narrative"], "演唱")
+                shot_url = route + "/boards/1/shots/1"
+                with patch("videoreplicator.mv2.rewrite_clip_content", return_value="<Picture 1> 演唱特写") as rewrite:
+                    draft = client.post(shot_url + "/rewrite", json={"prompt": sample["prompt"], "requirements": "特写"})
+                    self.assertEqual(draft.status_code, 200, draft.text)
+                    brief = json.loads(rewrite.call_args.args[-2][0]["text"])
+                    self.assertEqual(brief["source_sections"], board["sections"])
+                    self.assertEqual(client.get(route).json()["boards"][0], board)
+                response = client.post(shot_url + "/edit", params={"expected": response.json()["updated"]}, json=draft.json())
+                self.assertEqual(response.status_code, 200, response.text)
+                board = response.json()["boards"][0]
+                self.assertEqual(board["clips"][0]["prompt"], draft.json()["prompt"])
+                after = client.delete(route + "/slots/1", params={"expected": response.json()["updated"], "version": 1}).json()
+                self.assertEqual(after["slots"], [])
+                self.assertEqual(after["boards"][0], board)
+
+            workspace = client.post(route + "/boards/1/workspace").json()
+            self.assertEqual(workspace, client.post(route + "/boards/1/workspace").json())
+            self.assertEqual(workspace["snapshot"]["clips"], board["clips"])
+            self.assertEqual(client.get(workspace["snapshot"]["song"]["url"]).content, b"fixture")
+            self.assertEqual(client.get(workspace["snapshot"]["images"][0]["url"]).status_code, 200)
+            self.assertEqual(client.get("/api/mv/records").json(), [])
+            videos = f"/api/mv/records/{workspace['id']}/versions/1/clips/0/videos"
+            with patch("videoreplicator.config.Config.model", return_value={"base_url":"http://fixture.invalid","model":"h3"}):
+                queued = client.post(videos, json={})
+            self.assertEqual(queued.status_code, 202, queued.text)
+            jobs = client.get(videos.replace("/clips/0", "")).json()
+            self.assertEqual(jobs[0]["request"]["clip_inputs"]["prompt"], draft.json()["prompt"])
+
+            clip_path = videos.removesuffix("/videos")
+            edit = client.put(clip_path, json={"expected": 0, "prompt": "<Picture 1> 转身"})
+            self.assertEqual(edit.status_code, 200, edit.text)
+            self.assertEqual(client.get(route).json()["boards"][0]["clips"][0]["prompt"], "<Picture 1> 转身")
+            replacement = {"update_description": True, "expected": 1,
+                           "images": {"1": {"name": "new.png", "data": "data:image/png;base64," +
+                                           base64.b64encode(buffer.getvalue()).decode()}}}
+            with patch("videoreplicator.web.rewrite_one_clip", side_effect=ValueError("模型失败")):
+                self.assertGreaterEqual(client.post(clip_path + "/rewrite", json=replacement).status_code, 400)
+            stored = client.post(route + "/boards/1/workspace").json()["snapshot"]["clips"][0]
+            self.assertEqual(stored["edit_number"], 1)
+            self.assertFalse(stored.get("image_overrides"))
+            with patch("videoreplicator.web.rewrite_one_clip", return_value=("窗边近景", "<Picture 1> 面向窗外")):
+                changed = client.post(clip_path + "/rewrite", json=replacement)
+                self.assertEqual(changed.status_code, 200, changed.text)
+                clip = changed.json()["clip"]
+                self.assertEqual((clip["plan"]["opening"], clip["revisions"][-1], clip["image_overrides"]["1"]["name"]),
+                                 ("窗边近景", "<Picture 1> 面向窗外", "new.png"))
+                self.assertGreaterEqual(client.post(clip_path + "/rewrite", json=replacement).status_code, 400)
+            self.assertEqual(client.get(videos.replace("/clips/0", "")).json()[0]["request"]["clip_inputs"],
+                             jobs[0]["request"]["clip_inputs"])
+
+    def test_script_plan_locks_cuts_and_carries_overlapping_sections_to_writer(self):
+        from videoreplicator.config import Config
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Config(initialize(Path(tmp) / "config.toml"))
+            request = MVInput(duration=6, max_shot=5, images=["fixture"], pcm="fixture", instruction="")
+            brief = dict(plan_from=0, plan_until=6, script={"rules":"规划专用", "sections": [
+                dict(start=0, end=1), dict(start=1, end=3), dict(start=3, end=6)]})
+            plan = ScriptCutPlan(required_cut_times=[3], shots=[
+                dict(start=a, end=b, picture=1, entry=entry, reason="空间揭示", opening="近景", ending="全景",
+                     action="演奏", continuity="持续", singing=[], cues=[]) for a,b,entry in [(0,3,"开场"),(3,6,"新镜硬切")]])
+            written = WrittenBoard(shots=[dict(number=n, prompt=f"### {n}\n<Picture 1> 演奏") for n in (1,2)])
+            with patch.object(config, "model", return_value={"model":"fixture"}), patch(
+                    "videoreplicator.mv.picture_content", return_value=[]), patch("videoreplicator.mv.ModelClient") as model:
+                chat = model.return_value.chat_result
+                chat.side_effect = [plan, ContinuityReview(repairs=[{"number":2,"opening":"接续全景",
+                    "singing":[{"singer":"主唱","start":1.5,"end":3}]}]), written]
+                clips = generate_from_brief(config, request, brief, Path(tmp), listening_text="听感")
+                self.assertEqual([c["section_numbers"] for c in clips], [[1,2],[3]])
+                self.assertEqual([c.args[0] for c in chat.call_args_list], ["mv-cut-plan","mv2-continuity","mv-h3-prompt"])
+                writer = json.loads(chat.call_args.args[1][0]["text"])
+                self.assertEqual(writer["planned_shots"][1]["opening"], "接续全景")
+                self.assertEqual(clips[1]["plan"]["opening"], "接续全景")
+                self.assertEqual(clips[1]["start"], 3)
+                self.assertIn("1.5–3 秒由主唱演唱", clips[1]["prompt"])
+                self.assertEqual(writer["planned_shots"][1]["singing"], clips[1]["plan"]["singing"])
+                self.assertNotIn("rules", writer["script"])
+                self.assertEqual(writer["script"]["sections"], brief["script"]["sections"])
+                self.assertEqual(clips[0]["prompt"], "<Picture 1> 演奏\n本镜无画内演唱，人物不随歌词对口型。")
+                self.assertEqual(writer["planned_shots"][0]["section_numbers"], [1,2])
+                for start, end in [(2, 1), (1, 3.5)]:
+                    review = ContinuityReview(repairs=[{"number":2,
+                        "singing":[{"singer":"主唱","start":start,"end":end}]}])
+                    chat.side_effect = [plan, review]
+                    with self.assertRaisesRegex(ValueError, "演唱时间范围"):
+                        generate_from_brief(config, request, brief, Path(tmp), listening_text="听感")
+                plan.required_cut_times = [2]
+                chat.side_effect = [plan]
+                with self.assertRaisesRegex(ValueError, "硬切时点"):
+                    generate_from_brief(config, request, brief, Path(tmp), listening_text="听感")
+
+    def test_vocal_revision_updates_only_the_saved_schedule(self):
+        from videoreplicator.mv import SingingInterval
+        from videoreplicator.mv_clip import vocal_footer, sync_vocal_revision
+
+        clip = {"start": 20, "end": 24, "plan": {"singing": []}}
+        spans = [SingingInterval(start=0.25, end=4, singer="边弹边唱的主唱")]
+        sync_vocal_revision(clip, "主唱边走边弹。\n" + vocal_footer(spans))
+        self.assertEqual(clip["plan"]["singing"], [s.model_dump() for s in spans])
+        with self.assertRaisesRegex(ValueError, "超出"):
+            sync_vocal_revision(clip, vocal_footer([SingingInterval(start=0, end=5, singer="主唱")]))
+        sync_vocal_revision(clip, vocal_footer([]))
+        self.assertEqual(clip["plan"]["singing"], [])
+        sync_vocal_revision(clip, "恢复旧稿")
+        self.assertNotIn("singing", clip["plan"])
+
+    def test_story_plan_assigns_paragraphs_without_inventing_time_ranges(self):
+        from videoreplicator.config import Config
+        sections = board_sections({"document": {"sections": [
+            {"narrative": "门打开"}, {"narrative": "人走进来"}]}}, 4)
+        self.assertEqual([s["number"] for s in sections], [1, 2])
+        self.assertNotIn("start", sections[0])
+        plan = StoryCutPlan(required_cut_times=[], shots=[dict(start=0, end=4, picture=1,
+            entry="开场", reason="跟随人物", opening="门外", ending="门内", action="走入",
+            continuity="跟随", singing=[], cues=[], section_numbers=[1, 2])])
+        written = WrittenBoard(shots=[dict(number=1, prompt="<Picture 1> 走入")])
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Config(initialize(Path(tmp) / "config.toml"))
+            request = MVInput(duration=4, max_shot=15, instruction="", images=["fixture"], pcm="fixture", listening_version=0)
+            brief = dict(plan_from=0, plan_until=4, script={"sections": sections})
+            with patch.object(config, "model", return_value={"model":"fixture"}), patch(
+                    "videoreplicator.mv.picture_content", return_value=[]), patch("videoreplicator.mv.ModelClient") as model:
+                chat = model.return_value.chat_result
+                chat.side_effect = [plan, ContinuityReview(repairs=[]), written]
+                clips = generate_from_brief(config, request, brief, Path(tmp))
+                self.assertIs(chat.call_args_list[0].args[2], StoryCutPlan)
+                self.assertEqual(clips[0]["section_numbers"], [1, 2])
+                for numbers, error in [([1], "未覆盖"), ([1, 3], "编号无效")]:
+                    plan.shots[0].section_numbers = numbers
+                    chat.side_effect = [plan]
+                    with self.assertRaisesRegex(ValueError, error):
+                        generate_from_brief(config, request, brief, Path(tmp))
+
+    def test_direct_shots_follow_script_boundaries(self):
+        script = {"document": {"sections": [
+            dict(time_range="00:00–00:31.40", title="旧居", narrative="独处"),
+            dict(time_range="00:31.40–00:40", title="舞台", narrative="先全景，再切手部")]}}
+        sections = board_sections(script, 40)
+        request = MVInput(strategy="classic", max_shot=30, duration=40, images=["fixture"], pcm="fixture", instruction="")
+        def format_shots(cuts):
+            board = ClassicBoard(shots=[dict(start=a, end=b, action="演奏", camera="固定", picture=1)
+                                       for a, b in zip(cuts, cuts[1:])])
+            return format_classic_prompt(board, request, "<Picture {picture}> {action}", sections)
+        self.assertEqual([clip["section"] for clip in format_shots([0, 15, 31.4, 34, 40])], [1, 1, 2, 2])
+        with self.assertRaisesRegex(ValueError, "跨越"):
+            format_shots([0, 15, 32, 40])
+        with self.assertRaisesRegex(ValueError, "覆盖"):
+            board_sections(script, 43)
+
+    def test_version_slot_capacity_and_local_numbers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app = create_app(initialize(Path(tmp) / "config.toml"), start_worker=False)
+            client = TestClient(app, headers={"X-VideoReplicator": "1"})
+            p = client.post("/api/mv2/projects", json={"name":"多版"}).json()
+            route = "/api/mv2/projects/" + p["id"]
+            saved = app.state.service.config.data / "mv2" / p["id"] / "project.json"
+            p["scripts"] = [{"text":"第一版"}]
+            p["slots"] = [dict(name=str(i), description="", asset=None, script=None) for i in range(9)]
+            write_json(saved, p)
+            client.post(route + "/scripts", json={"text":"第二版"}) if p["listening"] else None
+            p["listening"] = "已有听感"
+            write_json(saved, p)
+            self.assertEqual(client.post(route + "/scripts", json={"text":"第二版"}).status_code, 200)
+            for n in range(9):
+                result = client.post(route + "/slots?version=2", json={"name": "新"+str(n)})
+                self.assertEqual(result.status_code, 200)
+            self.assertEqual(client.post(route + "/slots?version=2", json={"name":"多余"}).status_code, 400)
+            project = result.json()
+            moved = client.post(route + "/slots/7/move/2", params={"version":2,"expected":project["updated"]}).json()
+            self.assertEqual([s["name"] for s in moved["slots"] if s["script"]==1], list(map(str,range(9))))
+            self.assertEqual([s["name"] for s in moved["slots"] if s["script"]==2][1], "新6")
+
+    def test_reference_format_by_subject_and_shape(self):
+        from videoreplicator.config import PromptFiles
+        cases = [
+            ("人物", "纵向", "人物五视图", "16:9"), ("人形虚构角色", "紧凑", "人物五视图", "16:9"),
+            ("多人组合", "横向", "群像站位图", "16:9"), ("完整场景", "纵向", "人物与环境全景图", "9:16"),
+            ("动物", "紧凑", "生物多视图", "16:9"), ("非人形虚构角色", "纵向", "生物多视图", "16:9"),
+            ("场景", "纵向", "完整环境图", "9:16"), ("场景", "紧凑", "完整环境图", "16:9"),
+            ("道具", "紧凑", "单件白底图", "1:1"), ("道具", "横向", "单件白底图", "16:9"),
+            ("道具", "纵向", "单件白底图", "9:16")]
+        for subject, shape, layout, ratio in cases:
+            with self.subTest(subject=subject, shape=shape):
+                ref = PlannedReference(subject_type=subject, shape=shape, name="主体", description="外观")
+                resolved = ref.resolve(PromptFiles())
+                self.assertEqual((resolved.layout, resolved.aspect_ratio), (layout, ratio))
+                self.assertIn(ratio, resolved.description)
+
+    def test_legacy_band_and_populated_stage_get_distinct_templates(self):
+        import base64
+        import io
+        from PIL import Image
+
+        with tempfile.TemporaryDirectory() as tmp:
+            app = create_app(initialize(Path(tmp) / "config.toml"), start_worker=False)
+            client = TestClient(app, headers={"X-VideoReplicator": "1"})
+            p = client.post("/api/mv2/projects", json={"name": "舞台"}).json()
+            config = app.state.service.config
+            prompts = config.prompts
+            route = "/api/mv2/projects/" + p["id"]
+            members = "鼓手、贝斯手、电吉他手各一名。左侧贝斯、右侧吉他、中央偏后鼓组。"
+            band = dict(name="内心舞台｜三人伴奏乐队", category="角色", subject_type="人物", layout="人物五视图",
+                        aspect_ratio="16:9", description=members+"仅在29秒后的精神舞台出现。\n\n"+prompts["mv-ref-human"].format(ratio="16:9"))
+            stage = dict(name="精神舞台", category="场景", subject_type="场景", layout="完整环境图", aspect_ratio="16:9",
+                         description="主角与麦克风居前，三名乐手居后。\n\n"+prompts["mv-ref-environment"].format(ratio="16:9"))
+            p["scripts"] = [{"text": "", "document": {"references": [band, stage]}}]
+            p["slots"] = [{**band, "script": 1, "asset": None}]
+            write_json(config.data / "mv2" / p["id"] / "project.json", p)
+            shown = client.get(route).json()
+            group, scene = shown["scripts"][0]["document"]["references"]
+            self.assertEqual(group["layout"], "群像站位图")
+            self.assertEqual(group["description"], shown["slots"][0]["description"])
+            self.assertEqual(scene["layout"], "人物与环境全景图")
+            self.assertNotIn("无人出镜", scene["description"])
+            buf = io.BytesIO()
+            Image.new("RGB", (16, 9)).save(buf, format="PNG")
+            with patch.object(config, "model", return_value={}), patch("videoreplicator.mv2.ModelClient") as model:
+                model.return_value.settings = {"model": "fixture"}
+                model.return_value.chat_result.return_value.description = members
+                model.return_value.request.return_value = {"data": [{"b64_json": base64.b64encode(buf.getvalue()).decode()}]}
+                result = client.post(route + "/slots/1", json={"script": 1, "instruction": band["description"]})
+                self.assertEqual(result.status_code, 200, result.text)
+                sent = model.return_value.request.call_args.kwargs["json"]["prompt"]
+                self.assertEqual(sent, members + "\n\n" + prompts["mv-ref-ensemble"].format(ratio="16:9"))
+                self.assertNotIn("29秒", sent)
+                self.assertEqual(result.json()["slots"][0]["description"], group["description"])
+                self.assertIn(members, sent)
+                self.assertNotIn("五视图", sent)
+                aid = result.json()["slots"][0]["asset"]["id"]
+                self.assertEqual(client.get(f"/api/mv2/assets/{aid}/prompt").json()["prompt"], sent)
+
+    def test_image_prompt_follows_asset_across_projects(self):
+        import base64
+        import io
+        from PIL import Image
+
+        buffer = io.BytesIO()
+        Image.new("RGB", (2, 2)).save(buffer, "PNG")
+        encoded = base64.b64encode(buffer.getvalue()).decode()
+        with tempfile.TemporaryDirectory() as tmp:
+            app = create_app(initialize(Path(tmp) / "config.toml"), start_worker=False)
+            client = TestClient(app, headers={"X-VideoReplicator": "1"})
+            def new_slot(name):
+                p = client.post("/api/mv2/projects", json={"name": name}).json()
+                path = "/api/mv2/projects/" + p["id"] + "/slots"
+                client.post(path, json={"name": name})
+                return path + "/1"
+            slot, other = new_slot("原项目"), new_slot("引用项目")
+            with patch("videoreplicator.mv2.ModelClient") as model:
+                model.return_value.request.return_value = {"data": [{"b64_json": encoded}]}
+                asset = client.post(slot, json={"instruction": "棉纱\n靛蓝补线"}).json()["slots"][0]["asset"]
+                expected = model.return_value.request.call_args.kwargs["json"]["prompt"]
+                self.assertEqual(expected, "棉纱\n靛蓝补线")
+            reused = client.post(other, json={"asset": asset["id"]}).json()["slots"][0]["asset"]
+            self.assertEqual(client.get("/api/mv2/assets/" + reused["id"] + "/prompt").json(), {"prompt": expected})
+            upload = {"name": "帘", "data": "data:image/png;base64," + encoded}
+            uploaded = client.post(slot, json={"upload": upload}).json()["slots"][0]["asset"]
+            self.assertEqual(client.get("/api/mv2/assets/" + uploaded["id"] + "/prompt").status_code, 404)
+
+            self.assertEqual(client.post(slot + "/remove/" + asset["id"]).status_code, 400)
+            for _ in range(2):
+                cleared = client.post(slot + "/remove/" + uploaded["id"]).json()
+                self.assertIsNone(cleared["slots"][0]["asset"])
+            self.assertEqual(client.get("/api/mv2/assets/" + uploaded["id"]).status_code, 200)
+            target = other.split("/slots/")[0]
+            created = client.post(target + "/slots", json={"name": "带图", "asset": uploaded["id"]}).json()
+            self.assertEqual(created["slots"][-1]["asset"]["id"], uploaded["id"])
+            for i in range(3, 8):
+                created = client.post(target + "/slots", json={"name": str(i)}).json()
+            original = created["slots"]
+            params = {"expected": created["updated"]}
+            moved = client.post(target + "/slots/7/move/2", params=params).json()
+            self.assertEqual(moved["slots"], original[:1] + original[6:] + original[1:6])
+            self.assertEqual(client.post(target + "/slots/2/move/7", params=params).status_code, 400)
+            back = client.post(target + "/slots/2/move/7", params={"expected": moved["updated"]}).json()
+            self.assertEqual(back["slots"], original)
+            restored = client.post(slot, json={"asset": uploaded["id"]}).json()
+            self.assertEqual(restored["slots"][0]["asset"], uploaded)
+            project_url = slot.split("/slots/")[0]
+            for i in range(2, 10):
+                project = client.post(project_url + "/slots", json={"name": str(i)}).json()
+            client.post(project_url + "/slots/2", json={"asset": uploaded["id"]})
+            old_revision = project["updated"]
+            project = client.get(project_url).json()
+            self.assertEqual(client.delete(project_url + "/slots/2", params={"expected": old_revision}).status_code, 400)
+            after = client.delete(project_url + "/slots/2", params={"expected": project["updated"]}).json()
+            self.assertEqual([s["name"] for s in after["slots"]], ["原项目", *map(str, range(3, 10))])
+            self.assertEqual(client.post(project_url + "/slots", json={"name": "新增"}).status_code, 200)
+            self.assertEqual(client.get("/api/mv2/assets/" + uploaded["id"]).status_code, 200)

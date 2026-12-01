@@ -29,6 +29,9 @@ def decode_job(row):
     job = {**dict(row), "request": json.loads(row["request"])}
     request = job["request"]
     if job["kind"] == "video_generation" and request.get("mv_record_id"):
+        if (job["status"] == "failed" and not request.get("remote_id")
+                and job["error"] == "Server disconnected without sending a response."):
+            job["error"] = "提交时连接中断，未收到远端任务编号。请先在视频服务端核对任务，确认未接单后再重新生成。"
         job["can_resume_query"] = bool(job["status"] in ("failed", "interrupted")
                                        and request.get("remote_id") and not request.get("remote_failed"))
         if job["can_resume_query"]:
@@ -339,6 +342,28 @@ class Store:
         with self.connect() as con:
             return [json.loads(r[0]) for r in con.execute(query + " ORDER BY created_at DESC", args)]
 
+    def save_mv_media(self, con, owner, mime, data, name):
+        digest = hashlib.sha256(data).hexdigest()
+        key = digest
+        if mime.startswith("image/") and hasattr(self, "catalog"):
+            prefix = f"/api/mv/records/{owner}/media/"
+            # A new upload after permanent deletion must never revive the old URL.
+            while True:
+                source = prefix + key
+                prior = con.execute("""SELECT p.id,p.deleted FROM picture_sources s
+                    JOIN pictures p ON p.id=s.picture WHERE s.source=?""", (source,)).fetchone()
+                if not prior:
+                    project = owner.removeprefix("mv2_")
+                    kind = "MV 制作 v2" if project != owner else "旧版 MV"
+                    self.catalog.add(con,source,project,kind,name,mime,data,now())
+                    break
+                if not prior["deleted"]:
+                    self.catalog.bytes(con,prior["id"])
+                    break
+                key = hashlib.sha256((key+prior["id"]).encode()).hexdigest()
+        con.execute("INSERT OR IGNORE INTO mv_media VALUES (?,?,?,?)", (owner,key,mime,data))
+        return key
+
     def enqueue(self, kind, request, retry_of=None, *, frame_images=()):
         with self.connect() as con:
             if kind == "import":
@@ -363,12 +388,14 @@ class Store:
             elif kind in ("story", "rewrite", "asset"):
                 con.execute("BEGIN IMMEDIATE")
                 self._validate_story_job(con, kind, request)
+                if hasattr(self,"catalog"):
+                    for image_id in request.get("selected_images",{}).values():
+                        self.asset_path(self.get(image_id,"asset"))
                 if kind == "asset":
                     request = self._prepare_asset_group(con, request)
             for role, name, mime, data, source in frame_images:
-                digest = hashlib.sha256(data).hexdigest()
                 owner = request["mv_record_id"]
-                con.execute("INSERT OR IGNORE INTO mv_media VALUES (?,?,?,?)", (owner, digest, mime, data))
+                digest = self.save_mv_media(con,owner,mime,data,name)
                 asset = {"url": f"/api/mv/records/{owner}/media/{digest}", "name": name, **source}
                 if isinstance(role, int):
                     pictures = request["clip_inputs"]["images"]
@@ -378,6 +405,19 @@ class Store:
                         pictures[role - 1] = asset
                 else:
                     request[role] = asset
+            if kind=="video_generation" and hasattr(self,"catalog") and not request.get("upscale_of"):
+                inputs=request.get("clip_inputs",{})
+                excluded=inputs.get("excluded_images",[])
+                pictures=[pic for n,pic in enumerate(inputs.get("images",[]),1) if n not in excluded]
+                pictures.extend(request[k] for k in ("first_frame","last_frame") if request.get(k))
+                for pic in pictures:
+                    key=pic.get("url")
+                    if key and con.execute("SELECT 1 FROM picture_sources WHERE source=?",(key,)).fetchone():
+                        self.catalog.bytes(con,key)
+                if request.get("storyboard_id"):
+                    board=self.get(request["storyboard_id"],"storyboard")
+                    for key in board.get("selected_images",{}).values():
+                        self.asset_path(self.get(key,"asset"))
             job_id = self._insert_job(con, kind, request, retry_of)
         return self.job(job_id)
 
@@ -511,6 +551,9 @@ class Store:
             if request.get("generate_set") and view + 1 < view_count:
                 refs = {**request.get("selected_images", {}), image_key(index, view): record["id"]}
                 self._insert_job(con, "asset", {**request, "view_index": view + 1, "selected_images": refs})
+            if hasattr(self,"catalog"):
+                self.catalog.add(con,record["id"],record["parent_id"],"故事制作",name,"image/png",
+                                 path.read_bytes(),record["created_at"],record["path"])
         return record
 
     def child_jobs(self, owner_id, kind):
@@ -536,6 +579,8 @@ class Store:
         with self.connect() as con:
             con.execute("BEGIN IMMEDIATE")
             self._require_single_image_asset(con, story_id, index)
+            if hasattr(self,"catalog"):
+                self.asset_path(self.get(image_id,"asset"))
             candidate = con.execute("""SELECT coalesce(json_extract(payload,'$.view_index'),0) FROM records WHERE id=? AND parent_id=? AND kind='asset'
                     AND json_extract(payload,'$.asset_index')=?""", (image_id, story_id, index)).fetchone()
             if not candidate:
@@ -585,6 +630,9 @@ class Store:
                 if not changed.rowcount:
                     raise ValueError("此候选组已不是当前选用组")
             else:
+                if hasattr(self,"catalog"):
+                    for image in images:
+                        self.asset_path(self.get(image,"asset"))
                 con.execute("UPDATE records SET payload=json_set(payload,?,?) WHERE id=?", (key,group_id,story_id))
         return {"selected": None if deselect else group_id}
 
@@ -825,6 +873,20 @@ class Store:
                 item["poll_count"] = polls[row.owner.name]
             items.append(item)
         return {"items": items, "total": total, "visible_total": len(entries), "page": page, "pages": pages}
+
+    def asset_path(self, record):
+        path = self.resolve(record["path"])
+        if not path.is_file():
+            raise ValueError("缺失资产：" + record["name"])
+        if hasattr(self, "catalog"):
+            with self.connect() as db:
+                alias = db.execute("SELECT picture FROM picture_sources WHERE source=?", (record["id"],)).fetchone()
+                if alias:
+                    row, _ = self.catalog.bytes(db, alias[0])
+                    digest = record.get("file_digest", row["digest"])
+                    if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+                        raise ValueError("缺失资产：图片已损坏 · " + record["name"])
+        return path
 
     def resolve(self, relative):
         path = (self.root / relative).resolve()

@@ -499,11 +499,6 @@
 
 
 
-#mv-output .prompt-card:has([data-clip-status]:is([data-state="queued"], [data-state="running"])) {
-  background-color: var(--pending-bg);
-  border-color: var(--pending);
-  box-shadow: inset var(--space-1) 0 var(--pending);
-}
 #mv-output .prompt-card:has([data-clip-status][data-state="interrupted"]) {
   background-color: var(--warning-bg);
   border-color: var(--warning);

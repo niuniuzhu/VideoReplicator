@@ -6,11 +6,15 @@
     <title>VideoReplicator · 视频库</title>
     <script src="/static/theme.js?v=2"></script>
     <link rel="stylesheet" href="/static/tokens.css?v=3" />
-    <link rel="stylesheet" href="/static/style.css?v=6" />
+    <link rel="stylesheet" href="/static/style.css?v=9" />
+    <script defer src="/static/ui.js"></script>
+    <script defer src="/static/catalog.js"></script>
+    <link rel="stylesheet" href="/static/catalog.css" />
     <script src="/static/app.js?v=10" defer></script>
     <script src="/static/media-player.js?v=1" defer></script>
     <link rel="stylesheet" href="/static/mv.css?v=9" />
     <link rel="stylesheet" href="/static/mv-workspace.css" />
+    <link rel="stylesheet" href="/static/mv2.css" />
     <link rel="stylesheet" href="/static/mv-batch.css" />
     <script type="module" src="/static/mv.js?v=21"></script>
     <script src="/static/assets.js?v=3" defer></script>
@@ -106,9 +110,11 @@
             ><svg aria-hidden="true"><use href="#i-video" /></svg></span
           >VideoReplicator</a
         >
-        <nav aria-label="主导航">
+        <nav class="tab-strip" aria-label="主导航">
           <a href="#library" id="nav-library" class="nav-link active">视频库</a
           ><a href="#mv" id="nav-mv" class="nav-link">MV 制作</a
+          ><a href="#mv-studio" class="nav-link" title="MV 制作 V2 · 导演工作台">MV 导演台</a
+          ><a href="#catalog" class="nav-link">资产库</a
           ><a href="#calls" id="nav-calls" class="nav-link"
             ><svg aria-hidden="true"><use href="#i-clock" /></svg>模型调用</a
           >
@@ -144,7 +150,7 @@
             <h2 id="import-title">添加视频</h2>
             <span class="muted">每次导入一个视频</span>
           </div>
-          <div class="segmented source-tabs" role="group" aria-label="视频来源">
+          <div class="tab-strip segmented source-tabs" role="group" aria-label="视频来源">
             <button id="source-file" type="button" aria-pressed="true">
               <svg aria-hidden="true"><use href="#i-upload" /></svg>本地视频</button
             ><button id="source-url" type="button" aria-pressed="false">
@@ -195,7 +201,7 @@
               <button id="refresh" class="icon-button" aria-label="刷新视频库" title="刷新视频库">
                 <svg aria-hidden="true"><use href="#i-refresh" /></svg>
               </button>
-              <div class="segmented" role="group" aria-label="视频展示方式">
+              <div class="tab-strip segmented" role="group" aria-label="视频展示方式">
                 <button id="view-list" aria-label="行列表模式" title="行列表模式" aria-pressed="true">
                   <svg aria-hidden="true"><use href="#i-list" /></svg></button
                 ><button id="view-grid" aria-label="卡片模式" title="卡片模式" aria-pressed="false">
@@ -220,6 +226,12 @@
           </div>
         </section>
       </section>
+      <section id="catalog-view" hidden aria-label="资产库"></section>
+      <section id="mv2-view" hidden aria-label="MV 导演台">
+        <div id="mv2-content"></div>
+        <div id="studio-track" hidden><button class="text-button" type="button" data-track-toggle aria-expanded="false">试听原曲</button><span></span><audio controls preload="metadata" aria-label="项目原曲"></audio></div>
+      </section>
+      <section id="mv2-video-workspace" class="mv-workspace-page studio-workspace" hidden aria-label="分镜与成片"></section>
       <section id="mv-view" class="mv-workspace-page" hidden aria-labelledby="nav-mv">
         <div class="mv-title-row">
           <a id="mv-back" class="back-link icon-button" href="#mv" aria-label="返回 MV 制作记录" title="返回 MV 制作记录" hidden><svg aria-hidden="true"><use href="#i-back" /></svg></a>
@@ -255,7 +267,7 @@
             <div class="mv-media-field mv-reference-field">
               <span class="mv-field-label">参考画面 <span id="mv-image-count" aria-live="polite">0 / 9</span>
                 <button id="mv-edit-reference" type="button" class="icon-button" aria-label="替换本版参考图" title="替换本版参考图" aria-haspopup="dialog" hidden><svg aria-hidden="true"><use href="#i-refresh" /></svg></button></span>
-              <div class="mv-anchor"><div class="mv-images" id="mv-images">
+              <button type="button" class="secondary" id="mv-catalog">从资产库选</button><div class="mv-anchor"><div class="mv-images" id="mv-images">
                 <input id="mv-image-input" hidden type="file" multiple accept="image/png,image/jpeg,image/webp" />
                 <button id="mv-stack" class="mv-stack" type="button" aria-expanded="false" aria-controls="mv-gallery" hidden></button>
                 <div id="mv-gallery" class="mv-gallery" inert></div>
@@ -407,7 +419,7 @@
             </div>
           </section>
         </div>
-        <div class="detail-tabs" role="group" aria-label="分析详情内容">
+        <div class="tab-strip detail-tabs" role="group" aria-label="分析详情内容">
           <button id="tab-result" aria-pressed="true">分析结果</button
           ><button id="tab-storyboard" aria-pressed="false">改写故事</button
           ><button id="tab-round-calls" aria-pressed="false">本轮调用</button>
@@ -485,7 +497,7 @@
                   </div>
                   <p id="story-loading" role="status" class="state-message" hidden>正在读取故事版本…</p>
                   <div id="story-workspace" hidden>
-                    <div class="detail-tabs" role="group" aria-label="故事工作区">
+                    <div class="tab-strip detail-tabs" role="group" aria-label="故事工作区">
                       <button id="story-text-tab" aria-pressed="true">正文</button>
                       <button id="story-assets-tab" aria-pressed="false">资产</button>
                       <button id="story-boards-tab" aria-pressed="false">分镜</button>
@@ -714,7 +726,7 @@
       <form method="dialog" class="dialog-heading"><h2 id="junction-title">接点预览</h2><button class="secondary">关闭</button></form>
       <p id="junction-status" role="status"></p>
       <label class="edit-local"><input id="junction-loop" type="checkbox" checked>循环播放接点</label>
-      <video id="junction-video" controls playsinline loop hidden style="width:100%"></video>
+      <video id="junction-video" controls playsinline loop hidden></video>
     </dialog>
     <dialog id="copy-dialog" class="wide-dialog" aria-labelledby="copy-title">
       <div class="dialog-heading">
@@ -730,7 +742,7 @@
     </dialog>
     <template id="mv-output-options">
       <label>生成模型 <select name="model" data-model>
-        <option value="h3">H3 原版（6 步）</option><option value="pi-H3">pi-H3（4 步）</option>
+        <option value="h3">H3 原版（6 步）</option><option value="pi-H3" selected>pi-H3（4 步）</option>
       </select></label>
       <label>分辨率 <select name="resolution" data-resolution>
         <option>240p</option><option>360p</option><option>416p</option><option>480p</option><option>540p</option><option>640p</option>
@@ -741,7 +753,7 @@
         <option>3:4</option><option>2:3</option><option>9:16</option><option>21:9</option>
       </select></label>
       <label>去闪烁 <select name="deflicker" data-deflicker>
-        <option value="true" selected>开启（耗时较长）</option><option value="false">关闭</option>
+        <option value="true">开启（耗时较长）</option><option value="false" selected>关闭</option>
       </select></label>
     </template>
     <template id="mv-batch-template">

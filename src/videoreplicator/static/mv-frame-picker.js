@@ -1,0 +1,206 @@
+import {asDataURL, storedBlob} from "./mv-editor-references.js";
+import {frameLabels, frameThumbnail, openFrameLibrary} from "./mv-frame-library.js";
+
+function frameCaption(value, description) {
+  const caption = document.createElement("span");
+  caption.dataset.frameCaption = "";
+  const match = value.job_id && description.match(/^V(\d+)\s*(?:·\s*)?分镜\s*(\d+)(?:\s*·\s*(.+?)\s*·|\s*·?)\s*(?:首帧|尾帧)$/);
+  const sourceVersion = description.match(/^(.*?)[（(](分镜版\s*V\d+)[）)]$/);
+  caption.textContent = match ? `取自分镜 ${match[2]} · V${match[1]} 的${frameLabels[value.edge]}` : sourceVersion ? sourceVersion[1].trim() : description;
+  if (match?.[3] || sourceVersion) {
+    const time = document.createElement("small");
+    time.textContent = match?.[3] || sourceVersion[2];
+    caption.append(time);
+  }
+  return caption;
+}
+
+function bindFrameUpload(slot, select, onReadChange) {
+  const input = slot.querySelector("input[type=file]");
+  const status = slot.querySelector("[role=status]");
+  const dialog = slot.closest("dialog");
+  let pending;
+  function cancel() {
+    if (!pending) return;
+    pending = null;
+    status.textContent = "";
+    onReadChange();
+  }
+  slot.querySelector("[data-upload]").onclick = () => input.click();
+  input.onchange = async () => {
+    const file = input.files[0];
+    if (!file) return;
+    input.value = "";
+    const read = {};
+    pending = read;
+    status.textContent = "正在读取图片…";
+    onReadChange();
+    try {
+      if (file.size > 24 * 1024 ** 2) throw new Error("图片编码后超过 32 MiB");
+      const data = await asDataURL(file);
+      const img = new Image();
+      img.alt = "";
+      img.src = data;
+      await img.decode();
+      if (img.naturalWidth * img.naturalHeight > 32000000) throw new Error("图片超过 3200 万像素");
+      if (pending === read && dialog.open && slot.isConnected) select({name:file.name, data}, img, file.name);
+    } catch (error) {
+      if (pending === read && dialog.open && slot.isConnected) status.textContent = error.message;
+    } finally {
+      if (pending === read) {
+        pending = null;
+        onReadChange();
+      }
+    }
+  };
+  return {cancel, get reading() { return Boolean(pending); }};
+}
+
+function mountFrameSlot(panel, board, index, role, {base, updateSummary, onReadChange}) {
+  const label = frameLabels[role];
+  let motion;
+  let value;
+  let jobs = [];
+  const first = role === "first_frame";
+  const preferred = first ? "last_frame" : "first_frame";
+  const neighbor = index + (first ? -1 : 1);
+  const slot = document.createElement("div");
+  slot.innerHTML = `<strong>${label}</strong><span class="muted" data-frame-empty>未设置</span>
+    <div data-choice></div><div class="mv-frame-actions">
+    <button type="button" class="secondary" data-library>从成片取帧</button>
+    <button type="button" class="secondary" data-upload>上传图片</button>
+    <button type="button" class="icon-button" data-remove hidden aria-label="移除${label}" title="移除${label}">${icon("close")}</button>
+    <input type="file" accept="image/png,image/jpeg,image/webp" hidden></div>
+    <span role="status"></span>`;
+  panel.append(slot);
+  const choice = slot.querySelector("[data-choice]");
+  const library = slot.querySelector("[data-library]");
+  const remove = slot.querySelector("[data-remove]");
+  const status = slot.querySelector("[role=status]");
+  let recommendation;
+  if (first) {
+    const label = document.createElement("label");
+    label.hidden = true;
+    label.className = "edit-local";
+    label.innerHTML = '<input type="checkbox"> 延续上一镜运镜（最后 1 秒）';
+    motion = label.firstElementChild;
+    choice.after(label);
+  }
+  const upload = bindFrameUpload(slot, select, onReadChange);
+  function showFrame(frame, img, description, continueMotion) {
+    upload.cancel();
+    value = frame;
+    recommendation = null;
+    status.textContent = "";
+    remove.hidden = !frame;
+    slot.querySelector("[data-frame-empty]").hidden = Boolean(frame);
+    if (first) {
+      motion.checked = Boolean(continueMotion);
+      motion.parentElement.hidden = frame?.edge !== "last_frame";
+    }
+    if (frame) {
+      const preview = document.createElement("span");
+      preview.className = "mv-frame-thumb";
+      preview.append(img);
+      choice.replaceChildren(preview, frameCaption(frame, description), remove);
+    } else {
+      choice.replaceChildren();
+      recommend();
+    }
+    updateSummary();
+  }
+  function select(frame, img, description) {
+    const plan = board.clips[index].plan;
+    showFrame(frame, img, description, frame.edge === "last_frame" && (!plan || plan.entry === "同镜续段"));
+    panel.dispatchEvent(new Event("framechange"));
+  }
+  function recommend() {
+    if (value || panel.hidden) return;
+    const incoming = board.clips[first ? index : index + 1]?.plan;
+    if (incoming && incoming.entry !== "同镜续段") return;
+    const choiceId = board.clips[neighbor]?.selected_video;
+    const job = jobs.find(j => j.id === choiceId && j.status === "succeeded")
+      || jobs.find(j => j.request.clip_index === neighbor && j.status === "succeeded");
+    if (!job) { choice.replaceChildren(); recommendation = null; return; }
+    if (recommendation === job.id) return;
+    recommendation = job.id;
+    const button = document.createElement("button");
+    button.type = "button"; button.className = "secondary";
+    const img = frameThumbnail(base, job.id, preferred);
+    button.disabled = true;
+    img.onload = () => { button.disabled = false; };
+    img.onerror = () => {
+      if (choice.contains(button)) status.textContent = "推荐画面读取失败，可从成片重新选取或上传图片。";
+    };
+    const description = `分镜 ${neighbor + 1} 的${frameLabels[preferred]}`;
+    button.append(img, "使用" + description);
+    button.onclick = () => select({job_id:job.id, edge:preferred}, img,
+      `V${board.number} · 分镜 ${neighbor + 1} · ${date(job.created_at)} · ${frameLabels[preferred]}`);
+    choice.replaceChildren(button);
+  }
+  remove.onclick = () => {
+    showFrame(null);
+    panel.dispatchEvent(new Event("framechange"));
+  };
+  library.onclick = () => openFrameLibrary(library, {board, base, index, role, neighbor, select});
+  function restore(request) {
+    const frame = request[role];
+    if (!frame) return showFrame(null);
+    const img = new Image();
+    img.alt = "";
+    img.src = frame.url || frame.data || frameThumbnail(base, frame.job_id, frame.edge).src;
+    const motionSaved = frame.job_id && frame.edge === "last_frame" && (request.video_url || request.continue_motion);
+    showFrame(frame, img, frame.name || label, motionSaved);
+  }
+  return {role, restore, upload, get frame() { return value; },
+    get continueMotion() { return motion?.checked; },
+    update(history) { jobs = history; recommend(); }};
+}
+
+function rewriteFrameParameters(frames) {
+  return Object.fromEntries(Object.entries(frames).map(([role, frame]) => [
+    role, frame.url ? {media_digest:frame.url.split("/").pop()} : frame
+  ]));
+}
+
+async function generationFrameParameters(frames, continueMotion) {
+  const parameters = {};
+  for (const [role, frame] of Object.entries(frames)) {
+    if (frame.job_id) {
+      parameters[role] = {job_id:frame.job_id, edge:frame.edge};
+    } else if (frame.url) {
+      parameters[role] = {name:frame.name, data:await asDataURL(await storedBlob(frame.url))};
+    } else {
+      parameters[role] = frame;
+    }
+  }
+  if (continueMotion) parameters.continue_motion = true;
+  return parameters;
+}
+
+export function setupFramePicker(card, board, index, onReadChange) {
+  const panel = card.querySelector("[data-frames]");
+  const base = "/mv/records/" + board.record_id + "/frame-sources";
+  const hint = card.querySelector("[data-rewrite-frames]");
+  const slots = Object.keys(frameLabels).map(role =>
+    mountFrameSlot(panel, board, index, role, {base, updateSummary, onReadChange}));
+  function updateSummary() {
+    const labels = slots.filter(slot => slot.frame).map(slot => frameLabels[slot.role]);
+    hint.textContent = labels.length ? "将参考" + labels.join("、") : "";
+    hint.hidden = !labels.length;
+  }
+  const dialog = panel.closest("dialog");
+  dialog.addEventListener("close", () => {
+    if (!dialog.open) slots.forEach(slot => slot.upload.cancel());
+  });
+  function selectedFrames() {
+    return Object.fromEntries(slots.filter(slot => slot.frame).map(slot => [slot.role, slot.frame]));
+  }
+  return {updateSummary,
+    get reading() { return slots.some(slot => slot.upload.reading); },
+    restore(request) { slots.forEach(slot => slot.restore(request)); },
+    update(history) { slots.forEach(slot => slot.update(history)); },
+    rewriteFrames() { return rewriteFrameParameters(selectedFrames()); },
+    submission() { return generationFrameParameters(selectedFrames(), slots.some(slot => slot.continueMotion)); }
+  };
+}

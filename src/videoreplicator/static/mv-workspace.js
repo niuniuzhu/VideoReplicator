@@ -48,7 +48,7 @@ function upscaleStatus(takes) {
     details:details.join("\n")};
 }
 
-export function createWorkspace(board, cards) {
+export function createWorkspace(board, cards, studio) {
   const output = get("output");
   let shell = output.closest(".mv-desk");
   if (!shell) {
@@ -110,6 +110,28 @@ export function createWorkspace(board, cards) {
   const storageKey = "mv-workspace-shot:" + board.record_id + ":" + board.number;
   let current = -1;
   let matches = [];
+  let delivery;
+  shell.parentElement.querySelector(".studio-delivery")?.remove();
+  if(studio?.review){
+    delivery=document.createElement("section");
+    delivery.className="studio-delivery";
+    delivery.innerHTML='<h3>交付范围</h3><button class="primary" data-play-range hidden></button><button class="secondary" data-export-range hidden></button><span role="status">正在读取成片…</span><a hidden></a>';
+    delivery.onclick=event=>{
+      const action=event.target.closest("button");
+      if(!action)return;
+      if(!matches.includes(0)){filter.value="all";update();}
+      select(0);
+      const sequence=cards[0].querySelector("[data-sequence]");
+      if(sequence.getAttribute("aria-expanded")==="true")sequence.click();
+      sequence.click();
+      const panel=cards[0].querySelector(".mv-inline-sequence:not([hidden])");
+      if(!panel)return;
+      if(action.hasAttribute("data-export-range"))panel.querySelector("#sequence-download").click();
+      else panel.querySelector("#modal-video").play().catch(()=>{});
+      panel.scrollIntoView({block:"nearest"});
+    };
+    shell.before(delivery);
+  }
   const prev = get("jump-prev"), next = get("jump-next"), picker = get("jumps");
   prev.onclick = () => select(matches[matches.indexOf(current)-1]);
   next.onclick = () => select(matches[matches.indexOf(current)+1]);
@@ -130,12 +152,13 @@ export function createWorkspace(board, cards) {
   }
 
   function update() {
-    let ready = 0, attention = 0;
+    let ready = 0, attention = 0, firstGap = -1;
     matches = [];
     cards.forEach((card, index) => {
       const row = rows[index];
       const takes = card.querySelector("[data-history]");
       const hasVideo = takes.options.length > 0;
+      if(!hasVideo && firstGap===-1)firstGap=index;
       const thumbnail = row.querySelector("img");
       const resolution = row.querySelector("[data-resolution-badge]");
       resolution.textContent = hasVideo ? ["V" + (takes.length - takes.selectedIndex), card.dataset.previewResolution].filter(Boolean).join(" · ") : "";
@@ -143,6 +166,21 @@ export function createWorkspace(board, cards) {
       resolution.title = card.dataset.previewDimensions || "";
       const clip = board.clips[index];
       const reference = (clip.image_overrides?.[clip.picture] || board.images?.[clip.picture - 1])?.url || "";
+      if(studio && !studio.review){
+        const effective=clip.image_overrides?.[clip.picture] || board.images?.[clip.picture-1];
+        const used=card.querySelector("[data-studio-image]");
+        const excluded=clip.excluded_images?.includes(clip.picture);
+        const label=excluded?"本镜已移除此图":effective?.name || "暂无可用图片";
+        if(used.textContent!==label)used.textContent=label;
+        const original=board.image_history?.[clip.picture]?.[0] || board.images?.[clip.picture-1];
+        const originalNote=card.querySelector("[data-original-ref]");
+        originalNote.hidden=!original || (!excluded && original.url===reference);
+        const notes=originalNote.closest(".studio-inspector");
+        notes.hidden=originalNote.hidden && notes.querySelectorAll("p").length===1;
+        const img=card.querySelector(".mv-desk-excerpt img");
+        if(img && img.getAttribute("src")!==reference && reference)img.src=reference;
+        if(img)img.hidden=!!excluded || !reference;
+      }
       const source = takes.value ? "/api/mv/records/" + encodeURIComponent(board.record_id) +
         "/frame-sources/" + encodeURIComponent(takes.value) + "/first_frame?thumbnail=true" : reference;
       if (thumbnail.dataset.source !== source || thumbnail.dataset.reference !== reference) {
@@ -178,6 +216,19 @@ export function createWorkspace(board, cards) {
       : "显示 " + matches.length + " / " + cards.length + " 镜";
     rail.querySelector("[data-summary]").hidden = filter.value === "all" && ready === cards.length && !attention;
     rail.querySelector("[data-empty]").hidden = matches.length > 0;
+    if(delivery && cards.every(card=>card.hasAttribute("data-has-video"))){
+      const range=firstGap<0?cards.length:firstGap;
+      for(const button of delivery.querySelectorAll("button")){
+        button.hidden=!range;
+        button.textContent=(button.hasAttribute("data-play-range")?"连看":"导出")+(range===1?"第 1 镜":" 1–"+range+" 镜");
+      }
+      const summary=ready+" / "+cards.length+" 镜有成片 · "+(range?"从片头可连续导出至镜 "+range:"片头尚缺成片");
+      const message=delivery.querySelector("span");
+      if(message.textContent!==summary)message.textContent=summary;
+      const gap=delivery.querySelector("a");
+      gap.hidden=firstGap<0;
+      if(!gap.hidden){gap.href=studio.shotUrl(firstGap);gap.textContent="补首个缺片 · 第 "+(firstGap+1)+" 镜 ›";}
+    }
     if (!matches.includes(current)) select(matches[0] ?? -1);
     updateToggle();
   }
@@ -188,11 +239,12 @@ export function createWorkspace(board, cards) {
     if (current >= 0) {
       const previous = cards[current];
       previous.querySelector("[data-sequence][aria-expanded=true]")?.click();
-      const tray = previous.nextElementSibling;
+      const tray = trays[current];
       if (!tray.hidden) tray.querySelector("header button").click();
       previous.querySelectorAll("video").forEach(video => video.pause());
     }
     current = i;
+    studio?.onSelect(i);
     if (i >= 0) {
       const video = cards[i].querySelector(".mv-desk-player video");
       video.preload = "auto";
@@ -208,8 +260,10 @@ export function createWorkspace(board, cards) {
     }
     updateToggle();
   }
+  const trays = [];
   return {
-    mount(index, card, player, prompt) {
+    mount(index, card, player, tray) {
+      trays[index] = tray;
       const row = document.createElement("button");
       row.type = "button";
       row.innerHTML = `<b></b><span class="mv-shot-cover">${icon("video")}<img alt="" width="256" height="144" loading="lazy" decoding="async" hidden><em>参考图</em><span data-resolution-badge hidden></span></span><time></time><small></small>`;
@@ -261,13 +315,81 @@ export function createWorkspace(board, cards) {
         excerpt.prepend(image);
       }
       actions.before(excerpt);
+      if(studio){
+        const sectionNumbers=clip.section_numbers || clip.plan?.section_numbers || [clip.section];
+        const sourceNumbers=sectionNumbers.filter(n=>board.sections?.[n-1]);
+        const sectionUrl=n=>studio.scriptUrl+"&section="+n;
+        const audition=card.querySelector("[data-audition]");
+        audition.className="secondary";
+        audition.textContent="试听本镜原曲";
+        actions.prepend(audition);
+        if(studio.review){
+          const shoot=document.createElement("a");
+          shoot.href=studio.shotUrl(index);
+          shoot.textContent="去拍摄第 "+(index+1)+" 镜 ›";
+          actions.append(shoot);
+          const links=sourceNumbers.map(n=>`<a href="${esc(sectionUrl(n))}">剧本 V${esc(board.script_version)} · ${esc(board.sections[n-1].title || "段落 "+n)}</a>`);
+          actions.insertAdjacentHTML("beforeend",links.join(" ") || `<a href="${esc(studio.scriptUrl)}">剧本 V${esc(board.script_version)}</a>`);
+        }else{
+          const main=card.querySelector(".studio-shot-main");
+          const heading=card.querySelector(".clip-heading");
+          const title=heading.querySelector("h3");
+          title.append(" · "+description);
+          const subline=document.createElement("div");
+          subline.className="studio-shot-time";
+          const duration=heading.querySelector(".mv-shot-duration");
+          duration.prepend(formatClipTime(clip.start)+" – "+formatClipTime(clip.end)+" · ");
+          audition.textContent="试听本镜";
+          subline.append(duration,audition);
+          heading.append(subline);
+          heading.querySelector(".mv-shot-actions").append(card.querySelector("[data-generate]"));
+
+          const source=card.querySelector(":scope > details.mv-metadata:not([data-task-details])");
+          const notes=document.createElement("section");
+          notes.className="studio-inspector";
+          notes.innerHTML=`<h4>规划备注</h4>
+            ${clip.plan?.continuity?`<p><strong>衔接要求</strong><br>${esc(clip.plan.continuity)}</p>`:""}
+            <p data-original-ref hidden>原始主参考 · <a href="${esc(studio.refUrl(clip.picture))}">${esc(studio.refs[clip.picture-1]?.name || "参考图 "+clip.picture)}</a></p>`;
+          if(source){
+            source.querySelectorAll("p").forEach((paragraph,i)=>{
+              const n=sourceNumbers[i];
+              const label=document.createElement("strong");
+              label.textContent=sourceNumbers.length===1?"对应剧本":"对应剧本 · "+(board.sections[n-1].title || "段落 "+n);
+              notes.append(label,paragraph);
+            });
+            source.remove();
+          }
+          if(shotSummary){
+            const reason=shotSummary.parentElement;
+            if(clip.plan?.reason){
+              const label=document.createElement("strong");
+              label.textContent="切镜原因";
+              const rationale=document.createElement("p");
+              rationale.textContent=clip.plan.reason;
+              notes.append(label,rationale);
+            }
+            reason.remove();
+          }
+          main.after(notes);
+          const image=excerpt.querySelector("img");
+          excerpt.replaceChildren();
+          const refLabel=document.createElement("span");
+          refLabel.innerHTML='主参考图 · <span data-studio-image></span>';
+          excerpt.append(refLabel);
+          if(image)excerpt.append(image);
+          const openingLabel=document.createElement("strong");
+          openingLabel.textContent="开场画面";
+          excerpt.append(openingLabel,document.createTextNode(clip.plan?.opening || description));
+          main.querySelector(".studio-inline-prompt").before(excerpt);
+        }
+      }
       card.querySelector("[data-history]").addEventListener("change", update);
       card.addEventListener("previewresolution", update);
     },
-    restore() {
+    restore(initialShot) {
       let saved = 0;
       try { saved = Number(sessionStorage.getItem(storageKey)); } catch {}
-      select(cards[saved] ? saved : cards.length ? 0 : -1);
+      select(cards[initialShot] ? initialShot : cards[saved] ? saved : cards.length ? 0 : -1);
       update();
       requestAnimationFrame(() => rows[current]?.scrollIntoView({block:"nearest",container:"nearest"}));
     },

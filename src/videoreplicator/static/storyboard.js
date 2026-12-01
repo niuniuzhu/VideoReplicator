@@ -359,6 +359,15 @@ function submitWorkspaceRequest(button, endpoint) {
 }
 
 delegateClicks($("rewrite-workspace"), {
+  "[data-library-index]": entry=>{
+    const index=Number(entry.dataset.libraryIndex), id=rewrite.storyId;
+    const count=Math.max(1,assetData.scene_views?.[index]?.length||1);
+    void AssetLibrary.pick("为故事资产选择图片"+(count>1?" · 按视角顺序选择 "+count+" 张":""),async items=>{
+      if(items.length!==count)throw Error("请选择 "+count+" 张图片");
+      await api("/catalog/stories/"+id+"/"+index,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(items.map(a=>a.id))});
+      await refreshStoryboards();
+    },count);
+  },
   "[data-edit-candidate]": openCandidateEdit,
   "[data-scene-groups]": entry => {
     sceneDialog.dataset.index = entry.dataset.sceneGroups;

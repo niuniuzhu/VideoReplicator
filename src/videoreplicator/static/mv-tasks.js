@@ -4,6 +4,56 @@ export function operationButton(button, state, idle, busy) {
   button.textContent = button.disabled ? busy : idle;
 }
 
+// A newer read or a stopped subscription makes any outstanding response obsolete.
+function pollTaskState(path, interval, isCurrentRoute, receive, {active, onError} = {}) {
+  let timer, sequence = 0, stopped = false;
+  const current = () => !stopped && isCurrentRoute();
+  function schedule() {
+    timer = setTimeout(refresh, interval);
+  }
+  async function refresh() {
+    if (!current()) return;
+    clearTimeout(timer);
+    const request = ++sequence;
+    const latest = () => current() && request === sequence && (!active || active());
+    try {
+      const data = await api(path);
+      if (latest()) receive(data);
+    } catch (error) {
+      if (latest()) onError?.(error);
+    } finally {
+      if (latest()) schedule();
+    }
+  }
+  return {refresh, schedule, stop() {
+    stopped = true;
+    clearTimeout(timer);
+  }};
+}
+
+function subscribe(tasks, owner, path, {isCurrentRoute, active, syncOperations, renderJobs, showRefreshError, refreshSnapshot}) {
+  // Keep the last known operation locks if a read fails. Video read errors are shown on the shot.
+  const operations = pollTaskState("/mv/records/" + owner + "/operations", 2000, isCurrentRoute, states => {
+    tasks.states = states;
+    syncOperations();
+  });
+  const videos = pollTaskState(path + "/videos", 3000, isCurrentRoute, renderJobs, {active, onError:showRefreshError});
+  operations.schedule();
+  return {
+    poll: operations.refresh, refreshVideos: videos.refresh, refreshSnapshot,
+    refresh(changedOwner) {
+      if ((!changedOwner || changedOwner === owner) && active()) {
+        void operations.refresh();
+        void videos.refresh();
+      }
+    },
+    stop() {
+      operations.stop();
+      videos.stop();
+    }
+  };
+}
+
 // One coordinator per MV workspace. Each board owns its timers and request counters.
 export function createMVTasks(currentOwner, refreshRecords) {
   let current;
@@ -28,52 +78,10 @@ export function createMVTasks(currentOwner, refreshRecords) {
       tasks.states = {};
       tasks.refreshEditor = null;
     },
-    watch(owner, path, {active, syncOperations, renderJobs, showRefreshError, refreshSnapshot}) {
-      const hash = location.hash;
-      let operationTimer, videoTimer;
-      let operationSequence = 0, videoSequence = 0;
-      const watching = () => current === session && location.hash === hash;
-
-      async function poll() {
-        clearTimeout(operationTimer);
-        const attempt = ++operationSequence;
-        try {
-          const states = await api("/mv/records/" + owner + "/operations");
-          if (!watching() || attempt !== operationSequence) return;
-          tasks.states = states;
-          syncOperations();
-        } catch { /* Keep active tasks locked during transient read failures. */ }
-        if (watching() && attempt === operationSequence) operationTimer = setTimeout(poll, 2000);
-      }
-
-      async function refreshVideos() {
-        clearTimeout(videoTimer);
-        const run = ++videoSequence;
-        const latest = () => watching() && run === videoSequence && active();
-        try {
-          const jobs = await api(path + "/videos");
-          if (latest()) renderJobs(jobs);
-        } catch (error) {
-          if (latest()) showRefreshError(error);
-        } finally {
-          if (latest()) videoTimer = setTimeout(refreshVideos, 3000);
-        }
-      }
-
-      const session = {
-        poll, refreshSnapshot,
-        refresh(changedOwner) {
-          if ((!changedOwner || changedOwner === owner) && active()) {
-            void poll();
-            void refreshVideos();
-          }
-        },
-        stop() { clearTimeout(operationTimer); clearTimeout(videoTimer); }
-      };
+    watch(owner, path, handlers) {
       current?.stop();
-      current = session;
-      operationTimer = setTimeout(poll, 2000);
-      return refreshVideos;
+      current = subscribe(tasks, owner, path, handlers);
+      return current.refreshVideos;
     }
   };
   document.addEventListener("vr-mv-refresh", event => {

@@ -15,6 +15,7 @@ from unittest.mock import patch
 import httpx
 from fastapi.testclient import TestClient
 
+from image_fixture import png_uri
 from videoreplicator.config import Config, initialize
 from videoreplicator.models import ModelClient
 from videoreplicator.media import audio_clip
@@ -66,7 +67,7 @@ class WorkflowTest(unittest.TestCase):
             self.assertIn(b'qwen-audio-3.1-asr-flash', request.content)
             return httpx.Response(200, json={"text": "你好，咖啡。"})
         if request.url.path.endswith(("/images/generations", "/images/edits")):
-            return httpx.Response(200, json={"data": [{"b64_json": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII="}]})
+            return httpx.Response(200, json={"data": [{"b64_json": png_uri().split(",")[1]}]})
         payload = json.loads(request.content)
         if request.url.path.endswith(":generateContent"):
             self.assertEqual(payload["contents"][0]["parts"][0]["inline_data"]["mime_type"], "audio/mpeg")
@@ -271,14 +272,14 @@ class WorkflowTest(unittest.TestCase):
         with TestClient(app) as web:
             response = web.post("/api/mv/storyboard", headers={"X-VideoReplicator": "1"}, json={
                 "instruction": "live performance", "duration": 31, "max_shot": 1,
-                "images": ["data:image/png;base64,iVBORw0KGgo="],
+                "images": [png_uri()],
                 "pcm": base64.b64encode(bytes(32000 * 31)).decode()})
         self.assertEqual(response.status_code, 400, response.text)
         self.assertEqual(len(self.requests), 4)  # Two ASR chunks, listening and one planning call.
 
     def test_mv_strategy_selection_persists_per_version(self):
         body = {"duration": 1, "max_shot": 1, "instruction": "",
-                "images": ["data:image/png;base64,iVBORw0KGgo="],
+                "images": [png_uri()],
                 "pcm": base64.b64encode(bytes(32000)).decode()}
         with TestClient(create_app(self.config_path, start_worker=False), headers={"X-VideoReplicator":"1"}) as web:
             classic = web.post("/api/mv/storyboard", json={**body, "strategy":"classic"}).json()
@@ -307,7 +308,7 @@ class WorkflowTest(unittest.TestCase):
             self.assertEqual(web.get(path + "?version=1").json()["snapshot"]["strategy"], "classic")
 
     def test_mv_direction_uses_saved_music_and_current_draft_without_saving_a_version(self):
-        image = "data:image/png;base64,iVBORw0KGgo="
+        image = png_uri()
         with TestClient(create_app(self.config_path, start_worker=False), headers={"X-VideoReplicator":"1"}) as web:
             body = {"duration":1, "max_shot":1, "instruction":"原先的创作方向", "strategy":"classic",
                     "images":[image], "pcm":base64.b64encode(bytes(32000)).decode()}
@@ -339,7 +340,7 @@ class WorkflowTest(unittest.TestCase):
     def test_failed_mv_calls_survive_restart_without_a_record(self):
         self.fail_status = 401
         body = {"duration": 1, "max_shot": 1, "instruction": "",
-                "images": ["data:image/png;base64,iVBORw0KGgo="],
+                "images": [png_uri()],
                 "pcm": base64.b64encode(bytes(32000)).decode()}
         with TestClient(create_app(self.config_path, start_worker=False)) as web:
             failed = web.post("/api/mv/storyboard", headers={"X-VideoReplicator": "1"}, json=body)
@@ -371,7 +372,7 @@ class WorkflowTest(unittest.TestCase):
                 app.state.service.store.update_job(job.json()["id"], status="failed")
                 self.assertEqual(other.post(endpoint, **payload).status_code, 202)
             self.assertEqual(len(list((self.config.data / "uploads").glob("*.bin"))), 2)
-            body = {"duration":2, "max_shot":1, "images":["data:image/png;base64,AAAA"],
+            body = {"duration":2, "max_shot":1, "images":[png_uri()],
                     "pcm":"AAAA", "instruction":""}
             entered, release = Event(), Event()
             def generate(*args, **kwargs):
@@ -396,7 +397,7 @@ class WorkflowTest(unittest.TestCase):
 
     def test_mv_version_concurrent_tabs_and_recovery(self):
         app = create_app(self.config_path, start_worker=False)
-        body = {"duration": 2, "max_shot": 1, "images": ["data:image/png;base64,AAAA"],
+        body = {"duration": 2, "max_shot": 1, "images": [png_uri()],
                 "pcm": "AAAA", "instruction": ""}
         headers = {"X-VideoReplicator": "1", "X-MV-Previous": ""}
         clips = [{"prompt": "example", "start": 0, "end": 2, "picture": 1}]
@@ -436,7 +437,7 @@ class WorkflowTest(unittest.TestCase):
     def test_mv_record_versions_survive_reopen_and_delete_together(self):
         app = create_app(self.config_path, start_worker=False)
         body = {"duration": 2, "max_shot": 1, "instruction": "first",
-                "images": ["data:image/png;base64,iVBORw0KGgo="],
+                "images": [png_uri()],
                 "pcm": base64.b64encode(bytes(64000)).decode(), "song_name": "音乐.wav"}
         headers = {"X-VideoReplicator": "1"}
         with TestClient(app, headers=headers) as web:

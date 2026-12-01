@@ -132,6 +132,8 @@ Chat Completions 模式默认传裸 Base64；若中转要求 `data:audio/wav;bas
 | MV 先规划切镜、视觉模型规划 | `mv-cut-plan.txt` 生成切镜计划，`mv-h3-prompt.txt` 按锁定的计划写逐镜提示词。程序把原曲音乐落点换算成镜内秒数 |
 | MV 单镜改写与素材说明 | `mv-shot-rewrite.txt` 改写当前镜头，`picture.txt` 标注参考图 |
 | MV 听感 | `music-listening.txt` 提供给 Gemini 分析歌曲 |
+| MV 制作 V2 剧本与参考图描述 | `mv-script.txt` 定义剧本创作要求，`mv-ref-description.txt` 定义参考图的主体分类和静态画面描述 |
+| MV 制作 V2 参考图构图 | `mv-ref-human.txt`、`mv-ref-creature.txt`、`mv-ref-ensemble.txt`、`mv-ref-environment.txt`、`mv-ref-scene.txt`、`mv-ref-object.txt` 分别用于单人、生物、多人组合、空景、人物与环境全景、道具；`{ratio}` 为画幅比例 |
 | 故事分镜的 H3 输出格式 | `h3-clip.txt` 组织整段，`h3-shot.txt` 格式化单镜，`h3-cut.txt` 格式化切镜时间，`h3-reference.txt` 标注视频生成请求中的参考图 |
 | 告知模型所需的 JSON 结构 | `json-schema.txt`；程序将当前任务的结构定义填入 `{schema}` |
 
@@ -169,7 +171,7 @@ Chat Completions 模式默认传裸 Base64；若中转要求 `data:audio/wav;bas
 
 从分镜目录选择镜头，查看原曲区间、提示词、参考图和历史成片。在生成对话框可切换参数来源、改写提示词、替换参考图及设置首尾帧。提示词菜单里的「设为本镜默认内容」保存后续生成使用的输入。历史成片可预览、选用、下载，或从更多操作打开对应的调用记录。
 
-单镜和批量均可选择 `h3`（默认，6 步）或 `pi-H3`（pi-Flow，4 步）。批次中的新任务沿用该批次选择的模型。单镜和批量支持 240p 至 1080p 的预设分辨率，默认 720p。比例可选自适应、16:9、3:2、4:3、1:1、3:4、2:3、9:16 或 21:9。服务将对应原曲区间截成 WAV，连同提示词和参考素材发给 `/v1/h3/music-video/jobs`。编码后的请求最多 32 MiB，成功下载的 MP4 存在本地任务目录。
+单镜和批量默认使用 `pi-H3`（pi-Flow，4 步），去闪烁默认关闭。也可选择 `h3`（6 步）或手动开启去闪烁。批次中的新任务沿用该批次选择的模型。单镜和批量支持 240p 至 1080p 的预设分辨率，默认 720p。比例可选自适应、16:9、3:2、4:3、1:1、3:4、2:3、9:16 或 21:9。服务将对应原曲区间截成 WAV，连同提示词和参考素材发给 `/v1/h3/music-video/jobs`。编码后的请求最多 32 MiB，成功下载的 MP4 存在本地任务目录。
 
 生成弹窗可为当前镜头添加或替换 PNG、JPEG、WebP 参考图，每镜最多 9 个普通参考图位。展开参考图后可移除或恢复图片，至少保留一张普通参考图参与生成。页面保留图号，提示词引用已移除的图时会提示修正，也可用「改写」清理相关描述。视频提交按实际发送图片的顺序转换引用编号。通过「设为本镜默认内容」可将改动用于后续单镜和批量生成，已有成片继续使用各自的输入快照。
 
@@ -303,6 +305,8 @@ python -m unittest discover -s tests -v
 ```
 
 测试使用临时 SQLite、本地合成媒体、真实 FFmpeg 和模拟 HTTP 模型调用。覆盖普通视频流程、三种 ASR 协议、原轮继续和快照、MV 版本与批量恢复、超分、连看导出、调用日志、API / SQLite 契约和删除回滚。
+
+维护导演台及资产库时，可先分别运行 `python -m unittest discover -s tests -p test_mv2.py` 和 `python -m unittest discover -s tests -p test_catalog.py`。浏览器用例还验证资产库筛选后点击的是当前结果，以及剧本连续补图时使用的是上一步返回的项目版本。
 
 当前已在 Windows + Python 3.12 上验证；代码采用跨平台路径、进程锁和子进程调用，macOS/Linux 的实机验证尚未执行。中转服务的实际视频/音频支持与模型输出质量，需要填写真实配置后验证。
 

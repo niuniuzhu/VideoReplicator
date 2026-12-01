@@ -7,11 +7,49 @@ from pydantic import BaseModel
 
 
 class MVOutputOptions(BaseModel):
-    model: Literal["h3", "pi-H3"] = "h3"
-    deflicker: bool = True
+    model: Literal["h3", "pi-H3"] = "pi-H3"
+    deflicker: bool = False
     resolution: Literal["240p", "360p", "416p", "480p", "540p", "640p", "720p",
                         "768p", "832p", "928p", "1024p", "1080p"] = "720p"
     ratio: Literal["adaptive", "16:9", "3:2", "4:3", "1:1", "3:4", "2:3", "9:16", "21:9"] = "adaptive"
+
+
+VOCAL_PREFIX = "画内演唱（镜内时间）："
+VOCAL_SUFFIX = "。只在指定时段由对应人物同步口型。"
+OFFSCREEN_VOCALS = "本镜无画内演唱，人物不随歌词对口型。"
+
+
+def vocal_footer(spans):
+    if not spans:
+        return OFFSCREEN_VOCALS
+    parts = [f"{Decimal(str(span.start)).normalize():f}–{Decimal(str(span.end)).normalize():f} 秒由{span.singer}演唱" for span in spans]
+    return VOCAL_PREFIX + "；".join(parts) + VOCAL_SUFFIX
+
+
+def sync_vocal_revision(clip, prompt):
+    plan = clip.get("plan")
+    if plan is None:
+        return
+    footer = prompt.strip().splitlines()[-1]
+    if footer == OFFSCREEN_VOCALS:
+        plan["singing"] = []
+    elif footer.startswith(VOCAL_PREFIX):
+        duration = Decimal(str(clip["end"])) - Decimal(str(clip["start"]))
+        spans = []
+        if not footer.endswith(VOCAL_SUFFIX):
+            raise ValueError("镜内演唱时段格式无效")
+        for part in footer[len(VOCAL_PREFIX):-len(VOCAL_SUFFIX)].split("；"):
+            match = re.fullmatch(r"(\d+(?:\.\d+)?)–(\d+(?:\.\d+)?) 秒由(.+)演唱", part)
+            if not match:
+                raise ValueError("镜内演唱时段格式无效")
+            a, b, singer = match.groups()
+            if not singer.strip() or not 0 <= Decimal(a) < Decimal(b) <= duration:
+                raise ValueError("镜内演唱时段超出原曲或格式无效")
+            spans.append(dict(start=float(a), end=float(b), singer=singer))
+        plan["singing"] = spans
+    else:
+        # A free-text edit or a restored legacy revision has no structured schedule.
+        plan.pop("singing", None)
 
 
 def get_clip(board, index):

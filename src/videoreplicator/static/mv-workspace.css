@@ -60,7 +60,7 @@
 .mv-workspace-page #mv-back-to-shots, .mv-workspace-page #mv-output [data-video-preview],
 .mv-workspace-page #mv-output article:not([data-has-video=true]) .mv-desk-player,
 .mv-workspace-page #mv-output article[data-sequencing] .mv-desk-player,
-.mv-workspace-page #mv-output article[data-has-video=true] .mv-desk-excerpt { display:none; }
+.mv-workspace-page #mv-output article[data-has-video=true]:not(:has(.studio-inline-prompt,[data-prompt-disclosure][aria-expanded=true])) .mv-desk-excerpt { display:none; }
 .mv-workspace-page #mv-output .clip-output-row > [data-results]:not([hidden]) { display:grid; grid-template-columns:minmax(0,1fr); align-items:start; gap:var(--space-2); }
 .mv-workspace-page #mv-output .clip-output-row [data-results] > * { grid-column:1; grid-row:auto; }
 .mv-desk-player { width:100%; }
@@ -108,7 +108,6 @@
 .mv-desk-excerpt { margin:0; line-height:1.65; overflow-wrap:anywhere; }
 .mv-workspace-page #mv-output .mv-take-picker { flex-wrap:wrap; }
 .mv-desk-excerpt:has(~ *) { display:block; }
-.mv-workspace-page article:has([data-prompt-disclosure][aria-expanded=true]) .mv-desk-excerpt { display:none; }
 .mv-desk .mv-shot-tray { margin:0; }
 .mv-inline-sequence #sequence-strip > div:has(.sequence-choice-trigger) { flex-basis:10rem; }
 .mv-inline-sequence #sequence-strip .sequence-choice-trigger { display:block; margin-top:var(--space-1); text-align:center; font-size:var(--text-label); }
@@ -208,3 +207,14 @@
 .listening-report { padding:var(--card-padding); background:var(--surface-subtle); }
 .listening-report p { margin-block:var(--space-1); }
 .listening-report h4 { margin-block:var(--space-4) var(--space-1); }
+
+#mv-output article:has(.mv-pending-preview:not([hidden])) :is([data-empty-version],.mv-desk-excerpt,.mv-history-actions) { display:none }
+#mv-output .mv-pending-preview:not([hidden]) { display:flex; gap:var(--space-4); align-items:flex-start; padding-block:var(--space-2) }
+.mv-pending-preview img { width:clamp(5rem,24%,12rem); max-height:14rem; object-fit:contain; border-radius:var(--radius-control); background:var(--surface-subtle) }
+.mv-pending-preview div { flex:1; min-width:0 }
+.mv-pending-preview h4 { margin:0 0 var(--space-2); color:var(--muted); font-size:var(--text-label) }
+.mv-pending-preview p { margin:0; white-space:pre-wrap; overflow-wrap:anywhere; line-height:var(--line-prose); max-width:76ch }
+@container mv-shot (max-width:30rem) {
+  #mv-output .mv-pending-preview:not([hidden]) { display:flow-root }
+  .mv-pending-preview img { float:inline-start; width:auto; max-width:36%; max-height:9rem; margin:0 var(--space-3) var(--space-2) 0 }
+}

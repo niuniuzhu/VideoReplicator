@@ -1,7 +1,17 @@
+export async function readBatchProgress(board, options) {
+  const item=board.run?.items.find(row=>row.state==="running" && row.job);
+  if(item){
+    try {
+      const response=await fetch("/api/jobs/"+encodeURIComponent(item.job),options);
+      if(response.ok)item.progress=(await response.json()).progress;
+    } catch { /* Keep the queue summary available during a polling failure. */ }
+  }
+  return board;
+}
+
 const drafts = new Map();
 
-export function openBatch(owner, version) {
-  const trigger = document.getElementById("mv-batch");
+export function openBatch(owner, version, trigger = document.getElementById("mv-batch"), onState) {
   const hash = location.hash;
   const dialog = document.getElementById("mv-batch-template").content.firstElementChild.cloneNode(true);
   const $ = name => dialog.querySelector("[data-" + name + "]");
@@ -50,7 +60,7 @@ export function openBatch(owner, version) {
     const finished = items.filter(s => s.state === "done").length;
     $("summary").textContent = editing ? count + " 镜待生成 · " + (choices.length-count) + " 镜跳过" :
       (board.state === "failed" ? "队列已暂停" : board.state === "done" ? "队列已完成" : "队列执行中") +
-      " · 已生成 " + finished + "/" + count + (current >= 0 ? " · 分镜 " + (current+1) : "");
+      " · 已生成 " + finished + "/" + count + (current >= 0 ? " · 分镜 " + (current+1) + (items[current].progress?" · "+items[current].progress:"") : "");
     $("action").textContent = editing ? `生成 ${count} 段视频` : board.state === "failed" ? "从当前镜继续" : board.state === "done" ? "新建队列" :
       items[current]?.state === "waiting_source" ? "等待上一镜…" : "生成中…";
     $("action").disabled = busy || (editing ? !count : board.state === "running");
@@ -92,10 +102,10 @@ export function openBatch(owner, version) {
     $("reset").textContent = editing ? "重置选择" : "重新配置队列";
     $("project").textContent = board.name + " · 分镜方案 V" + version;
     $("output").hidden = false;
-    $("model").value = board.run?.model ?? "h3";
+    $("model").value = board.run?.model ?? (board.run ? "h3" : "pi-H3");
     $("resolution").value = board.run?.resolution || "720p";
     $("ratio").value = board.run?.ratio || "adaptive";
-    $("deflicker").value = String(board.run?.deflicker ?? true);
+    $("deflicker").value = String(board.run?.deflicker ?? Boolean(board.run));
     $("motion-hint").hidden = !editing || board.shots.length < 2;
     shots.replaceChildren(...board.shots.map((shot, i) => {
       const row = shotTemplate.cloneNode(true);
@@ -128,6 +138,7 @@ export function openBatch(owner, version) {
     summary();
   }
   function load(data) {
+    onState?.(data);
     const opening = !board;
     board = data;
     const saved = drafts.get(draftKey);
@@ -137,6 +148,10 @@ export function openBatch(owner, version) {
     else if (board.run) {editing = false; choices = board.run.items;}
     else draft();
     render();
+    if(opening && !editing){
+      const index=choices.findIndex(row=>["running","failed","waiting_source","source_failed"].includes(row.state));
+      shots.children[index]?.scrollIntoView({block:"nearest"});
+    }
     if (restore) {
       $("model").value = saved.model ?? "h3";
       $("resolution").value = saved.resolution;
@@ -145,7 +160,7 @@ export function openBatch(owner, version) {
     }
   }
   async function refresh() {
-    try {load(await request());}
+    try {const data=await readBatchProgress(await request());if(dialog.open)load(data);}
     catch (e) {feedback(e.message);}
     if (dialog.open && (!board || board.state === "running")) timer = setTimeout(refresh,2000);
   }

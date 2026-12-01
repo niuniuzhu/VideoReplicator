@@ -169,7 +169,7 @@ function sequenceMediaChoice(candidates, remembered) {
     || candidates.find(item => item.id === item.preferred) || candidates[0];
 }
 
-function showClipSequence(ids, initial, title = "分镜", histories = [], storageKey = "", inlineHost = null) {
+function showClipSequence(ids, initial, title = "分镜", histories = [], storageKey = "", inlineHost = null, shotUrl) {
   if (!ids[initial]) return;
   const workspace = inlineHost?.closest(".mv-desk");
   const firstTile = workspace ? 0 : initial;
@@ -304,7 +304,14 @@ function showClipSequence(ids, initial, title = "分镜", histories = [], storag
     range.replaceChildren(...ids.slice(start, end + 1).map((_, offset) =>
       new Option("分镜 " + (start + offset + 1), start + offset)));
     range.value = String(end);
-    $("sequence-limit").textContent = end < ids.length - 1 ? "分镜 " + (end + 2) + " 尚无成片，连看到上一镜结束。" : "";
+    const note=$("sequence-limit");
+    note.textContent = end < ids.length - 1 ? "分镜 " + (end + 2) + " 尚无成片，连看到上一镜结束。" : "";
+    if(shotUrl && end+1<ids.length){
+      const link=document.createElement("a");
+      link.href=shotUrl(end+1);
+      link.textContent="去制作镜 "+(end+2);
+      note.append(" ",link);
+    }
   }
   setPlaybackRange(initial);
   const optionsDialog = $("sequence-options-dialog");

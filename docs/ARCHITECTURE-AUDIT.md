@@ -1,6 +1,6 @@
 # VideoReplicator 架构与数据归属
 
-2026-11-18 · 依据当前工作区源码和接口契约整理。安装、配置和界面操作见 [README](../README.md)。
+2026-11-29 · 依据当前工作区源码和接口契约整理。安装、配置和界面操作见 [README](../README.md)。
 
 ## 运行结构
 
@@ -27,6 +27,8 @@ flowchart LR
 | MV 创作 | 参考图和草稿可先生成创作方向。分镜结合歌曲、歌词、重音及可选 Gemini 听感，同步完成计划和编写 | 制作记录、分镜方案、原曲与图像素材、分镜提示词及同步操作轨迹 |
 | MV 单镜和批量 | 单镜打包对应音频区间、参考图、提示词及可选首尾帧。延长末镜时分别保留歌曲区间和画面总时长。批量按镜号依次提交相同类型的 H3 视频任务 | 每次提交的镜头输入快照、成片、批量计划、失败和继续查询信息 |
 | MV 超分和连看 | ReCaVSR 任务从已下载原片生成。前端分别维护所看版本和使用的画质，接点及合并导出读取选定成片 | 超分任务及 MP4、成片的默认连看画质、浏览器保存的当前方案选择 |
+| MV 导演台 | 上传歌曲、分析听感、另存剧本、按剧本选图和生成分镜。进入拍摄工作区时按需建立对应版本的 MV 快照 | `mv2/<项目 ID>/project.json`、项目音频，以及 SQLite 中供拍摄和审片使用的版本记录 |
+| 资产库 | 按图片内容去重，保存来源与引用关系。历史同步按导演台图片、旧 MV 媒体、故事资产的顺序导入 | `pictures`、`picture_sources` 和 `mv2/assets/` 下的图片及来源元数据 |
 
 <a id="task-lifecycle"></a>
 
@@ -58,7 +60,9 @@ flowchart LR
 | 模块 | 主要职责 |
 | --- | --- |
 | `cli.py`、`__main__.py`、`config.py`、`defaults/` | CLI、应用初始化、TOML、环境变量和提示词 |
-| `web.py` | HTTP 路由、请求校验、同源保护、响应头、OpenAPI、文件和流式响应 |
+| `web.py`、`web_library.py` | 前者装配 FastAPI、同源保护、MV 制作和成片导出。后者注册视频库、分析、故事、调用记录及任务接口 |
+| `mv2.py`、`mv2_projects.py` | 导演台中的听感、剧本、参考图和分镜操作。项目文件模块负责排他锁、版本校验、旧槽位归属和旧参考图兼容 |
+| `catalog.py` | 资产去重、内容校验、来源关联、缺失检测与历史导入。导入旧 MV 媒体时，首次遇到待导入记录才读取快照中的图片名称 |
 | `service.py`、`storage.py` | worker、导入/分析/故事/资产编排、事务、历史迁移、任务领取、回滚和日志读取入口 |
 | `schema.py`、`partition.py`、`transcripts.py` | 模型结果结构、普通分镜时间轴校验与完整镜头分组、ASR 文本与时间归一化 |
 | `models.py`、`assets.py` | 结构化模型、ASR 和图像调用，资产生成、场景机位和候选图编辑 |
@@ -66,13 +70,26 @@ flowchart LR
 | `mv_records.py`、`mv_batch.py`、`music_listening.py` | MV 版本、素材和操作记录，批量队列推进，按原曲哈希缓存并版本化听感 |
 | `video_generation.py`、`media.py` | Pika、H3、ReCaVSR 请求及远端任务推进，FFmpeg/ffprobe 封面、音轨、首尾帧、接点和 MP4 导出 |
 | `call_log.py`、`call_index.py`、`_win_file_versions.py` | 脱敏日志及摘要、全局增量索引、Windows 文件版本读取 |
-| `static/index.html`、`app.js`、`theme.js` | 页面入口、路由、请求和公共交互、主题同步 |
+| `static/index.html`、`ui.js`、`app.js`、`theme.js` | HTML 先装载公共 DOM、转义、时间和文件读取函数，再装载依赖这些函数的视图。应用入口负责路由、请求和轮询，主题脚本在首屏绘制前执行 |
+| `static/catalog.js`、`catalog.css` | 资产浏览、搜索、详情与选图对话框。列表刷新完成后，点击事件使用当前已显示的数据 |
+| `static/mv2.js`、`mv2-script.js`、`mv2-forms.js` | 导演台项目导航、页面装配和歌曲播放，剧本编辑与版本草稿，共用表单控件 |
+| `static/mv2-refs.js`、`mv2-slot-actions.js`、`mv2-slot-drag.js` | 用图页渲染详情和槽位列表。槽位操作模块处理弹窗、上传、生图草稿、选图、移除与排序保存。指针拖放和键盘排序共用同一个保存与焦点恢复流程 |
+| `static/mv2-board.js`、`mv2-board-form.js`、`mv2-queues.js` | 拍摄与审片负责装配版本工作区。首版页面和新版抽屉共用表单的参考图预选、校验和提交。项目队列模块负责批量状态提示与清理 |
 | `static/storyboard.js`、`assets.js`、`candidate-edit.js` | 故事工作区、选择资产、候选图浏览和编辑 |
 | `static/mv.js`、`mv-results.js`、`mv-workspace.js`、`mv-tasks.js` | MV 草稿和版本、单镜页面、分镜目录与切换、任务刷新和跨页签状态同步 |
-| `static/mv-editor.js`、`mv-board-image.js`、`mv-batch.js`、`mv-upscale.js`、`media-player.js` | 生成设置和帧选择、整版换图、批量对话框、超分控制、播放器及连看 |
+| `static/mv-clip-card.js`、`mv-clip-playback.js` | 每镜装配卡片、提示词和控件。播放模块管理单镜与连看切换、原曲试听、附属面板和关闭后焦点恢复 |
+| `static/mv-clip-takes.js`、`mv-clip-jobs.js` | 成片版本模块负责选用、删除，以及所选版本的画质、详情和输入快照。任务模块显示生成进度，按选中的任务继续查询或取消。需要重新生成时打开生成设置，确认提交由 `mv-editor.js` 负责 |
+| `static/mv-editor.js`、`mv-board-image.js`、`mv-batch.js`、`mv-upscale.js`、`media-player.js` | 生成设置弹窗装配、控件状态与确认提交，整版换图、批量对话框、超分控制、播放器及连看 |
+| `static/mv-prompt-rewrite.js`、`mv-prompt-history.js` | 改写模块跟踪本镜请求、轮询结果、关闭后的卡片反馈和重新打开时的草稿归属。提示词历史模块处理载入、撤销、修订选择和保存本镜默认内容 |
+| `static/mv-editor-source.js`、`mv-editor-references.js` | 生成弹窗的来源模块恢复本地提示词草稿、处理切版确认并载入种子、首尾帧与生成参数。参考图模块维护槽位、替换和排除项，负责图号校验和组装图片请求字段。拍摄和审片共用 `mv-editor.js` 中的确认提交处理函数 |
+| `static/mv-frame-picker.js`、`mv-frame-library.js` | 首帧、尾帧槽位各自管理上传、相邻镜头推荐和选中状态。参数来源切换时按保存值恢复两帧及延续运镜。历史选帧页负责按分镜版本和镜号浏览成片、重试读取及返回。改写和视频生成各用自己的帧参数转换函数 |
 | `static/tokens.css`、`style.css`、`mv*.css`、`docs.css` | 设计令牌、共享组件、MV 工作台与批量布局、API 文档主题 |
 
 `pyproject.toml` 将 Python 模块、默认配置、包内提示词和静态资源一并打包。启动脚本使用平台对应的进程管理方式。前端经典脚本共享公共请求和 DOM 函数，MV 功能在原生模块中分工，装载顺序仍由 HTML 入口决定。
+
+导演台切镜使用 `history.replaceState` 记录镜号。拍摄和审片在同一分镜工作区内继续接收视频与操作状态。切换页面或重新加载项目时，入口使旧渲染失效，清理队列定时器并中止未完成的队列读取。队列提示在审片页移到制作设置中，仍由同一个项目页管理。
+
+单个分镜的订阅由 `mv-tasks.js` 管理。操作状态每 2 秒读取一次，视频任务每 3 秒读取一次，各自只处理最新请求的响应。焦点恢复、页签重新可见或收到本记录的跨页签通知时立即刷新。订阅停止后，晚到响应不能更新界面或重启定时器。`mv-results.js` 负责把操作状态应用到按钮和镜头卡片，并协调工作区快照与换图结果。
 
 <a id="call-index-read-path"></a>
 

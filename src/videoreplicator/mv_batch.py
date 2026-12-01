@@ -165,7 +165,7 @@ def advance_batches(store, config):
     for row in rows:
         owner, version = row["owner"], row["version"]
         plan = json.loads(row["plan"])
-        output = MVOutputOptions.model_validate(plan).model_dump()
+        output = MVOutputOptions.model_validate({"model": "h3", "deflicker": True, **plan}).model_dump()
         state = "done"
         for index, item in enumerate(plan["items"]):
             if item["state"] in ("done", "skipped"):

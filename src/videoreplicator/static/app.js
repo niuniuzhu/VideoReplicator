@@ -1,28 +1,5 @@
 const isActiveJob = (job) => ["queued", "running"].includes(job.status);
 
-// One replaceable listener per dynamic container; handlers capture its current render.
-function delegateClicks(container, handlers) {
-  container.onclick = (event) => {
-    const button = event.target.closest("button");
-    if (!button || button.disabled || !container.contains(button)) return;
-    for (const [selector, handler] of Object.entries(handlers)) {
-      if (button.matches(selector)) {
-        handler(button);
-        return;
-      }
-    }
-  };
-}
-
-const $ = (id) => document.getElementById(id);
-const esc = (v) =>
-  String(v ?? "").replace(
-    /[&<>"']/g,
-    (c) =>
-      ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[
-        c
-      ],
-  );
 const icon = (name) => `<svg aria-hidden="true"><use href="#i-${name}"/></svg>`;
 const date = (v, detailed = false) =>
   new Date(v).toLocaleString("zh-CN", {
@@ -33,8 +10,6 @@ const date = (v, detailed = false) =>
     minute: "2-digit",
     second: detailed ? "2-digit" : undefined,
   });
-const time = (v) =>
-  `${Math.floor(v / 60)}:${String(Math.floor(v % 60)).padStart(2, "0")}`;
 const names = {
   not_started: "待分析",
   queued: "等待中",
@@ -478,6 +453,15 @@ for (const menu of moreMenus) {
   });
 }
 $("retry-detail").onclick = () => route();
+function viewForHash(hash, videoId) {
+  if (videoId) return "detail";
+  if (hash === "catalog") return "catalog";
+  if (hash === "mv-studio" || hash.startsWith("mv-studio/")) return "mv2";
+  if (hash === "mv" || hash.startsWith("mv/")) return "mv";
+  if (hash === "calls" || hash.startsWith("calls?")) return "calls";
+  return "library";
+}
+
 async function route() {
   const generation = ++state.version;
   const hash = location.hash.slice(1);
@@ -486,13 +470,14 @@ async function route() {
     : null;
   const leavingDetail = state.view === "detail";
   const previousView = state.view;
-  state.view = videoId ? "detail" : hash === "mv" || hash.startsWith("mv/") ? "mv" : (hash === "calls" || hash.startsWith("calls?")) ? "calls" : "library";
+  if (previousView === "mv2") document.dispatchEvent(new Event("mv2-leave-workspace"));
+  state.view = viewForHash(hash, videoId);
   if (state.view !== previousView && !noticeBox.classList.contains("error")) {
     clearTimeout(noticeTimer);
     noticeBox.hidden = true;
     noticeBox.textContent = "";
   }
-  const titles = { library: "视频库", mv: "MV 制作", detail: "视频分析", calls: "模型调用记录" };
+  const titles = { catalog:"资产库", mv2: "MV 导演台", library: "视频库", mv: "MV 制作", detail: "视频分析", calls: "模型调用记录" };
   document.title = titles[state.view] + " · VideoReplicator";
   for (const view of Object.keys(titles)) {
     $(view + "-view").hidden = state.view !== view;
@@ -511,7 +496,7 @@ async function route() {
     delete $("round-select").dataset.options;
     $("toggle-overview").setAttribute("aria-expanded", "false");
   }
-  const activeSection = state.view === "detail" ? "library" : state.view;
+  const activeSection = state.view === "detail" ? "library" : state.view === "mv2" ? "mv-studio" : state.view;
   for (const link of document.querySelectorAll(".nav-link")) {
     const active = link.hash === "#" + activeSection;
     link.classList.toggle("active", active);
@@ -524,6 +509,8 @@ async function route() {
   try {
     if (leavingDetail && typeof setRewriteAnalysis === "function") setRewriteAnalysis(null);
     if (state.view === "library") await refreshLibrary();
+    else if (state.view === "catalog") await AssetLibrary.page();
+    else if (state.view === "mv2") await (await import("/static/mv2.js")).open(hash);
     else if (state.view === "mv") await window.openMVView(hash);
     else if (state.view === "calls") {
       const params = new URLSearchParams(hash.split("?")[1]);

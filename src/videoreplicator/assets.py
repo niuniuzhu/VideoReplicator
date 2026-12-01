@@ -24,7 +24,7 @@ def _reference_images(store, request, views, body, max_mb, template):
     files = []
     for earlier in range(request["view_index"]):
         ref = store.get(request["selected_images"][image_key(request["asset_index"], earlier)], "asset")
-        path = store.resolve(ref["path"])
+        path = store.asset_path(ref)
         if path.stat().st_size > max_mb * 1024 * 1024:
             raise ValueError("场景参考图超过模型文件大小上限")
         files.append(("image[]", (f"view-{earlier+1}.png", path.read_bytes(), "image/png")))
@@ -33,7 +33,7 @@ def _reference_images(store, request, views, body, max_mb, template):
 
 
 def _edit_files(store, request, app):
-    source = store.resolve(store.get(request["edit_source"], "asset")["path"])
+    source = store.asset_path(store.get(request["edit_source"], "asset"))
     if source.stat().st_size > app.max_model_file_mb * 1024 * 1024:
         raise ValueError("候选图超过模型文件大小上限")
     files = [("image", ("source.png", source.read_bytes(), "image/png"))]

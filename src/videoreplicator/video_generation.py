@@ -14,6 +14,7 @@ import wave
 
 import httpx
 
+from .config import PromptFiles
 from . import media
 from .call_log import log_value, start_call, write_call
 from .mv_clip import legacy_clip_inputs, validate_ending, validate_excluded_images, validate_prompt
@@ -37,7 +38,7 @@ def build_request(store, board, index, config):
         image = store.get(image_id, "asset")
         if image["parent_id"] != story["id"]:
             raise ValueError("参考图不属于当前故事")
-        path = store.resolve(image["path"])
+        path = store.asset_path(image)
         raw_size += path.stat().st_size
         if raw_size > MAX_BYTES:
             raise ValueError("参考图原始大小合计超过 32 MiB")
@@ -94,7 +95,7 @@ def mv_song_excerpt(data, start, end, app, ending_seconds=0):
         return stream.getvalue()
 
 
-def build_mv_request(store, request, app):
+def build_mv_request(store, request, app, prompts=None):
     owner = request["mv_record_id"]
     with store.connect() as con:
         row = con.execute("SELECT snapshot FROM mv_versions WHERE record_id=? AND number=?",
@@ -121,6 +122,8 @@ def build_mv_request(store, request, app):
         if prefix and (Decimal(prefix[1]), Decimal(prefix[2])) == (Decimal(str(clip["start"])), Decimal(str(clip["end"]))):
             prompt = f"0–{duration:f}s:" + prompt[prefix.end():]
         content = [{"type": "text", "text": prompt}]
+        if "script_version" in snapshot:
+            content[0]["text"] += "\n" + (prompts or PromptFiles())["mv2-vocal-playback"]
         if ending:
             content[0]["text"] += (
                 f"\n片尾延长设置：本次总时长 {duration + ending:f} 秒。所有动作按镜内时间执行。"
@@ -136,11 +139,11 @@ def build_mv_request(store, request, app):
                 assets.append((role, request[role]))
         for kind, asset in assets:
             digest = asset["url"].rsplit("/", 1)[-1]
-            media_row = con.execute("SELECT mime, content FROM mv_media WHERE record_id=? AND digest=?",
-                                    (owner, digest)).fetchone()
-            if not media_row:
-                raise ValueError("此版本的参考素材已丢失")
-            mime, data = media_row
+            from .mv_records import get_media
+            try:
+                mime,data=get_media(store, owner, digest)
+            except KeyError as exc:
+                raise ValueError("缺失资产：请重新选择素材") from exc
             if kind == "audio_url":
                 data = mv_song_excerpt(data, clip["start"], clip["end"], app, ending)
                 mime = "audio/wav"
@@ -317,7 +320,7 @@ def _submit_video(client, store, job, config, folder):
         payload = {"model": "ReCaVSR", "source_video": request["upscale_of"], "scale": request["scale"]}
     elif "mv_record_id" in request:
         endpoint = "v1/h3/music-video/jobs"
-        body = build_mv_request(store, request, config.app)
+        body = build_mv_request(store, request, config.app, config.prompts)
         payload = json.loads(body)
     else:
         endpoint = "v1/pika/ref2va-firstlast/jobs"
