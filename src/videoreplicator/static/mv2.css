@@ -321,13 +321,15 @@ dialog.studio-board-drawer { inset:0 0 0 auto; margin:0; padding:0; width:min(32
 .studio-create { max-width:32rem; margin-bottom:var(--space-4); padding:var(--card-padding); background:var(--card); border:1px solid var(--line); border-radius:var(--radius) }
 #mv2-view .studio-create form { padding:0 }
 .studio-list-head, .v2-list article a { display:grid; grid-template-columns:minmax(0,2fr) 7rem 10rem 10rem; gap:var(--space-4); align-items:center; padding-inline:var(--space-3) }
+.studio-list-head { grid-template-columns:minmax(0,2fr) 7rem 10rem 10rem calc(var(--control-height) + var(--space-2)) }
+.v2-list article { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; padding-inline-end:var(--space-2); border-bottom:1px solid var(--line) }
+.v2-list article:last-child { border-bottom:0 }
+.v2-list article:hover { background:var(--hover-bg) }
 .studio-list-head { height:32px; border:1px solid var(--line); border-bottom:0; border-radius:var(--radius) var(--radius) 0 0; background:var(--bg); color:var(--faint); font-size:var(--text-small) }
 .studio-list-head + .v2-list { border-radius:0 0 var(--radius) var(--radius) }
 .v2-list { background:var(--card); border:1px solid var(--line); border-radius:var(--radius); overflow:hidden }
 .v2-list:not(:has(article)) { border:0; background:none }
-.v2-list article a { min-height:52px; padding-block:var(--space-2); border-bottom:1px solid var(--line); color:var(--ink); text-decoration:none }
-.v2-list article:last-child a { border-bottom:0 }
-.v2-list article a:hover { background:var(--hover-bg) }
+.v2-list article a { min-height:52px; padding-block:var(--space-2); color:var(--ink); text-decoration:none }
 .studio-list-name { display:grid; min-width:0 }
 #mv2-view .studio-list-name strong { font-size:var(--text-body); font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
 #mv2-view .studio-list-name span { color:var(--faint); font-size:var(--text-small) }

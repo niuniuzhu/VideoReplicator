@@ -92,16 +92,27 @@ async function showProjectList(current) {
   const createForm = `<form id="create"><label>项目名称<input required name="name" maxlength="255"></label>${submit("创建项目")}</form>`;
   const labels = Object.values(steps);
   root.innerHTML=`<header class="studio-page-head"><h1>MV 导演台</h1><span class="muted">${rows.length} 个项目</span>${rows.length?`<button class="primary" id="new-project" aria-expanded="false"><svg aria-hidden="true"><use href="#i-plus"/></svg>新建项目</button>`:""}</header><div id="project-form" class="studio-create" ${rows.length?"hidden":""}>${createForm}</div>
-  ${rows.length?`<div class="studio-list-head" aria-hidden="true"><span>项目</span><span>进度</span><span>更新</span><span></span></div>`:""}<div class="v2-list">${rows.map(p=>{
+  ${rows.length?`<div class="studio-list-head" aria-hidden="true"><span>项目</span><span>进度</span><span>更新</span><span></span><span></span></div>`:""}<div class="v2-list">${rows.map(p=>{
     const resume=localStorage.getItem("mv2-step-"+p.id)||(p.stage.includes("分镜")?"board":p.stage.includes("剧本")?"script":"audio");
     const [last,version,shot]=resume.split("?")[0].split("/");
     const position=[steps[last],["board","review"].includes(last) && Number(version) && "分镜 V"+version,Number(shot) && "镜 "+shot].filter(Boolean).join(" · ");
     const progress=stageProgress(p.stage);
-    return `<article><a href="#mv-studio/${esc(p.id)}/${esc(resume)}"><span class="studio-list-name"><strong>${esc(p.name)}</strong><span>${esc(p.stage)}</span></span><span class="studio-progress" title="${esc(labels.slice(0,progress).join(" · ")||"尚未开始")}">${labels.map((label,i)=>`<i class="${i<progress?"done":i===progress?"current":""}"></i>`).join("")}</span><time>${esc(new Date(p.updated).toLocaleString("zh-CN",{hour12:false}))}</time><span class="studio-resume">继续${esc(position)} ›</span></a></article>`;
+    return `<article><a href="#mv-studio/${esc(p.id)}/${esc(resume)}"><span class="studio-list-name"><strong>${esc(p.name)}</strong><span>${esc(p.stage)}</span></span><span class="studio-progress" title="${esc(labels.slice(0,progress).join(" · ")||"尚未开始")}">${labels.map((label,i)=>`<i class="${i<progress?"done":i===progress?"current":""}"></i>`).join("")}</span><time>${esc(new Date(p.updated).toLocaleString("zh-CN",{hour12:false}))}</time><span class="studio-resume">继续${esc(position)} ›</span></a><button type="button" class="icon-button danger" data-delete-project="${esc(p.id)}" aria-label="删除项目 ${esc(p.name)}" title="删除项目"><svg aria-hidden="true"><use href="#i-trash"/></svg></button></article>`;
   }).join("")||'<p class="muted studio-empty">还没有 MV 项目。先创建一个项目，再上传歌曲开始。</p>'}</div>`;
   const toggle=root.querySelector("#new-project");
   if(toggle)toggle.onclick=()=>{const panel=root.querySelector("#project-form");panel.hidden=!panel.hidden;toggle.setAttribute("aria-expanded",String(!panel.hidden));if(!panel.hidden)panel.querySelector("input").focus();};
   bind("create",async f=>{const p=await api("projects",{name:f.get("name")});if(current())location.hash="mv-studio/"+p.id+"/audio";});
+  root.querySelector(".v2-list").onclick=event=>{
+    const button=event.target.closest("[data-delete-project]");
+    const p=button && rows.find(row=>row.id===button.dataset.deleteProject);
+    if(!p)return;
+    confirmDelete("删除 MV 项目",`删除「${p.name}」及其歌曲、听感、剧本、参考图槽位、分镜版本、批量计划和已生成的成片？资产库里的图片会保留。此操作不可撤销。`,async()=>{
+      const result=await api("projects/"+p.id,undefined,"DELETE");
+      try{localStorage.removeItem("mv2-step-"+p.id);}catch{}
+      if(current())await showProjectList(current);
+      return {...result,message:"已删除项目「"+p.name+"」。"};
+    });
+  };
 }
 // Top-level listening cues ("00:00–00:14｜…") become waveform sections.
 function listeningSections(listening, duration) {

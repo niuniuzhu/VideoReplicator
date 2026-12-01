@@ -50,6 +50,38 @@ class ProjectListeningTest(unittest.TestCase):
             self.assertEqual(client.get(project).json()["name"], "新名称")
             self.assertEqual(client.get(projects).json()[0]["name"], "新名称")
 
+    def test_project_delete_waits_for_jobs_and_removes_workspace(self):
+        from videoreplicator.config import Config
+        from videoreplicator.storage import Store
+        with tempfile.TemporaryDirectory() as tmp:
+            config_path = initialize(Path(tmp) / "config.toml")
+            app = create_app(config_path, start_worker=False)
+            client = TestClient(app, headers={"X-VideoReplicator": "1"})
+            projects = "/api/mv2/projects"
+            doomed = client.post(projects, json={"name": "删除"}).json()
+            kept = client.post(projects, json={"name": "保留"}).json()
+            store = Store(Config(config_path).data)
+            owner = "mv2_" + doomed["id"]
+            with store.connect() as con:
+                con.execute("INSERT INTO mv_records(id,name,created_at,last_version) VALUES(?,?,?,1)",
+                            (owner, "删除", "2026-12-01"))
+            job = store.enqueue("mv_video", {"mv_record_id": owner, "version": 1})
+            folder = Path(tmp) / "data" / "mv2" / doomed["id"]
+            self.assertTrue(folder.is_dir())
+            self.assertEqual(client.delete(projects + "/" + doomed["id"]).status_code, 400)
+            self.assertTrue((folder / "project.json").exists())
+            store.update_job(job["id"], status="succeeded")
+            response = client.delete(projects + "/" + doomed["id"])
+            self.assertEqual(response.status_code, 200)
+            self.assertTrue(response.json()["deleted"])
+            self.assertFalse(folder.exists())
+            with store.connect() as con:
+                self.assertIsNone(con.execute("SELECT 1 FROM mv_records WHERE id=?", (owner,)).fetchone())
+                self.assertIsNone(con.execute("SELECT 1 FROM jobs WHERE id=?", (job["id"],)).fetchone())
+            self.assertEqual([p["id"] for p in client.get(projects).json()], [kept["id"]])
+            self.assertEqual(client.delete(projects + "/" + doomed["id"]).status_code, 404)
+            self.assertEqual(client.delete(projects + "/" + kept["id"]).status_code, 200)
+
     def test_project_listens_once_and_passes_its_report_to_board(self):
         with tempfile.TemporaryDirectory() as tmp:
             app = create_app(initialize(Path(tmp) / "config.toml"), start_worker=False)

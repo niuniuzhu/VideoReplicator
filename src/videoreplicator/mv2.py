@@ -3,6 +3,7 @@ import base64
 import io
 import json
 import re
+import shutil
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from decimal import Decimal
 from pathlib import Path
@@ -23,7 +24,7 @@ from .mv2_projects import (COMPOSITIONS, Projects, adapt_for_display, adapt_old_
                            composition_type, item, load, requested_slot_version, slot_indices)
 from .mv_clip import sync_vocal_revision, validate_prompt
 from .mv_records import uploaded_frame
-from .storage import now, read_json, write_json
+from .storage import now, process_lock, read_json, write_json
 
 
 class Name(BaseModel):
@@ -258,6 +259,27 @@ def register(app, config, catalog):
                        song=None, listening="", scripts=[], slots=[], boards=[])
         write_json(project_files.path(pid), project)
         return project
+
+    @router.delete("/projects/{pid}")
+    def delete_project(pid: UUID):
+        """Delete a director-desk project with its shooting workspace; catalog images stay."""
+        path = project_files.path(pid)
+        if not path.exists():
+            raise KeyError("项目不存在")
+        owner = "mv2_" + pid.hex
+        with process_lock(path.with_suffix(".lock")) as acquired:
+            if not acquired:
+                raise ValueError("项目正在处理另一个操作，请稍后重试")
+            with catalog.store.connect() as db:
+                has_workspace = db.execute("SELECT 1 FROM mv_records WHERE id=?", (owner,)).fetchone()
+            # Refuses while a batch, model operation or video job is still running.
+            pending = has_workspace and mv_records.delete_record(catalog.store, owner)["cleanup_pending"]
+            path.unlink()
+        try:
+            shutil.rmtree(path.parent)
+        except OSError:
+            pending = True
+        return {"deleted": True, "cleanup_pending": bool(pending)}
 
     @router.post("/projects/{pid}/name")
     def rename_project(pid: UUID, body: Name, expected: str):
