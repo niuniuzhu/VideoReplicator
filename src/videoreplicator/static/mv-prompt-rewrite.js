@@ -60,7 +60,7 @@ export function bindRewriteSession(card, board, index, {review, select, clipPath
         expected:versions.expectedEdit, prompt:initialPrompt, requirements:instructions,
         ...versions.endingParams(),
         ...picker.rewriteFrames(), ...await references.requestInputs({includeBaseline:true})
-      }, tasks.states[scope]?.trace || "");
+      }, tasks.states[scope]?.trace || "", "operations");
       if (prompt.value === initialPrompt) {
         history.loadRewrite(result.prompt);
         editorStatus.textContent = "已载入新草稿。";

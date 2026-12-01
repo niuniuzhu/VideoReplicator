@@ -108,6 +108,17 @@ async function main() {
             song:null,listening:'',slots:[],scripts:[],boards:[]}));
           return;
         }
+        const otherProject = '/api/mv2/projects/other_fixture';
+        const otherRecord = '/api/mv/records/mv2_other_fixture';
+        if (url.pathname === otherProject || url.pathname === otherProject + '/boards/1/workspace' ||
+            url.pathname === otherRecord + '/versions/1/videos' || url.pathname === otherRecord + '/operations') {
+          const data = url.pathname === otherProject ? {...directorProject, id:'other_fixture', open_batch_versions:[]} :
+            url.pathname.endsWith('/workspace') ? {id:'mv2_other_fixture', snapshot:mvVersions[0]} :
+            url.pathname.endsWith('/videos') ? [] : {};
+          res.writeHead(200, {'Content-Type':'application/json'});
+          res.end(JSON.stringify(data));
+          return;
+        }
         const scriptProjectPath = '/api/mv2/projects/script_fixture';
         if (url.pathname === scriptProjectPath + '/slots/1/move/2') {
           res.writeHead(409, {'Content-Type':'application/json'});
@@ -638,173 +649,43 @@ async function main() {
       ]});
       await cdp('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: false });
       await evaluate("location.hash='#library'"); await until("!document.getElementById('library-view').hidden");
-      await click('nav-mv');
-      await until("document.querySelector('#nav-mv[aria-current=page]') !== null");
-      assert.equal(await evaluate("document.querySelector('main > section:not([hidden])').id"), 'mv-view');
-      assert.equal(await evaluate("document.querySelector('#mv-duration, #mv-start')"), null);
-      assert.ok(await evaluate("document.getElementById('mv-image-input').multiple"));
-      if (width === 375) {
-        // Approach this wrap breakpoint from the scrollable viewport every run.
-        await cdp('Emulation.setDeviceMetricsOverride', {width, height:800, deviceScaleFactor:1, mobile:false});
-        await until('document.documentElement.scrollHeight > innerHeight');
-        await cdp('Emulation.setDeviceMetricsOverride', {width, height:900, deviceScaleFactor:1, mobile:false});
-      }
-      await capture(`mv-composer-${width}`);
-      if (width === 1440) {
-        await evaluate("const field=document.getElementById('mv-prompt'); field.value='新建草稿'; field.dispatchEvent(new Event('input'))");
-        await cdp('Page.reload');
-        await until("document.getElementById('mv-prompt')?.value === '新建草稿'");
-        await evaluate("const field=document.getElementById('mv-prompt'); field.value=''; field.dispatchEvent(new Event('input'))");
-        await evaluate("window.lockPeer=window.open(location.href, '_blank'); true", true);
-        await until("typeof window.lockPeer?.withBrowserTask === 'function'");
-        for (const [key, selector] of [['mv-new','#mv-generate'], ['import','#import-submit']]) {
-          await evaluate(`window.lockPeer.withBrowserTask('${key}', () => new Promise(done => {window.lockPeer.finishTask=done})); true`);
-          await until(`document.querySelector('${selector}').disabled`);
-          await evaluate("window.lockPeer.finishTask()");
-          await until(`!document.querySelector('${selector}').disabled`);
-        }
-        await evaluate("window.lockPeer.close()");
-        const latestList = await evaluate(`(async () => {
-          const fetchOriginal = window.fetch;
-          const pending = [];
-          window.fetch = (url, options) => url === '/api/mv/records'
-            ? new Promise(resolve => pending.push(resolve)) : fetchOriginal(url, options);
-          try {
-            const first = openMVView('mv');
-            const second = openMVView('mv');
-            pending[1](Response.json([]));
-            await second;
-            pending[0](Response.json([{id:'removed', name:'removed', versions:1, updated_at:'2026-01-01'}]));
-            await first;
-            return !document.querySelector('#mv-list [data-remove="removed"]');
-          } finally {
-            window.fetch = fetchOriginal;
-          }
-        })()`, true);
-        assert.ok(latestList, 'an older MV list response must not restore a deleted record');
-        await evaluate(`(() => {
-          const samples = 8000, wav = new ArrayBuffer(44 + samples), header = new DataView(wav);
-          const bytes = new Uint8Array(wav);
-          for (const [offset, tag] of [[0,'RIFF'],[8,'WAVEfmt '],[36,'data']])
-            bytes.set(new TextEncoder().encode(tag), offset);
-          for (const [offset, value] of [[4,36 + samples],[16,16],[24,8000],[28,8000],[40,samples]])
-            header.setUint32(offset, value, true);
-          for (const [offset, value] of [[20,1],[22,1],[32,1],[34,8]]) header.setUint16(offset,value,true);
-          bytes.fill(128,44);
-          const files = new DataTransfer(), input = document.getElementById('mv-audio-input');
-          files.items.add(new File([wav],'雨夜街口.wav',{type:'audio/wav'}));
-          input.files = files.files;
-          input.dispatchEvent(new Event('change'));
-        })()`);
-        await until("document.getElementById('mv-audio').duration === 1");
-        await click('mv-generate');
-        await until("document.activeElement.id === 'mv-add' && document.getElementById('mv-feedback').textContent.includes('至少一张参考图')");
-        await evaluate("document.getElementById('mv-audio').muted = true; document.getElementById('mv-audio').play()", true);
-        await until("document.getElementById('mv-audio').currentTime > 0");
-      }
-      await evaluate(`(() => {
-        const files = new DataTransfer();
-        const bytes = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j2ZkAAAAASUVORK5CYII='), c => c.charCodeAt(0));
-        const names = ['first.png', 'second.png'];
-        if (innerWidth === 375) for (let i = 3; i <= 9; i++) names.push(i + '.png');
-        const demo = ${JSON.stringify(referencePng)};
-        for (const [i,name] of names.entries()) {
-          const image = demo.length ? Uint8Array.from(atob(demo[i % 2]), c => c.charCodeAt(0)) : bytes;
-          files.items.add(new File([image], name, {type:'image/png'}));
-        }
-        const input = document.getElementById('mv-image-input');
-        input.files = files.files;
-        input.dispatchEvent(new Event('change'));
-      })()`);
       const mvLayout = "[...document.querySelectorAll('.mv-song,#mv-prompt,.mv-settings')].map(e=>e.getBoundingClientRect().toJSON())";
-      const toolbar = await evaluate(`(() => {
-        const rect = selector => document.querySelector(selector).getBoundingClientRect().toJSON();
-        return ['.mv-settings', '#mv-strategy', '#mv-shot-menu', '#mv-seed-menu summary', '#mv-generate'].map(rect);
-      })()`);
-      const [settings, strategyField, durationField, seedField, generateButton] = toolbar;
-      const labelCenters = await evaluate(`['label[for="mv-strategy"]', '#mv-shot-label', '#mv-seed-label'].map(selector => {
-        const range = document.createRange();
-        range.selectNodeContents(document.querySelector(selector));
-        const rect = range.getBoundingClientRect();
-        return rect.top + rect.height / 2;
-      })`);
-      assert.equal(labelCenters[1], labelCenters[2]);
-      if (width !== 375) assert.equal(labelCenters[0], labelCenters[1]);
-      assert.equal(durationField.top, seedField.top);
-      if (width === 375) {
-        assert.ok(strategyField.bottom <= durationField.top);
-        assert.ok(seedField.bottom <= generateButton.top);
-        assert.equal(generateButton.width, settings.width);
-        await evaluate("document.querySelector('#mv-seed-menu summary').click()");
-        assert.ok(await evaluate("document.querySelector('#mv-seed-menu label').getBoundingClientRect().left >= 0 && document.querySelector('#mv-seed-menu label').getBoundingClientRect().right <= innerWidth"));
-        await evaluate("document.querySelector('#mv-seed-menu summary').click()");
-      } else {
-        assert.equal(strategyField.bottom, durationField.bottom);
-        assert.equal(seedField.bottom, generateButton.bottom);
-      }
       const centerOf = selector => evaluate(`(() => {
         const rect = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect();
         return {x:rect.x + rect.width / 2, y:rect.y + rect.height / 2};
       })()`);
       const moveTo = async selector => cdp('Input.dispatchMouseEvent', {type:'mouseMoved', ...await centerOf(selector)});
-      await until(`document.querySelectorAll('#mv-gallery img').length === ${width === 375 ? 9 : 2} && [...document.querySelectorAll('#mv-gallery img')].every(img => img.complete && img.naturalWidth > 0)`);
-      assert.equal(await evaluate("document.getElementById('mv-image-count').textContent"), width === 375 ? '9 / 9' : '2 / 9');
-      if (width !== 820) {
-        const field = "document.querySelector('#mv-prompt')";
-        const status = "document.querySelector('#mv-direction-status')";
-        const theme = await evaluate("document.documentElement.dataset.theme || ''");
-        await evaluate(`document.documentElement.dataset.theme=${JSON.stringify(width === 375 ? 'dark' : 'light')};
-          ${field}.value='室内独唱'; ${field}.dispatchEvent(new Event('input'));`);
-        await click('mv-direction-generate');
-        await until(`${field}.value.startsWith('固定中景') && !document.querySelector('#mv-direction-generate').disabled`);
-        assert.equal(directionRequest.instruction, '室内独唱');
-        assert.equal(directionRequest.images.length, width === 375 ? 9 : 2);
-        assert.ok(await evaluate(`(() => {
-          const editor = document.querySelector('.mv-prompt-editor').getBoundingClientRect();
-          const button = document.querySelector('#mv-direction-generate').getBoundingClientRect();
-          return button.top >= ${field}.getBoundingClientRect().bottom && button.right <= editor.right && editor.right - button.right <= 10;
-        })()`));
-        await capture('mv-direction-generated-' + width);
-        await click('mv-direction-undo');
-        assert.equal(await evaluate(`${field}.value`), '室内独唱');
-        failDirection = true;
-        await click('mv-direction-generate');
-        await until(`${status}.querySelector('a')?.hash === '#calls?job_id=mvtrace_direction'`);
-        assert.equal(await evaluate(`${field}.value`), '室内独唱');
-        await capture('mv-direction-error-' + width);
-        failDirection = false;
-        await evaluate(`(() => {
-          const fetchOriginal = window.fetch;
-          window.fetch = (url, options) => url === '/api/mv/direction'
-            ? new Promise(resolve => {window.finishDirection=() => {
-                window.fetch = fetchOriginal;
-                resolve(Response.json({prompt:'过期的生成结果'}));
-              };})
-            : fetchOriginal(url, options);
-        })()`);
-        await click('mv-direction-generate');
-        await until(`${status}.textContent.includes('正在生成') && typeof window.finishDirection === 'function'`);
-        await capture('mv-direction-pending-' + width);
-        await evaluate(`${field}.value='等待期间手动输入'; ${field}.dispatchEvent(new Event('input')); window.finishDirection();`);
-        await until(`${status}.textContent.includes('保留当前草稿')`);
-        assert.equal(await evaluate(`${field}.value`), '等待期间手动输入');
-        await evaluate(`${field}.value=''; ${field}.dispatchEvent(new Event('input'));
-          document.documentElement.dataset.theme=${JSON.stringify(theme)};`);
-      }
       if (width === 1440) {
-        assert.equal(await evaluate("document.getElementById('mv-shot-menu').selectedOptions[0].textContent"), '15 秒');
-        await evaluate("document.getElementById('mv-shot-menu').value = '10'");
-        await evaluate("document.getElementById('mv-prompt').value='雨后街口，跟随人物走向车门。第一镜交代环境，第二镜靠近人物。'");
-        await stageShots('01-new',null);
-        failMVGeneration = true;
-        await click('mv-generate');
-        await until("document.querySelector('#mv-feedback a')?.hash === '#calls?job_id=mvtrace_failed'");
-        failMVGeneration = false;
-        await click('mv-generate');
-        await until("!document.getElementById('mv-result').hidden && document.getElementById('mv-output').textContent.includes('<Picture 2>')");
-        assert.equal(await evaluate("document.getElementById('mv-version-label').textContent"), '分镜方案');
-        assert.equal(await evaluate("document.getElementById('mv-result-title')"), null);
-        await until("location.hash.startsWith('#mv/mv_test') && document.querySelector('[data-clip-status]').dataset.state==='idle'");
+        await evaluate("window.lockPeer=window.open(location.href, '_blank'); true", true);
+        await until("typeof window.lockPeer?.withBrowserTask === 'function'");
+        await evaluate("window.lockPeer.withBrowserTask('import', () => new Promise(done => {window.lockPeer.finishTask=done})); true");
+        await until("document.querySelector('#import-submit').disabled");
+        await evaluate("window.lockPeer.finishTask()");
+        await until("!document.querySelector('#import-submit').disabled");
+        await evaluate("window.lockPeer.close()");
+        // The old "new MV" page is retired: the director desk is the only MV entry.
+        assert.equal(await evaluate("document.getElementById('nav-mv')"), null);
+        await evaluate("location.hash='#mv'");
+        await until("location.hash === '#mv-studio' && !document.getElementById('mv2-view').hidden");
+        // Older records still open by link; seed one through the record API the old page used.
+        await evaluate(`(async () => {
+          const pngs = ${JSON.stringify(referencePng)}.length ? ${JSON.stringify(referencePng)}
+            : Array(2).fill('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j2ZkAAAAASUVORK5CYII=');
+          const pcm = btoa(String.fromCharCode(...new Uint8Array(32000)));
+          const samples = 8000, bytes = new Uint8Array(44 + samples), header = new DataView(bytes.buffer);
+          for (const [offset, tag] of [[0,'RIFF'],[8,'WAVEfmt '],[36,'data']]) bytes.set(new TextEncoder().encode(tag), offset);
+          for (const [offset, value] of [[4,36 + samples],[16,16],[24,8000],[28,8000],[40,samples]]) header.setUint32(offset, value, true);
+          for (const [offset, value] of [[20,1],[22,1],[32,1],[34,8]]) header.setUint16(offset, value, true);
+          bytes.fill(128, 44);
+          const wav = btoa(String.fromCharCode(...bytes));
+          const response = await fetch('/api/mv/storyboard', {method:'POST', headers:{'Content-Type':'application/json','X-VideoReplicator':'1'},
+            body: JSON.stringify({strategy:'planned', max_shot:10, seed:'', song_name:'雨夜街口.wav', duration:1, pcm, song_data:wav,
+              instruction:'雨后街口，跟随人物走向车门。第一镜交代环境，第二镜靠近人物。', image_names:['first.png','second.png'],
+              images: pngs.map(data => 'data:image/png;base64,' + data)})});
+          if (!response.ok) throw new Error('seed record failed ' + response.status);
+        })()`, true);
+        await evaluate("location.hash='#mv/mv_test?version=1'");
+        await until("!document.getElementById('mv-result').hidden && document.querySelector('[data-clip-status]')?.dataset.state==='idle'");
         assert.ok(await evaluate("document.getElementById('mv-composer').hidden"));
         await stageShots('02-continue',null);
         assert.equal(await evaluate("document.querySelectorAll('#mv-output article [data-generate]').length"), 2);
@@ -846,7 +727,7 @@ async function main() {
           assert.deepEqual(await evaluate(`[...document.querySelector('${firstCard} .mv-history-actions').children]
             .filter(el=>el.getClientRects().length).map(el=>el.textContent.trim())`), ['生成视频']);
           assert.deepEqual(await evaluate(`['#mv-jump-next','#mv-directory-toggle','${firstCard} [data-generate]'].map(selector =>
-            document.querySelector(selector).getBoundingClientRect().height)`), screen === 375 ? [36,36,36] : [0,0,36]);
+            document.querySelector(selector).getBoundingClientRect().height)`), screen === 375 ? [30,30,30] : [0,0,30]);
           await capture('first-video-card-' + screen);
           const height = await evaluate(`document.querySelector('${firstCard}').offsetHeight`);
           await evaluate(`document.querySelector('${firstCard} [data-generate]').click()`);
@@ -956,7 +837,7 @@ async function main() {
           })()`));
           await evaluate(`document.querySelector('${menuTrigger}').click()`);
           if (paneWidth === 375) await cdp('Emulation.setTouchEmulationEnabled', {enabled:true});
-          const side = paneWidth === 375 ? 44 : 36;
+          const side = paneWidth === 375 ? 44 : 30;
           assert.deepEqual(await evaluate(`(() => {
             const rect = document.querySelector('${menuTrigger}').getBoundingClientRect();
             return [rect.width, rect.height];
@@ -1170,7 +1051,8 @@ async function main() {
         await click('confirm-delete');
         await until("document.querySelector('#mv-output article:nth-of-type(2) [data-history]').value === 'mvvideo1' && !document.getElementById('confirm-dialog').open");
       }
-      if (width === 1440) await click('mv-materials');
+      if (width === 1440) {
+      await click('mv-materials');
       await evaluate("window.scrollTo(0, 0)");
       const closedLayout = await evaluate(mvLayout);
       const trackMotion = () => evaluate(`(() => {
@@ -1263,15 +1145,9 @@ async function main() {
       await click('mv-stack');
       await evaluate("document.querySelectorAll('#mv-gallery .mv-photo-remove').forEach(button => button.click())");
       assert.ok(await evaluate("document.getElementById('mv-stack').hidden && !document.getElementById('mv-add').hidden"));
-      if (width === 1440) {
         await click('mv-back');
-        await until("location.hash === '#mv' && !!document.querySelector('#mv-list a')");
-        const deleteCount = requests.filter(r => r.method === 'DELETE').length;
-        await evaluate("document.querySelector('#mv-list [data-remove] use').dispatchEvent(new MouseEvent('click',{bubbles:true}))");
-        assert.ok(await evaluate("document.getElementById('confirm-dialog').open && document.getElementById('confirm-description').textContent.includes(document.querySelector('#mv-list a').textContent)"));
-        await click('cancel-delete');
-        assert.equal(requests.filter(r => r.method === 'DELETE').length, deleteCount);
-        await evaluate("document.querySelector('#mv-list a').click()");
+        await until("location.hash === '#mv-studio'");
+        await evaluate("location.hash='#mv/mv_test?version=1'");
         await until("document.getElementById('mv-version').value === '1' && !document.getElementById('mv-detail-tools').hidden");
         await evaluate("window.peerMV = window.open(location.href, '_blank'); true", true);
         await until("window.peerMV?.document.querySelector('[data-clip-status]')?.dataset.state === 'idle'");
@@ -1416,14 +1292,15 @@ async function main() {
         await click('mv-delete-version');
         assert.ok(await evaluate("document.getElementById('confirm-description').textContent.includes('整条 MV 制作记录')"));
         await click('confirm-delete');
-        await until("location.hash === '#mv' && document.getElementById('mv-list').textContent.includes('暂无')");
+        await until("location.hash === '#mv-studio'");
       }
       await cdp('Emulation.setEmulatedMedia', {features: [{name:'prefers-color-scheme', value:'light'}]});
       await click('nav-library'); await until("!document.getElementById('library-view').hidden");
       await click('view-list'); await capture(`library-list-${width}`);
+      assert.equal(await evaluate("document.documentElement.dataset.theme"), 'dark', 'dark is the default theme');
       await click('theme-toggle');
-      assert.equal(await evaluate("document.documentElement.dataset.theme"), 'dark');
-      await capture(`library-dark-${width}`);
+      assert.equal(await evaluate("document.documentElement.dataset.theme"), 'light');
+      await capture(`library-light-${width}`);
       await click('theme-toggle');
       await click('view-grid'); await capture(`library-grid-${width}`);
       if (await evaluate("document.getElementById('toggle-import').getAttribute('aria-expanded') === 'true'")) await click('toggle-import');
@@ -1544,7 +1421,8 @@ async function main() {
     await click('junction-preview');
     await until("document.getElementById('junction-status').textContent.includes('150.00') && !document.getElementById('junction-video').hidden");
     assert.ok(await evaluate("document.getElementById('junction-video').loop"));
-    await evaluate("const jvideo = document.getElementById('junction-video'); jvideo.currentTime = jvideo.duration - 0.15; jvideo.play()");
+    await until("document.getElementById('junction-video').readyState >= 1");
+    await evaluate("const jvideo = document.getElementById('junction-video'); jvideo.currentTime = jvideo.duration - 0.15; jvideo.play()", true);
     await until("jvideo.currentTime < 0.8 && !jvideo.paused");
     await click('junction-loop');
     assert.equal(await evaluate("jvideo.loop"), false);
@@ -1789,9 +1667,12 @@ async function main() {
     libraryUnavailable = false;
     await click('refresh');
     await until("document.querySelector('[data-preview]') !== null");
-    await click('nav-mv');
-    await until("!document.getElementById('mv-view').hidden");
-    for (const [touch, width, height] of [[false,1440,36],[true,375,44]]) {
+    // Shared control sizing, checked on an older record's settings form.
+    mvVersions.splice(0, mvVersions.length, structuredClone(workspaceFixture.board));
+    await evaluate("location.hash='#mv/mv_test'");
+    await until("!document.getElementById('mv-result').hidden && !document.getElementById('mv-materials').hidden");
+    await click('mv-materials');
+    for (const [touch, width, height] of [[false,1440,30],[true,375,44]]) {
       await cdp('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:false});
       await cdp('Emulation.setTouchEmulationEnabled',{enabled:touch});
       assert.deepEqual(await evaluate(`['.toolbar','.pagination > div','.round-actions','.version-tools',
@@ -1801,7 +1682,7 @@ async function main() {
             const errors = getComputedStyle(group).columnGap === '${touch ? 4 : 8}px' ? [] : [selector];
             for (const button of group.querySelectorAll(':scope > :is(.primary,.secondary,.destructive,.text-button,button.icon-button)')) {
               const css = getComputedStyle(button);
-              if (css.padding !== '4px 8px' || css.margin !== '0px') errors.push(button.id || button.className);
+              if (css.padding !== (button.matches('.icon-button') ? '4px' : '4px 12px') || css.margin !== '0px') errors.push(button.id || button.className);
             }
             return errors;
           }))`), []);
@@ -2559,6 +2440,8 @@ async function main() {
     try {
       await evaluate(`${inCard('[data-generate]')}.click(); ${inCard('[data-requirements]')}.value='切镜前改写'; ${inCard('[data-rewrite]')}.click()`);
       await until(`${inCard('[data-rewrite-wait]')}.checkVisibility()`);
+      for (let i=0; !heldOperation.body && i<60; i++) await sleep(50);
+      assert.equal(heldOperation.body?.requirements, '切镜前改写');
       await evaluate(`${inCard('.mv-review-actions [data-dismiss]')}.click(); location.hash='mv-studio/script_fixture/review/1/1'`);
       await until("document.querySelector('#mv2-video-workspace[data-review]:not([hidden]) article[data-clip-index=\"0\"]')?.checkVisibility()");
     } finally { finishOld(); }
@@ -2595,8 +2478,6 @@ async function main() {
     await evaluate("window.dispatchEvent(new Event('focus'))");
     await sleep(3400);
     assert.deepEqual([reads('/operations'),reads('/versions/2/videos')],departed);
-    await evaluate("location.hash='mv-studio/studio_fixture/audio'");
-    await until("document.querySelector('.v2-project-title h1')?.textContent === '导演台入口测试'");
     const queueReads = () => requests.filter(r => r.path === '/api/mv/records/mv2_script_fixture/versions/1/batch').length;
     const queuesBeforeLeaving = queueReads();
     const videosBeforeLeaving = videoReads();
@@ -2622,6 +2503,76 @@ async function main() {
     await until("document.querySelector('.v2-project-title h1')?.textContent === '导演台入口测试'");
     await evaluate("releaseOldProject(); oldProjectRender.then(() => true)");
     assert.equal(await evaluate("document.querySelector('.v2-project-title h1').textContent"), '导演台入口测试');
+    await evaluate("location.hash='mv/mv_test?version=1'");
+    await until("!document.querySelector('#mv-result').hidden && document.querySelector('#mv-output article')");
+    await evaluate(`{
+      const original = window.fetch;
+      let first = true;
+      window.fetch = async (url,options) => {
+        if (url === '/api/mv/records/mv_test?version=1') {
+          if (first) { first=false; return Response.json({detail:'过期版本'},{status:404}); }
+          const record=await (await original(url,options)).json();
+          return Response.json({...record,name:'最新快照'});
+        }
+        if (url === '/api/mv/records/mv_test') {
+          await new Promise(resolve=>window.finishFallback=resolve);
+          return Response.json({number:2});
+        }
+        return original(url,options);
+      };
+      window.restoreSnapshotFetch=()=>{window.fetch=original};
+      document.dispatchEvent(new CustomEvent('vr-mv-refresh',{detail:'/mv/records/mv_test'}));
+    }`);
+    await until("typeof finishFallback==='function'");
+    await evaluate("document.dispatchEvent(new CustomEvent('vr-mv-refresh',{detail:'/mv/records/mv_test'}))");
+    await until("document.querySelector('#mv-title').textContent==='最新快照'");
+    await evaluate("restoreSnapshotFetch();finishFallback()");
+    await sleep(100);
+    assert.equal(await evaluate('location.hash'), '#mv/mv_test?version=1');
+    mvOperations = {};
+    directorVideos = [];
+    await evaluate("location.hash='mv-studio/script_fixture/board/1/2'");
+    await until("document.querySelector('#mv2-video-workspace:not([data-review]):not([hidden]) article[data-clip-index=\"1\"] [data-generate]')?.checkVisibility()");
+    await evaluate("window.peer = window.open('/#catalog','_blank'); true", true);
+    await until("peer.document.querySelector('#catalog-view')?.hidden===false");
+    await evaluate(`{
+      const nativeFetch = peer.fetch.bind(peer), timer = peer.setTimeout.bind(peer);
+      peer.reads = []; peer.messages = [];
+      peer.fetch = (...args) => { peer.reads.push(String(args[0])); return nativeFetch(...args); };
+      // Isolate broadcasts from the regular 2s/3s fallback reads.
+      peer.setTimeout = (fn, ms, ...args) => timer(fn, fn.name==='refresh' && [2000,3000].includes(ms) ? 60000 : ms, ...args);
+      peer.observer = new peer.BroadcastChannel('mv-task-state');
+      peer.observer.onmessage = e => peer.messages.push(e.data);
+      peer.location.hash = 'mv-studio/script_fixture/review/2/1';
+    }`);
+    const peerReady = "peer.document.querySelector('#mv2-video-workspace[data-review]:not([hidden]) article')";
+    await until(peerReady+" && peer.reads.some(p=>p.endsWith('/versions/2/videos'))");
+    await evaluate(`${inCard('[data-generate]')}.click()`);
+    for (const leave of [false,true]) {
+      let finish;
+      heldOperation = {path:'/versions/1/clips/1/rewrite',scope:'rewrite/1/1',response:{prompt:'V1 peer result'},
+        wait:new Promise(resolve=>{finish=resolve;})};
+      try {
+        await evaluate(`peer.reads.length=0; peer.messages.length=0; ${inCard('[data-requirements]')}.value='跨页签改写'; ${inCard('[data-rewrite]')}.click()`);
+        await until("peer.messages.length>=1 && peer.reads.some(p=>p.endsWith('/operations'))");
+        await until("peer.document.querySelector('#mv-delete').disabled");
+        assert.equal(await evaluate("peer.document.querySelector('#mv-delete-version').disabled"),false);
+        assert.deepEqual(await evaluate('peer.reads'), [ownerPath + '/operations']);
+        if (leave) {
+          await evaluate("peer.location.hash='mv-studio/other_fixture/review/1/1'");
+          await until(peerReady+" && peer.reads.some(p=>p.includes('mv2_other_fixture/versions/1/videos'))");
+        }
+        await evaluate('peer.reads.length=0; peer.messages.length=0');
+      } finally { finish(); }
+      await until('peer.messages.length>=1');
+      if (!leave) await until("!peer.document.querySelector('#mv-delete').disabled");
+      await sleep(150);
+      const reads = await evaluate('peer.reads');
+      assert.deepEqual(reads, leave ? [] : [ownerPath + '/operations']);
+      heldOperation = null;
+      await until(`!${inCard('[data-rewrite]')}.disabled`);
+    }
+    await evaluate("peer.observer.close(); peer.close()");
     assert.deepEqual(errors, [], 'Workspace browser exceptions');
     if (baseline) {
       await fs.mkdir(path.dirname(snapshotPath), { recursive: true });

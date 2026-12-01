@@ -331,7 +331,6 @@
   }
   #mv-output > article .mv-take-picker { justify-self: start; max-width: 100%; }
 }
-#mv-history { margin-block: var(--space-5); }
 #mv-title { overflow-wrap: anywhere; }
 .mv-title-row { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); margin-bottom: var(--space-3); }
 .mv-title-row #mv-back { margin: 0; flex: none; }
@@ -341,10 +340,6 @@
 #mv-edit-name:hover { background: var(--tint); color: var(--brand); }
 #mv-name-editor { flex: 0 1 36rem; min-width: min(100%, 14rem); }
 #mv-name { width: 100%; min-height: 52px; padding: 4px 10px; border: 1px solid var(--control-line); border-radius: var(--radius-control); background: var(--card); color: var(--ink); font: 650 var(--text-title)/1.35 var(--font-ui); }
-#mv-list { display: grid; gap: var(--card-gap); margin-top: var(--space-3); }
-.mv-record { display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; font-size: var(--text-label); }
-.mv-record a { overflow-wrap: anywhere; font-weight: 600; }
-.mv-record .secondary { margin-inline-start: auto; }
 #mv-detail-tools label { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); }
 #mv-detail-tools button { font-size: var(--text-label); }
 #mv-detail-tools input, #mv-detail-tools select { width: auto; max-width: 100%; }

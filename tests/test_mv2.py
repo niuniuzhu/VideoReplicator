@@ -9,12 +9,31 @@ from fastapi.testclient import TestClient
 
 from videoreplicator.config import initialize
 from videoreplicator.mv import ClassicBoard, ContinuityReview, MVInput, ScriptCutPlan, StoryCutPlan, WrittenBoard, format_classic_prompt, generate_from_brief
+from videoreplicator.mv2_dependencies import Dependency, PLAN_RULE, validate_edges, dependency_assets
 from videoreplicator.mv2 import PlannedScript, PlannedReference, board_sections
 from videoreplicator.storage import read_json, write_json
 from videoreplicator.web import create_app
 
 
 class ProjectListeningTest(unittest.TestCase):
+    def test_reference_dependencies(self):
+        first = Dependency(sources=[1], use="人物外观")
+        with self.assertRaisesRegex(ValueError, "循环"):
+            validate_edges([[Dependency(sources=[2], use="造型")], [first]])
+        with self.assertRaisesRegex(ValueError, "不存在"):
+            validate_edges([[Dependency(sources=[3], use="人物")], []])
+        refs = [{"name":"青年"}, {"name":"中年"}, {"name":"同框", "dependencies":[{"use":"人物", "sources":[1, 2]}]}]
+        script = {"document":{"references":refs}}
+        target = {"name":"同框", "reference":3}
+        slots = [target, {"name":"中年", "reference":2, "asset":{"id":"B"}}]
+        with self.assertRaisesRegex(ValueError, "确认"):
+            dependency_assets(script, slots, target)
+        script["dependency_choices"] = {"3.0":1}
+        with self.assertRaisesRegex(ValueError, "先生成"):
+            dependency_assets(script, slots, target)
+        script["dependency_choices"]["3.0"] = 2
+        self.assertEqual(dependency_assets(script, slots, target)[0]["asset_id"], "B")
+
     def test_project_rename_persists_and_rejects_stale_changes(self):
         with tempfile.TemporaryDirectory() as tmp:
             app = create_app(initialize(Path(tmp) / "config.toml"), start_worker=False)
@@ -30,6 +49,38 @@ class ProjectListeningTest(unittest.TestCase):
             self.assertEqual(client.post(rename, params=revision, json={"name": "旧修改"}).status_code, 400)
             self.assertEqual(client.get(project).json()["name"], "新名称")
             self.assertEqual(client.get(projects).json()[0]["name"], "新名称")
+
+    def test_project_delete_waits_for_jobs_and_removes_workspace(self):
+        from videoreplicator.config import Config
+        from videoreplicator.storage import Store
+        with tempfile.TemporaryDirectory() as tmp:
+            config_path = initialize(Path(tmp) / "config.toml")
+            app = create_app(config_path, start_worker=False)
+            client = TestClient(app, headers={"X-VideoReplicator": "1"})
+            projects = "/api/mv2/projects"
+            doomed = client.post(projects, json={"name": "删除"}).json()
+            kept = client.post(projects, json={"name": "保留"}).json()
+            store = Store(Config(config_path).data)
+            owner = "mv2_" + doomed["id"]
+            with store.connect() as con:
+                con.execute("INSERT INTO mv_records(id,name,created_at,last_version) VALUES(?,?,?,1)",
+                            (owner, "删除", "2026-12-01"))
+            job = store.enqueue("mv_video", {"mv_record_id": owner, "version": 1})
+            folder = Path(tmp) / "data" / "mv2" / doomed["id"]
+            self.assertTrue(folder.is_dir())
+            self.assertEqual(client.delete(projects + "/" + doomed["id"]).status_code, 400)
+            self.assertTrue((folder / "project.json").exists())
+            store.update_job(job["id"], status="succeeded")
+            response = client.delete(projects + "/" + doomed["id"])
+            self.assertEqual(response.status_code, 200)
+            self.assertTrue(response.json()["deleted"])
+            self.assertFalse(folder.exists())
+            with store.connect() as con:
+                self.assertIsNone(con.execute("SELECT 1 FROM mv_records WHERE id=?", (owner,)).fetchone())
+                self.assertIsNone(con.execute("SELECT 1 FROM jobs WHERE id=?", (job["id"],)).fetchone())
+            self.assertEqual([p["id"] for p in client.get(projects).json()], [kept["id"]])
+            self.assertEqual(client.delete(projects + "/" + doomed["id"]).status_code, 404)
+            self.assertEqual(client.delete(projects + "/" + kept["id"]).status_code, 200)
 
     def test_project_listens_once_and_passes_its_report_to_board(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -72,12 +123,12 @@ class ProjectListeningTest(unittest.TestCase):
                 document = PlannedScript(
                     director={"title": "月", "concept": "寻月", "visual_style": "水墨"},
                     sections=[{"title": "入夜", "narrative": "月亮升起"}],
-                    references=[{"subject_type": "场景", "shape": "横向", "name": "庭院", "description": "水墨庭院"}])
+                    references=[{"dependencies": [], "subject_type": "场景", "shape": "横向", "name": "庭院", "description": "水墨庭院"}])
                 model.return_value.chat_result.return_value = document
                 response = client.post(route + "/scripts", json={"instruction": "叙事"})
                 self.assertEqual(response.status_code, 200, response.text)
                 self.assertEqual(model.call_args.kwargs["settings"]["system_prompt"],
-                                 config.prompts["mv-script"] + "\n\n" + config.prompts["mv-ref-description"])
+                                 "\n\n".join((config.prompts["mv-script"], config.prompts["mv-ref-description"], PLAN_RULE)))
                 reference = response.json()["scripts"][-1]["document"]["references"][0]
                 self.assertEqual(reference, document.references[0].resolve(config.prompts).model_dump())
                 args = model.return_value.chat_result.call_args.args
@@ -90,7 +141,7 @@ class ProjectListeningTest(unittest.TestCase):
             import base64
             import io
             generated = read_json(saved)
-            hero = PlannedReference(name="女主", description="灰发", subject_type="人物", shape="纵向")
+            hero = PlannedReference(dependencies=[], name="女主", description="灰发", subject_type="人物", shape="纵向")
             ref = hero.resolve(config.prompts)
             generated["scripts"][-1]["document"]["references"].append(ref.model_dump())
             write_json(saved, generated)
@@ -303,7 +354,7 @@ class ProjectListeningTest(unittest.TestCase):
             ("道具", "纵向", "单件白底图", "9:16")]
         for subject, shape, layout, ratio in cases:
             with self.subTest(subject=subject, shape=shape):
-                ref = PlannedReference(subject_type=subject, shape=shape, name="主体", description="外观")
+                ref = PlannedReference(dependencies=[], subject_type=subject, shape=shape, name="主体", description="外观")
                 resolved = ref.resolve(PromptFiles())
                 self.assertEqual((resolved.layout, resolved.aspect_ratio), (layout, ratio))
                 self.assertIn(ratio, resolved.description)
@@ -340,7 +391,11 @@ class ProjectListeningTest(unittest.TestCase):
                 model.return_value.settings = {"model": "fixture"}
                 model.return_value.chat_result.return_value.description = members
                 model.return_value.request.return_value = {"data": [{"b64_json": base64.b64encode(buf.getvalue()).decode()}]}
-                result = client.post(route + "/slots/1", json={"script": 1, "instruction": band["description"]})
+                from videoreplicator.mv2_dependencies import DependencyPlan
+                with patch("videoreplicator.mv2_dependencies.ModelClient") as planner:
+                    planner.return_value.chat_result.return_value = DependencyPlan(references=[
+                        {"number":1, "dependencies":[]}, {"number":2, "dependencies":[{"sources":[1], "use":"乐队造型"}]}])
+                    result = client.post(route + "/slots/1", json={"script": 1, "instruction": band["description"]})
                 self.assertEqual(result.status_code, 200, result.text)
                 sent = model.return_value.request.call_args.kwargs["json"]["prompt"]
                 self.assertEqual(sent, members + "\n\n" + prompts["mv-ref-ensemble"].format(ratio="16:9"))

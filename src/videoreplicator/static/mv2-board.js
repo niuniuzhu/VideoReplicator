@@ -53,7 +53,7 @@ function bindBoardHeader(view, p, board, v, step, page, queueShelf, transport) {
     const settings=head.querySelector(".studio-board-options");
     settings.querySelector("summary").textContent="制作设置";
     settings.querySelector(".v2-tools").prepend(head.querySelector("[data-board-drawer]"),head.querySelector("[data-batch]"));
-    settings.append(queueShelf,transport);
+    settings.append(queueShelf);
   }
   const trigger=head.querySelector("[data-board-drawer]");
   const message=head.querySelector("[data-board-status]");
@@ -102,6 +102,9 @@ export async function renderBoard(view, p, page, {step, v, ver, referenceNumber,
         shotUrl:i=>url("board/"+v+"/"+(i+1)),
         refUrl:n=>url("board/"+v+"/ref/"+n),
         scriptUrl:url("script?v="+board.script),
+        lyrics:p.lyric_ranges || [],
+        songUrl:p.song ? "/api/mv2/projects/"+p.id+"/audio" : "",
+        duration:p.song?.duration || 0,
         onSelect: i => onSelect(v, i)
       }
     });

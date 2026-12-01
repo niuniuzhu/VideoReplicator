@@ -84,6 +84,7 @@ def requested_slot_version(project, version, script):
 
 
 def adapt_for_display(project, prompts):
+    project["supports_reference_dependencies"] = True
     project["lyrics_editable"] = "lyrics" in project
     project["lyrics_ready"] = "lyrics" in project
     for script in project["scripts"]:

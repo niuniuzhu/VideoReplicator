@@ -1,6 +1,6 @@
 // Apply before the stylesheet is painted to avoid a flash of the wrong theme.
+// Dark is the default working theme; an explicit choice is remembered.
 (() => {
-  const system = matchMedia('(prefers-color-scheme: dark)');
   let preference;
   try { preference = localStorage.getItem('vr-theme'); } catch {}
   if (!['dark', 'light'].includes(preference)) preference = null;
@@ -13,10 +13,7 @@
       button.title = theme === 'dark' ? '切换为浅色主题' : '切换为深色主题';
     }
   }
-  apply(preference || (system.matches ? 'dark' : 'light'));
-  system.addEventListener('change', () => {
-    if (!preference) apply(system.matches ? 'dark' : 'light');
-  });
+  apply(preference || 'dark');
   document.addEventListener('DOMContentLoaded', () => {
     apply(document.documentElement.dataset.theme);
     document.getElementById('theme-toggle').addEventListener('click', () => {
@@ -28,6 +25,6 @@
   window.addEventListener('storage', event => {
     if (event.key !== 'vr-theme' && event.key !== null) return;
     preference = ['light', 'dark'].includes(event.newValue) ? event.newValue : null;
-    apply(preference || (system.matches ? 'dark' : 'light'));
+    apply(preference || 'dark');
   });
 })();

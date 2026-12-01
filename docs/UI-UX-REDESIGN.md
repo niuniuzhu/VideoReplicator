@@ -1,6 +1,8 @@
 # VideoReplicator 工作台交互与验收
 
-2026-11-18 · 按当前页面入口、设计令牌和浏览器回归整理。操作步骤见 [README](../README.md#网页操作)，样式约定见 [主设计规范](../design-system/videoreplicator/MASTER.md)。
+2026-11-18 · 按当前页面入口、设计令牌和浏览器回归整理。
+
+> 2026-12 起界面已按专业剪辑软件风格重做（深色默认、琥珀强调、侧栏导航、步骤条与时间线拍摄区），旧版「MV 制作」新建页已移除。现行规范以[主设计规范](../design-system/videoreplicator/MASTER.md)为准，可点击原型在 `docs/redesign/`。下文的逐页验收记录对应 2026-11 版界面。操作步骤见 [README](../README.md#网页操作)，样式约定见 [主设计规范](../design-system/videoreplicator/MASTER.md)。
 
 ## 设计方向
 

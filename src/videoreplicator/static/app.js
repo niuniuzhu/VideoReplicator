@@ -367,14 +367,14 @@ function renderLibrary() {
       ? items
           .map(
             (v) =>
-              `<article class="video-card">${thumbnail(v)}<div class="card-body"><div class="card-head">${badge(v.analysis_status)}<span class="muted">${time(v.duration)}</span></div><a class="video-name" href="#video/${esc(v.id)}">${esc(v.name)}</a><p class="video-sub">${formatFileSize(v.size)} · ${v.source === "local" ? "本地上传" : "链接导入"} · ${date(v.created_at)}</p>${videoActions(v)}</div></article>`,
+              `<article class="video-card" data-video="${esc(v.id)}">${thumbnail(v)}<div class="card-body"><div class="card-head">${badge(v.analysis_status)}<span class="muted">${time(v.duration)}</span></div><a class="video-name" href="#video/${esc(v.id)}">${esc(v.name)}</a><p class="video-sub">${formatFileSize(v.size)} · ${v.source === "local" ? "本地上传" : "链接导入"} · ${date(v.created_at)}</p>${videoActions(v)}</div></article>`,
           )
           .join("")
       : `<div class="list-head"><span>视频</span><span>添加时间</span><span>分析状态</span><span></span></div>` +
         items
           .map(
             (v) =>
-              `<article class="video-row"><div class="video-main">${thumbnail(v)}<div><a class="video-name" href="#video/${esc(v.id)}">${esc(v.name)}</a><div class="video-sub">${time(v.duration)} · ${formatFileSize(v.size)} · ${v.source === "local" ? "本地上传" : "链接导入"}</div></div></div><div class="video-time">${date(v.created_at)}<div>${v.round_count} 轮分析</div></div>${badge(v.analysis_status)}${videoActions(v)}</article>`,
+              `<article class="video-row" data-video="${esc(v.id)}"><div class="video-main">${thumbnail(v)}<div><a class="video-name" href="#video/${esc(v.id)}">${esc(v.name)}</a><div class="video-sub">${time(v.duration)} · ${formatFileSize(v.size)} · ${v.source === "local" ? "本地上传" : "链接导入"}</div></div></div><div class="video-time">${date(v.created_at)}<div>${v.round_count} 轮分析</div></div>${badge(v.analysis_status)}${videoActions(v)}</article>`,
           )
           .join("");
   $("page-info").textContent =
@@ -387,20 +387,50 @@ function renderLibrary() {
       const v = items.find((x) => x.id === b.dataset.preview);
       showVideoPreview(v.name, "/api/videos/" + v.id + "/preview");
     },
-    "[data-delete-video]": (b) => {
-      const v = items.find((x) => x.id === b.dataset.deleteVideo);
-      confirmDelete(
-        "删除视频",
-        `将删除“${v.name}”及程序保存的视频副本、预览、全部分析轮次和关联的故事、公共资产和分镜。最初选择的源文件不受影响。此操作不可撤销。`,
-        async () => {
-          const r = await api("/videos/" + v.id, { method: "DELETE" });
-          await refreshLibrary();
-          return r;
-        },
-      );
-    },
+    "[data-delete-video]": (b) => deleteVideo(items.find((x) => x.id === b.dataset.deleteVideo)),
   });
+  renderLibraryInspector();
 }
+function deleteVideo(v) {
+  confirmDelete(
+    "删除视频",
+    `将删除“${v.name}”及程序保存的视频副本、预览、全部分析轮次和关联的故事、公共资产和分镜。最初选择的源文件不受影响。此操作不可撤销。`,
+    async () => {
+      const r = await api("/videos/" + v.id, { method: "DELETE" });
+      await refreshLibrary();
+      return r;
+    },
+  );
+}
+// The detail panel beside the list shows the selected video and its next step.
+function renderLibraryInspector() {
+  const panel = $("library-inspector");
+  const items = state.library?.items || [];
+  const v = items.find((x) => x.id === state.librarySelected) || items[0];
+  panel.hidden = !v;
+  for (const row of $("videos").querySelectorAll("[data-video]"))
+    row.toggleAttribute("data-selected", row.dataset.video === v?.id);
+  if (!v) return;
+  state.librarySelected = v.id;
+  const next = v.analysis_status === "succeeded" ? "打开工作区" : v.round_count ? "查看进度" : "开始分析";
+  panel.innerHTML = `<button class="library-cover" type="button" data-inspector-preview aria-label="预览 ${esc(v.name)}"><img src="/api/videos/${esc(v.id)}/cover" alt=""><span class="play">${icon("eye")}</span></button>
+    <h2>${esc(v.name)}</h2>
+    <dl class="library-facts"><dt>时长</dt><dd>${time(v.duration)}</dd><dt>大小</dt><dd>${formatFileSize(v.size)}</dd>
+      <dt>来源</dt><dd>${v.source === "local" ? "本地上传" : "链接导入"}</dd><dt>添加</dt><dd>${date(v.created_at)}</dd>
+      <dt>分析</dt><dd>${v.round_count} 轮 ${badge(v.analysis_status)}</dd></dl>
+    <div class="library-inspector-actions"><a class="primary" href="#video/${esc(v.id)}">${next}${icon("arrow")}</a>
+      <button type="button" class="icon-button danger" data-inspector-delete aria-label="删除 ${esc(v.name)}" title="删除视频" ${v.busy ? "disabled" : ""}>${icon("trash")}</button></div>`;
+  panel.querySelector("img").onerror = event => { event.target.hidden = true; };
+  panel.querySelector("[data-inspector-preview]").onclick = () => showVideoPreview(v.name, "/api/videos/" + v.id + "/preview");
+  panel.querySelector("[data-inspector-delete]").onclick = () => deleteVideo(v);
+}
+$("videos").addEventListener("click", event => {
+  if (event.target.closest("a, button")) return;
+  const row = event.target.closest("[data-video]");
+  if (!row) return;
+  state.librarySelected = row.dataset.video;
+  renderLibraryInspector();
+});
 async function refreshLibrary() {
   const request = state.libraryRequest = (state.libraryRequest || 0) + 1;
   const version = state.version;
@@ -462,7 +492,28 @@ function viewForHash(hash, videoId) {
   return "library";
 }
 
+// The sidebar collapses to an icon rail inside project workspaces unless the
+// user pinned it open or closed.
+const shell = $("app-shell");
+let railPreference = null;
+try { railPreference = { "1": true, "0": false }[localStorage.getItem("vr-rail")] ?? null; } catch {}
+function applyRail(inWorkspace) {
+  const rail = railPreference ?? inWorkspace;
+  shell.classList.toggle("is-rail", rail);
+  const toggle = $("rail-toggle");
+  toggle.setAttribute("aria-pressed", String(rail));
+  toggle.setAttribute("aria-label", rail ? "展开侧栏" : "收起侧栏");
+  toggle.title = rail ? "展开侧栏" : "收起侧栏";
+}
+$("rail-toggle").onclick = () => {
+  railPreference = !shell.classList.contains("is-rail");
+  try { localStorage.setItem("vr-rail", railPreference ? "1" : "0"); } catch {}
+  applyRail(railPreference);
+};
+
 async function route() {
+  // The old MV entry is retired; the director desk is the only MV workflow.
+  if (location.hash === "#mv") { history.replaceState(history.state, "", "#mv-studio"); }
   const generation = ++state.version;
   const hash = location.hash.slice(1);
   const videoId = hash.startsWith("video/")
@@ -477,7 +528,7 @@ async function route() {
     noticeBox.hidden = true;
     noticeBox.textContent = "";
   }
-  const titles = { catalog:"资产库", mv2: "MV 导演台", library: "视频库", mv: "MV 制作", detail: "视频分析", calls: "模型调用记录" };
+  const titles = { catalog:"资产库", mv2: "MV 导演台", library: "视频库", mv: "MV 导演台", detail: "视频分析", calls: "调用记录" };
   document.title = titles[state.view] + " · VideoReplicator";
   for (const view of Object.keys(titles)) {
     $(view + "-view").hidden = state.view !== view;
@@ -496,7 +547,8 @@ async function route() {
     delete $("round-select").dataset.options;
     $("toggle-overview").setAttribute("aria-expanded", "false");
   }
-  const activeSection = state.view === "detail" ? "library" : state.view === "mv2" ? "mv-studio" : state.view;
+  applyRail(state.view === "detail" || hash.startsWith("mv-studio/"));
+  const activeSection = state.view === "detail" ? "library" : ["mv2", "mv"].includes(state.view) ? "mv-studio" : state.view;
   for (const link of document.querySelectorAll(".nav-link")) {
     const active = link.hash === "#" + activeSection;
     link.classList.toggle("active", active);
@@ -769,7 +821,36 @@ function detailTab(tab) {
   $("tab-round-calls").setAttribute("aria-pressed", tab === "calls");
   if (tab === "calls") action(null, refreshRoundCalls);
   if (tab === "storyboard") action(null, refreshStoryboards);
+  syncVideoSteps();
 }
+// The header stepper maps the four production steps onto the analysis view
+// and the story workspace tabs (text / assets / boards).
+function currentVideoStep() {
+  return state.detailTab === "storyboard" ? (typeof rewrite === "object" && rewrite.tab) || "text" : "analysis";
+}
+function syncVideoSteps() {
+  const current = currentVideoStep();
+  const order = ["analysis", "text", "assets", "boards"];
+  const done = {analysis: state.round?.status === "succeeded", text: typeof rewrite === "object" && !!rewrite.story};
+  for (const link of document.querySelectorAll("[data-video-step]")) {
+    const step = link.dataset.videoStep;
+    const finished = !!done[step] && step !== current;
+    link.toggleAttribute("aria-current", step === current);
+    if (step === current) link.setAttribute("aria-current", "page");
+    link.classList.toggle("done", finished);
+    link.querySelector(".studio-step-n").innerHTML = finished ? '<svg><use href="#i-check"/></svg>' : String(order.indexOf(step) + 1);
+  }
+}
+document.querySelector(".video-steps").addEventListener("click", event => {
+  const link = event.target.closest("[data-video-step]");
+  if (!link) return;
+  event.preventDefault();
+  const step = link.dataset.videoStep;
+  if (step === "analysis") return detailTab("result");
+  if (state.detailTab !== "storyboard") detailTab("storyboard");
+  if (typeof showStoryTab === "function") showStoryTab(step);
+  syncVideoSteps();
+});
 $("tab-result").onclick = () => detailTab("result");
 $("tab-round-calls").onclick = () => detailTab("calls");
 $("tab-storyboard").onclick = () => detailTab("storyboard");

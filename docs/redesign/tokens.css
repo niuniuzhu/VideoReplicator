@@ -1,0 +1,118 @@
+/* VideoReplicator 2026-12 redesign · design tokens
+   Dark is the default; light is opt-in via [data-theme="light"].
+   Every colour, size and spacing value used by the prototype comes from here. */
+
+:root {
+  /* Type */
+  --font-ui: "Inter", "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Noto Sans SC", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Mono", "SF Mono", Consolas, monospace;
+  --fs-xs: 12px;   /* timecodes, badges, captions */
+  --fs-sm: 13px;   /* default UI text, tables, controls */
+  --fs-md: 14px;   /* reading text */
+  --fs-lg: 16px;   /* panel titles */
+  --fs-xl: 20px;   /* page titles */
+  --fs-2xl: 24px;  /* document titles (story, director script) */
+  --lh-ui: 1.45;
+  --lh-prose: 1.75;
+  --fw-regular: 400;
+  --fw-medium: 500;
+  --fw-semibold: 600;
+
+  /* Space (4px grid) */
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 20px;
+  --sp-6: 24px;
+  --sp-8: 32px;
+
+  /* Shape */
+  --r-sm: 4px;   /* controls, chips, clips */
+  --r-md: 6px;   /* panels, cards, thumbnails */
+  --r-lg: 10px;  /* dialogs */
+
+  /* Sizes */
+  --h-ctl: 30px;
+  --h-ctl-sm: 24px;
+  --h-bar: 48px;          /* page / workspace header */
+  --w-sidebar: 216px;
+  --w-rail: 56px;
+  --w-inspector: 360px;
+  --track-h: 44px;
+
+  --ease: 140ms ease;
+
+  /* Dark palette (default) */
+  --c-app: #0e0e10;        /* sidebar, deepest chrome */
+  --c-base: #141417;       /* workspace background */
+  --c-panel: #1b1b1f;      /* panels, tables */
+  --c-raised: #232328;     /* inputs, cards, clips */
+  --c-hover: #2b2b31;
+  --c-line: #29292f;
+  --c-line-2: #3a3a42;
+  --c-text: #ececef;
+  --c-text-2: #b1b1b9;
+  --c-text-3: #8c8c96;
+  --c-media: #000;
+
+  --c-accent: #f2a23a;
+  --c-accent-hover: #ffb556;
+  --c-on-accent: #1d1305;
+  --c-accent-text: #f6b357;
+  --c-accent-soft: rgba(242, 162, 58, .14);
+  --c-accent-line: rgba(242, 162, 58, .55);
+
+  --c-ok: #4cc38a;
+  --c-run: #62a9ff;
+  --c-pause: #b8a1f2;      /* 中断 — kept off amber so it never reads as the accent */
+  --c-err: #f06b6b;
+  --c-ok-soft: rgba(76, 195, 138, .14);
+  --c-run-soft: rgba(98, 169, 255, .14);
+  --c-pause-soft: rgba(184, 161, 242, .14);
+  --c-err-soft: rgba(240, 107, 107, .14);
+
+  --c-wave: #63636f;
+  --c-wave-played: #c08a3e;
+  --shadow-pop: 0 12px 40px rgba(0, 0, 0, .55), 0 0 0 1px var(--c-line-2);
+  color-scheme: dark;
+}
+
+:root[data-theme="light"] {
+  --c-app: #e5e5e9;
+  --c-base: #efeff2;
+  --c-panel: #ffffff;
+  --c-raised: #f4f4f7;
+  --c-hover: #e9e9ee;
+  --c-line: #dcdce2;
+  --c-line-2: #c6c6ce;
+  --c-text: #18181c;
+  --c-text-2: #484851;
+  --c-text-3: #63636d;
+  --c-media: #111114;
+
+  --c-accent: #ec9416;
+  --c-accent-hover: #f6a52e;
+  --c-on-accent: #1d1305;
+  --c-accent-text: #985700;
+  --c-accent-soft: rgba(236, 148, 22, .14);
+  --c-accent-line: rgba(200, 120, 0, .6);
+
+  --c-ok: #1d8653;
+  --c-run: #1f6cd0;
+  --c-pause: #7656c6;
+  --c-err: #cf3a3a;
+  --c-ok-soft: rgba(29, 134, 83, .12);
+  --c-run-soft: rgba(31, 108, 208, .12);
+  --c-pause-soft: rgba(118, 86, 198, .12);
+  --c-err-soft: rgba(207, 58, 58, .12);
+
+  --c-wave: #b9b9c3;
+  --c-wave-played: #c99a5a;
+  --shadow-pop: 0 12px 40px rgba(20, 20, 30, .18), 0 0 0 1px var(--c-line-2);
+  color-scheme: light;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root { --ease: 0ms linear; }
+}

@@ -110,6 +110,7 @@ function updateRewriteButtons() {
     : "";
 
   $("rewrite-form").setAttribute("aria-busy", String(!!writing || submitting));
+  if (typeof syncVideoSteps === "function") syncVideoSteps();
 }
 
 
@@ -134,6 +135,7 @@ function showStoryTab(tab) {
     $("story-" + name + "-tab").setAttribute("aria-pressed", String(name === tab));
   }
   saveStoryLocation();
+  if (typeof syncVideoSteps === "function") syncVideoSteps();
 }
 for (const tab of ["text","assets","boards"]) $("story-" + tab + "-tab").onclick = () => showStoryTab(tab);
 $("open-assets").onclick = () => showStoryTab("assets");
