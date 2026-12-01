@@ -74,3 +74,36 @@ test("board subscriptions ignore superseded reads, retry failures and stop on re
   assert.deepEqual(requests, []);
   assert.deepEqual(tasks.states, {});
 });
+
+test("a focus and visibility pair shares reads, and a departed owner's submit cannot poll the new record", async t => {
+  t.mock.timers.enable({apis:["setTimeout"]});
+  globalThis.window = new EventTarget();
+  globalThis.document = new EventTarget();
+  globalThis.BroadcastChannel = class { postMessage() {} };
+  const reads = [];
+  const post = Promise.withResolvers();
+  globalThis.api = (path, options) => {
+    if (options?.method === "POST") return post.promise;
+    reads.push(path);
+    return Promise.resolve({});
+  };
+  let owner = "first";
+  const tasks = createMVTasks(() => owner, () => {});
+  const handlers = {isCurrentRoute:() => true, active:() => true, syncOperations() {}, renderJobs() {}};
+  tasks.watch(owner, "/one", handlers);
+  const pending = tasks.submit("/one/rewrite", {}, "");
+  tasks.reset();
+  owner = "second";
+  tasks.watch(owner, "/two", handlers);
+  window.dispatchEvent(new Event("focus"));
+  document.dispatchEvent(new Event("visibilitychange"));
+  await settle();
+  const activation = reads.splice(0);
+  post.resolve({});
+  await pending;
+  await settle();
+  assert.deepEqual({activation, afterOldSubmit:reads}, {
+    activation:["/mv/records/second/operations", "/two/videos"], afterOldSubmit:[]
+  });
+  tasks.reset();
+});

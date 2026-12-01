@@ -1,11 +1,11 @@
-import {bind, img, link, referenceFormat, submit, versionSelect} from "./mv2-forms.js";
+import {bind, img, link, referenceFormat, submit} from "./mv2-forms.js";
 
 export function scriptSlots(project, version) {
   return project.slots.filter(slot => slot.script === (version || 1));
 }
 
-function referenceSlot(slots, ref){
-  const matches=s=>s.name===ref.name && s.description===ref.description;
+function referenceSlot(slots, ref, number){
+  const matches=s=>s.reference && number ? s.reference===number : s.name===ref.name && s.description===ref.description;
   const pending=slots.findIndex(s=>matches(s) && (!s.asset || s.asset.missing));
   const used=slots.findIndex(s=>matches(s) && s.asset && !s.asset.missing);
   const index=used>=0?used:pending;
@@ -15,7 +15,7 @@ function referenceSlot(slots, ref){
 }
 
 export function missingReferenceIndices(slots, references) {
-  return references.flatMap((ref, i) => referenceSlot(slots, ref).hasImage ? [] : [i]);
+  return references.flatMap((ref, i) => referenceSlot(slots, ref, i+1).hasImage ? [] : [i]);
 }
 
 export function missingReferenceLabel(slots, references) {
@@ -98,10 +98,26 @@ function bindScriptEditor(view, edit, draftKey, panels, groupCount) {
   return endInline;
 }
 
-function bindReferenceGeneration(view, p, ver, references, {post, url, slotRevision}) {
+function bindReferenceGeneration(view, p, ver, references, {post, url, slotRevision, referenceProgress}) {
   const batchButton = view.querySelector("#generate-all");
   if (!batchButton) return;
   let slots = scriptSlots(p, ver);
+  let choices = p.scripts[ver-1].dependency_choices || {};
+  const choiceFor = (i,edge,j) => edge.sources.length===1 ? edge.sources[0] : choices[(i+1)+"."+j];
+  function generationOrder(indices){
+    const ordered=new Set();
+    function add(i){
+      if(ordered.has(i))return;
+      for(const [j,edge] of (references[i].dependencies || []).entries()){
+        const n=choiceFor(i,edge,j);
+        if(!n)throw Error("请在「"+references[i].name+"」确认引用对象："+edge.use);
+        if(!referenceSlot(slots,references[n-1],n).hasImage)add(n-1);
+      }
+      ordered.add(i);
+    }
+    indices.forEach(add);
+    return [...ordered];
+  }
   let generating=false;
   function refreshReferenceActions(){
     batchButton.disabled=generating || !missingReferenceIndices(slots, references).length;
@@ -110,8 +126,39 @@ function bindReferenceGeneration(view, p, ver, references, {post, url, slotRevis
     batchButton.textContent=missingReferenceLabel(slots, references);
     references.forEach((r,i)=>{
       const item=view.querySelector(`[data-ref-item="${i}"]`);
+      const deps=item.querySelector("[data-dependencies]");
+      if(deps){
+        deps.replaceChildren();
+        for(const [j,edge] of (r.dependencies || []).entries()){
+          const label=document.createElement("label");
+          if(edge.sources.length===1){
+            label.textContent="引用 · "+references[edge.sources[0]-1].name+" · "+edge.use;
+          }else{
+            label.textContent=edge.use;
+            const select=document.createElement("select");
+            select.add(new Option("请选择引用对象",""));
+            edge.sources.forEach(n=>select.add(new Option(references[n-1].name,String(n))));
+            select.value=choiceFor(i,edge,j)||"";
+            select.disabled=generating;
+            select.onchange=async()=>{
+              if(!select.value)return;
+              generating=true;
+              const n=select.value;
+              refreshReferenceActions();
+              try{
+                const updated=await post("scripts/"+ver+"/dependencies/"+(i+1)+"/"+(j+1)+"/"+n+slotRevision(),{},"PUT");
+                choices=updated.scripts[ver-1].dependency_choices;
+                p.updated=updated.updated;
+              }catch(err){batchButton.nextElementSibling.textContent=err.message;}
+              finally{generating=false;refreshReferenceActions();}
+            };
+            label.append(select);
+          }
+          deps.append(label);
+        }
+      }
       const button=item.querySelector(".v2-tools button");
-      const {index,full,label}=referenceSlot(slots, r);
+      const {index,full,label}=referenceSlot(slots, r, i+1);
       const match=item.querySelector(".studio-ref-match");
       if(match){
         const used=slots[index]?.asset;
@@ -135,9 +182,16 @@ function bindReferenceGeneration(view, p, ver, references, {post, url, slotRevis
     refreshReferenceActions();
     const summary=batchButton.nextElementSibling;
     let done=0;
-    const slotFor=i=>referenceSlot(slots, references[i]);
+    const slotFor=i=>referenceSlot(slots, references[i], i+1);
     const free=9-slots.length;
     try {
+      if(p.supports_reference_dependencies && references.length>1 && references.some(ref=>ref.dependencies==null)){
+        const updated=await post("scripts/"+ver+"/dependencies"+slotRevision(),{});
+        p.updated=updated.updated;
+        updated.scripts[ver-1].document.references.forEach((r,i)=>references[i].dependencies=r.dependencies);
+        refreshReferenceActions();
+      }
+      indices=generationOrder(indices);
       const existing=indices.filter(i=>slotFor(i).hasImage);
       const required = indices.filter(i => slotFor(i).pending < 0).length;
       if(existing.length || required>free){
@@ -165,20 +219,25 @@ function bindReferenceGeneration(view, p, ver, references, {post, url, slotRevis
         const status=view.querySelector(`#use-ref-${i} [role=status]`);
         if(batch)summary.textContent=`正在生成 ${done+1}/${indices.length} · ${r.name}`;
         status.textContent="正在生成参考图…";
+        let number=slotFor(i).pending+1;
+        let snapshot;
         try {
-          let number=slotFor(i).pending+1;
           if(!number){
-            const added=await post("slots"+slotRevision(),{name:r.name,description:r.description,script:ver});
+            const added=await post("slots"+slotRevision(),{name:r.name,description:r.description,script:ver,reference:i+1});
             slots = scriptSlots(added, ver);
             p.updated = added.updated;
             number=slots.length;
+            snapshot=added;
           }
+          referenceProgress(p.id,ver,number,r.name,"正在生成…",snapshot);
           const updated=await post("slots/"+number+slotRevision(),{script:ver,instruction:r.description});
           slots = scriptSlots(updated, ver);
           p.updated = updated.updated;
+          referenceProgress(p.id,ver,number,r.name,"",updated);
           status.textContent="已生成，保存在槽位 "+number;
           done++;
         }catch(error){
+          if(number)referenceProgress(p.id,ver,number,r.name,"生成失败："+error.message);
           status.textContent=error.message;
           if(batch){
             summary.textContent=`已完成 ${done}/${indices.length}，${r.name}：${error.message}`;
@@ -187,7 +246,7 @@ function bindReferenceGeneration(view, p, ver, references, {post, url, slotRevis
         }
       }
       if(batch)summary.textContent=`已生成 ${done} 张参考图`;
-    }finally{
+    }catch(error){summary.textContent=error.message;}finally{
       generating=false;
       refreshReferenceActions();
     }
@@ -202,13 +261,13 @@ function bindReferenceGeneration(view, p, ver, references, {post, url, slotRevis
   });
 }
 
-export function renderScript(view, p, ver, {key, needs, params, post, go, url, slotRevision}) {
+export function renderScript(view, p, ver, {key, needs, creating, params, post, go, url, slotRevision, referenceProgress}) {
     const slots = scriptSlots(p, ver);
     view.innerHTML="<h2>剧本</h2>";
     if(!p.listening){view.innerHTML+='<p class="muted">生成剧本需要歌曲的听感分析。</p>'+link(url("audio"),p.song?"去生成听感":"去上传歌曲");return;}
-    const writeForm = p.lyrics_ready === false ? link(url("audio"),"去听歌页识别歌词") : `<form id="write"><label>创作要求（可选）
-      <textarea name="instruction" maxlength="20000" placeholder="留空，由模型根据歌曲提出一个导演方案。"></textarea></label>
-      ${submit("生成剧本")}</form>`;
+    if(!ver || creating){
+      return renderNewScript(view,p,ver,{post,go,url});
+    }
     const text = ver ? p.scripts[ver-1].text : "";
     const prose = text.split(/^(【[^【】\n]+】)\s*$/m).map((part, i) => i % 2
       ? `<h3>${esc(part.slice(1,-1))}</h3>`
@@ -220,9 +279,16 @@ export function renderScript(view, p, ver, {key, needs, params, post, go, url, s
       `<label>${fieldNames[k]}${k==="category" ? `<select name="${path}.${k}">${["角色","场景","道具"].map(c=>`<option ${c===v?"selected":""}>${c}</option>`).join("")}</select>` :
         ["title","name","time_range"].includes(k) ? `<input ${k==="title" && path.startsWith("sections.")?"":"required"} name="${path}.${k}" value="${esc(v)}">` :
         `<textarea required name="${path}.${k}">${esc(v)}</textarea>`}</label>`).join("");
+    const sectionTitles = (doc?.sections || []).map((section, index) => {
+      const title = section.title?.trim();
+      const opening = section.narrative.trim().split(/[，。！？；\n]/, 1)[0];
+      const excerpt = opening.length > 16 ? opening.slice(0,16) + "…" : opening;
+      const label = title && !/^段落\s*\d+$/.test(title) ? title : excerpt;
+      return [String(index+1).padStart(2,"0"), label].filter(Boolean).join(" · ");
+    });
     const groups = doc ? [
       ["导演方案",doc.director,"director"],
-      ...doc.sections.map((r,i)=>[[r.time_range,r.title || "段落 "+(i+1)].filter(Boolean).join(" · "),r,"sections."+i]),
+      ...doc.sections.map((r,i)=>[[r.time_range,sectionTitles[i]].filter(Boolean).join(" · "),r,"sections."+i]),
       ...doc.references.map((r,i)=>["参考图 · "+r.name,r,"references."+i])
     ] : [];
     const editor = doc ? `<div class="v2-edit-layout"><nav aria-label="编辑目录">${groups.map(([title],i)=>`<button type="button" data-group="${i}">${esc(title)}</button>`).join("")}</nav><section><label class="v2-group-picker">编辑内容<select>${groups.map(([title],i)=>`<option value="${i}">${esc(title)}</option>`).join("")}</select></label>${groups.map(([title,r,path],i)=>`<div data-fields="${i}"><h3>${esc(title)}</h3>${editFields(r,path)}</div>`).join("")}</section></div>` :
@@ -231,9 +297,9 @@ export function renderScript(view, p, ver, {key, needs, params, post, go, url, s
     const legacy = text.match(/^\s*【导演方案】\s*([\s\S]*?)【段落剧本】\s*([\s\S]*?)【(?:建议参考图|参考图)】\s*([\s\S]*)$/);
     const sections=doc?.sections||[];
     const editButton=(label,group,id="")=>`<button type="button" class="icon-button" ${id?`id="${id}"`:""} data-edit-group="${group}" data-action-label="${label}" title="${label}" aria-label="${label}"><svg aria-hidden="true"><use href="#i-edit"/></svg></button>`;
-    const sectionMenu=sections.length?`<label class="studio-chapters">定位段落<select data-chapter>${sections.map((r,i)=>`<option value="${i}">${esc(r.title || "段落 "+(i+1))}</option>`).join("")}</select></label>`:"";
+    const sectionMenu=sections.length?`<label class="studio-chapters">定位段落<select data-chapter>${sections.map((r,i)=>`<option value="${i}">${esc(sectionTitles[i])}</option>`).join("")}</select></label>`:"";
     const sectionReader = `<div class="v2-story-reader">${sectionMenu}${sections.map((r,i)=>`<section tabindex="-1">
-      <header class="v2-ref-heading"><h3>${esc(r.title || "段落 "+(i+1))}</h3>${editButton("编辑本段",i+1)}${r.time_range?`<small>${esc(r.time_range)}</small>`:""}</header>
+      <header class="v2-ref-heading"><h3>${esc(sectionTitles[i])}</h3>${editButton("编辑本段",i+1)}${r.time_range?`<small>${esc(r.time_range)}</small>`:""}</header>
       <p class="v2-prose" data-reading>${esc(r.narrative)}</p><div data-inline></div></section>`).join("")}</div>`;
     const references = doc?.references ?? (legacy?.[3]?.trim() || "").split(/\n(?=\s*\d+[.、．]\s*)/).filter(Boolean).map((line,i)=>{
       const content=line.trim().replace(/^\d+[.、．]\s*/,"");
@@ -245,18 +311,18 @@ export function renderScript(view, p, ver, {key, needs, params, post, go, url, s
       <nav aria-label="素材目录"><h3>素材目录</h3>${references.map((r,i)=>`<button type="button" data-ref-index="${i}"><span>${esc(r.name)}</span><small>${esc(r.category)}</small></button>`).join("")}</nav>
       <div><label class="v2-section-picker">选择素材<select>${references.map((r,i)=>`<option value="${i}">${esc([r.category,r.name].filter(Boolean).join(" · "))}</option>`).join("")}</select></label>
       ${references.map((r,i)=>{
-        const {index:slot,full,label}=referenceSlot(slots, r);
+        const {index:slot,full,label}=referenceSlot(slots, r, i+1);
         const blocks=r.description.trim().split(/\r?\n\s*\n/);
         const framingStart=r.layout && r.aspect_ratio
           ? blocks.findIndex((block,index)=>index>0 && block.trimStart().startsWith(r.aspect_ratio)) : -1;
         const framing=framingStart>0 ? blocks.splice(framingStart) : [];
         return `<section data-ref-item="${i}" hidden><header class="v2-ref-heading"><h3>${esc(r.name)}</h3>${editButton(doc?"编辑素材":"编辑剧本原文",1+sections.length+i)}
           <div class="v2-ref-meta">${referenceFormat(r) || (r.category?`<small>${esc(r.category)}</small>`:"")}${slot>=0?link(url("refs/"+(slot+1)),"已用于槽位 "+(slot+1)):""}</div></header>
-          <div data-reading><div class="studio-ref-match"></div>${blocks.map(paragraph).join("")}${framing.length?`<details><summary>构图要求</summary>${framing.map(paragraph).join("")}</details>`:""}
+          <div data-reading><div class="studio-ref-match"></div><div data-dependencies></div>${blocks.map(paragraph).join("")}${framing.length?`<details><summary>构图要求</summary>${framing.map(paragraph).join("")}</details>`:""}
           ${doc?`<div class="v2-tools"><form id="use-ref-${i}"><button class="secondary" ${full?"disabled":""}>${label}</button><span role="status"></span></form></div>` :""}</div><div data-inline></div></section>`;
       }).join("")}</div></div>` : "<p>本版剧本暂无参考图。</p>";
     const panels = doc ? [
-      `<header class="v2-ref-heading"><h3>${esc(doc.director.title)}</h3>${editButton("编辑导演方案",0)}</header><div data-reading>${paragraph(doc.director.concept)}<h4>美术风格</h4>${paragraph(doc.director.visual_style)}</div><div data-inline></div>`,
+      `<div class="studio-director-reader"><header class="v2-ref-heading"><h3>${esc(doc.director.title)}</h3>${editButton("编辑导演方案",0)}</header><div data-reading>${paragraph(doc.director.concept)}<section class="director-style"><h4>美术风格</h4>${paragraph(doc.director.visual_style)}</section></div><div data-inline></div></div>`,
       sectionReader,
       refReader
     ] : legacy && [0,1,2].map(i=>i===2?refReader:`<header class="v2-ref-heading"><h3>${labels[i]}</h3>${editButton("编辑剧本原文",0)}</header><div data-reading>${paragraph(legacy[i+1].trim())}</div><div data-inline></div>`);
@@ -267,19 +333,20 @@ export function renderScript(view, p, ver, {key, needs, params, post, go, url, s
     const tabs = panels ? `<div role="tablist" aria-label="剧本内容" class="tab-strip v2-doc-tabs">${labels.map((label,i)=>
       `<button type="button" id="doc-tab-${i}" role="tab" aria-controls="doc-panel-${i}">${label}</button>`).join("")}</div>
       ${panels.map((html,i)=>`<section role="tabpanel" id="doc-panel-${i}" aria-labelledby="doc-tab-${i}" tabindex="0" hidden>${html}</section>`).join("")}` : prose;
-    view.innerHTML = `<div class="v2-script-head"><h2>剧本</h2>
-      ${ver ? `${versionSelect("正在查看",p.scripts,ver)}<button class="secondary" type="button" id="new-script" aria-expanded="false" aria-controls="new-script-panel">生成新版</button>` : ""}</div>
-      ${ver ? `<div id="new-script-panel" hidden>${writeForm}</div>` : ""}
-      <article class="v2-script-main">
-      ${ver ? `<details class="v2-edit" ${panels?"hidden":""}><summary>编辑此版</summary>
-        <form id="edit">${submit("另存为剧本 V"+(p.scripts.length+1))}<span data-draft role="status"></span>${editor}</form></details><div class="v2-script-text">${tabs}</div>` : writeForm}
-      </article>`;
+    const scriptTitle = record => record.document?.director?.title ||
+      (record.text || "").replace(/【[^】]*】/g, "").trim().split(/\n/)[0].slice(0, 24) || "未命名";
+    const versionList = ver ? `<nav class="studio-versions" aria-label="剧本版本"><h3>剧本版本 · ${p.scripts.length}</h3>${p.scripts.map((record, i) => [record, i + 1]).reverse().map(([record, n]) =>
+      `<button type="button" data-version="${n}" ${n === ver ? 'aria-current="true"' : ""}><span><b>V${n}</b>${esc(scriptTitle(record))}</span><small>${record.source ? "修订自 V" + record.source : n === 1 ? "初稿" : "按导演方案写成"}</small></button>`).join("")}</nav>` : "";
+    const kicker = doc ? `<span class="muted">导演方案 · ${sections.length} 段 · ${references.length} 张参考图需求</span>` : "";
+    view.innerHTML = `<div class="studio-script-layout${needs ? " is-needs" : ""}">${versionList}
+      <article class="v2-script-main"><div class="v2-script-head"><h2>${ver ? "剧本 V" + ver : "剧本"}</h2>${kicker}${needs?"":`<a class="studio-new-script" href="${url("script/new?v="+ver)}">新建剧本</a>`}</div>
+      <details class="v2-edit" ${panels?"hidden":""}><summary>编辑此版</summary>
+        <form id="edit">${submit("另存为剧本 V"+(p.scripts.length+1))}<span data-draft role="status"></span>${editor}</form></details><div class="v2-script-text">${tabs}</div></article></div>`;
     const edit=view.querySelector("#edit"), draftKey=key+"-draft-"+ver;
     const chapter=view.querySelector("[data-chapter]");
     if(chapter)chapter.onchange=()=>view.querySelectorAll(".v2-story-reader>section")[chapter.selectedIndex].focus();
     if(needs){
       view.querySelector(".v2-script-head h2").textContent="按剧本补图";
-      view.querySelector("#new-script")?.remove();
       view.querySelector('[role="tablist"]')?.setAttribute("hidden","");
       view.insertAdjacentHTML("afterbegin",link(url("refs"),"‹ 用图槽位"));
     }
@@ -303,17 +370,12 @@ export function renderScript(view, p, ver, {key, needs, params, post, go, url, s
       selector.onchange=()=>selectRef(selector.selectedIndex);
       selectRef(Math.max(0,Math.min(entries.length-1,Number(sessionStorage.getItem(refKey))||0)));
     }
-    const select=view.querySelector(".v2-script-head select");
-    const newScript=view.querySelector("#new-script");
-    if(newScript){
-      const panel=view.querySelector("#new-script-panel");
-      newScript.onclick=()=>{
-        panel.hidden=!panel.hidden;
-        newScript.setAttribute("aria-expanded",String(!panel.hidden));
-        if(!panel.hidden)panel.querySelector("textarea").focus();
-      };
-    }
-    if(select)select.onchange=()=>{sessionStorage.setItem(key,select.value);go(needs?"refs/needs?v="+select.value:"script");};
+    delegateClicks(view.querySelector(".studio-versions") || document.createElement("nav"), {
+      "[data-version]": button => {
+        sessionStorage.setItem(key, button.dataset.version);
+        go(needs ? "refs/needs?v=" + button.dataset.version : "script");
+      },
+    });
     const save=async body=>{const updated=await post("scripts",body);if(body.source){sessionStorage.removeItem(draftKey);const selection=view.querySelector("[data-ref-reader] select");if(selection)sessionStorage.setItem(key+"-reference-"+updated.scripts.length,selection.value);}sessionStorage.setItem(key,updated.scripts.length);await go("script");};
     if (panels) {
       const buttons = [...view.querySelectorAll('[role="tab"]')];
@@ -345,7 +407,7 @@ export function renderScript(view, p, ver, {key, needs, params, post, go, url, s
         target.focus({preventScroll:true});
         target.scrollIntoView({block:"start"});
       }
-      if (doc) bindReferenceGeneration(view, p, ver, references, {post, url, slotRevision});
+      if (doc) bindReferenceGeneration(view, p, ver, references, {post, url, slotRevision, referenceProgress});
     }
     bind("edit",f=>{
       if(!doc)return save({source:ver,text:f.get("text")});
@@ -356,9 +418,54 @@ export function renderScript(view, p, ver, {key, needs, params, post, go, url, s
       }
       return save({source:ver,document:updated});
     });
-    bind("write",async f=>{
-      if(newScript){newScript.disabled=true;select.disabled=true;}
-      try { await save({instruction:f.get("instruction")}); }
-      finally { if(newScript){newScript.disabled=false;select.disabled=false;} }
+}
+
+function renderNewScript(view,p,ver,{post,go,url}) {
+    let batch = p.direction_batches?.at(-1);
+    const writeForm = p.lyrics_ready === false ? link(url("audio"),"去听歌页识别歌词") : `<section class="v2-direction-picker">
+      <form id="directions"><label>创作要求（可选）
+      <textarea name="instruction" maxlength="20000" placeholder="留空，根据歌词和听感构思。">${esc(batch?.instruction || "")}</textarea></label>
+      <button type="submit" class="${batch?"secondary":"primary"}">${batch?"换一批":"生成 3 个导演方案"}</button></form>
+      <form id="write" hidden><fieldset><legend>选择导演方案</legend><p data-interpretation hidden></p><div data-options></div></fieldset>
+      ${submit("按此方案写剧本")}</form></section>`;
+    view.innerHTML=`<article class="studio-script-create">
+      ${ver?link(url("script?v="+ver),"‹ 返回剧本 V"+ver):""}<h2>新建剧本</h2>${writeForm}</article>`;
+    const generate=view.querySelector("#directions"), write=view.querySelector("#write");
+    if(!generate)return;
+    const choose=()=>{
+      if(!batch)return;
+      write.hidden=false;
+      const interpretation=write.querySelector("[data-interpretation]");
+      interpretation.hidden=!batch.song_interpretation;
+      interpretation.textContent=batch.song_interpretation?"全曲解读 · "+batch.song_interpretation:"";
+      write.querySelector("[data-options]").innerHTML=batch.directions.map(d=>`<label class="v2-direction">
+        <input type="radio" required name="direction_id" value="${esc(d.id)}">
+        <span><strong>${esc(d.title)}</strong><span>${esc(d.concept)}</span><small class="direction-detail">美术风格 · ${esc(d.visual_style)}</small>
+        ${d.lyric_anchor?`<small>${p.lyrics?.trim()?"歌词":"情绪"}落点 · ${esc(d.lyric_anchor)}</small>`:""}
+        <small class="direction-detail">声画落点 · ${esc(d.music_cue)}</small></span></label>`).join("");
+      const button=generate.querySelector("button");
+      button.textContent="换一批";
+      button.className="secondary";
+    };
+    choose();
+    bind(generate,async f=>{
+      const submit=write.querySelector("button");
+      submit.disabled=true;
+      try{
+        const updated=await post("directions?expected="+encodeURIComponent(p.updated),{instruction:f.get("instruction")});
+        p.updated=updated.updated;
+        batch=updated.direction_batches.at(-1);
+        choose();
+        write.querySelector("input").focus();
+      }finally{submit.disabled=false;}
+    });
+    bind(write,async f=>{
+      const button=generate.querySelector("button");
+      button.disabled=true;
+      try{
+        const updated=await post("scripts?expected="+encodeURIComponent(p.updated),{direction_id:f.get("direction_id")});
+        await go("script?v="+updated.scripts.length);
+      }
+      finally{button.disabled=false;}
     });
 }

@@ -1,6 +1,6 @@
 // Keep the moving card attached to the pointer while the grid reserves its new cell.
 export function enableSlotDrag(list, saveMove) {
-  const cards = [...list.children];
+  let cards;
   const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
   let drag = null;
   let frame = 0;
@@ -82,7 +82,9 @@ export function enableSlotDrag(list, saveMove) {
 
   list.onpointerdown = event => {
     const handle = event.target.closest(".v2-grip");
-    if (!handle || !event.isPrimary || event.button !== 0 || drag || cards.length < 2) return;
+    if (!handle || !event.isPrimary || event.button !== 0 || drag) return;
+    cards = [...list.children];
+    if (cards.length < 2) return;
     event.preventDefault();
     const card = handle.closest("[data-number]");
     const rect = card.getBoundingClientRect();

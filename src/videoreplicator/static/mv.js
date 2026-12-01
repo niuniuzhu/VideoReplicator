@@ -5,7 +5,7 @@ import {asDataURL, storedBlob, bindPhotoStack, positionPhoto} from "./mv-editor.
 
 const workspacePage = location.pathname === "/mv-workspace" ||
   (location.pathname === "/static/index.html" && new URLSearchParams(location.search).has("workspace"));
-if (workspacePage && !location.hash) history.replaceState(null, "", "#mv");
+if (workspacePage && !location.hash) history.replaceState(null, "", "#mv-studio");
 
 const images = [];
 const stack = get("stack");
@@ -18,7 +18,6 @@ let savedSong;
 let currentRecord = null;
 const tasks = createMVTasks(() => currentRecord, refreshRecords);
 let viewGeneration = 0;
-let recordsRequest = 0;
 let expanded = false;
 let nameEditing = false;
 let nameSaving = false;
@@ -351,34 +350,14 @@ function resetForm() {
 
 
 
-async function refreshRecords() {
-  const request = ++recordsRequest;
-  const current = () => request === recordsRequest && location.hash === "#mv";
-  let records;
-  try {
-    records = await api("/mv/records");
-  } catch (error) {
-    if (current()) throw error;
-    return;
-  }
-  if (!current()) return;
-  get("list").innerHTML = records.length ? records.map(record => `<article class="panel mv-record">
-    <a href="#mv/${encodeURIComponent(record.id)}">${esc(record.name)}</a>
-    <span class="muted">${record.versions} 个版本 · ${date(record.updated_at)}</span>
-    <a class="secondary" href="#mv/${encodeURIComponent(record.id)}">进入编辑</a>
-    <button type="button" class="icon-button danger" data-remove="${esc(record.id)}" aria-label="删除 ${esc(record.name)}" title="删除记录">${icon("trash")}</button>
-  </article>`).join("") : '<p class="muted">暂无制作记录。</p>';
-}
-
-delegateClicks(get("list"), {
-  "[data-remove]": button => removeRecord(button.dataset.remove, button.closest("article").querySelector("a").textContent),
-});
+// Older MV records are reached only through existing links; the record list
+// and the "new MV" composer were retired in favour of the director desk.
+async function refreshRecords() {}
 
 function removeRecord(id, name) {
   confirmDelete("删除 MV 制作记录", `删除「${name}」及其所有分镜版本、素材和已生成的视频？`, async () => {
     const result = await api("/mv/records/" + id, {method:"DELETE"});
-    if (currentRecord === id) location.hash = "#mv";
-    else { get("result").hidden = true; await refreshRecords(); }
+    if (currentRecord === id) location.hash = "#mv-studio";
     return result;
   });
 }
@@ -484,32 +463,26 @@ window.openMVView = async hash => {
   const generation = ++viewGeneration;
   const [path, query] = hash.split("?");
   const id = path.split("/")[1] || null;
+  if (!id) { location.replace("#mv-studio"); return; }
   const restoreVersionFocus = focusVersionHash === "#" + hash || document.activeElement === get("retry-load");
   focusVersionHash = "";
-  get("load-state").hidden = !id;
+  get("load-state").hidden = false;
   get("load-message").classList.remove("is-error");
   get("retry-load").hidden = true;
   const composer = generate.closest(".mv-composer");
-  if (currentRecord || id) resetForm();
+  resetForm();
   currentRecord = id;
-  get("history").hidden = !!id;
-  get("back").hidden = !id;
   get("detail-tools").hidden = true;
   get("materials").hidden = true;
   get("edit-reference").hidden = true;
   get("materials").setAttribute("aria-expanded","false");
-  get("title").textContent = id ? "MV 制作" : "新建 MV";
+  get("title").textContent = "MV 制作";
   get("edit-name").hidden = true;
   get("name-editor").hidden = true;
-  generate.textContent = id ? "生成新版本分镜" : "生成分镜方案";
-  generate.disabled = !!id;
+  generate.textContent = "生成新版本分镜";
+  generate.disabled = true;
   get("analysis-new").disabled = false;
-  composer.hidden = !!id;
-  if (!id) {
-    void syncBrowserTasks();
-    restorePrompt("new", "");
-    return refreshRecords();
-  }
+  composer.hidden = true;
   const version = new URLSearchParams(query).get("version");
   get("load-message").textContent = version ? "正在读取分镜 V" + version + "…" : "正在读取 MV 制作记录…";
   let record;
@@ -617,8 +590,7 @@ async function generateStoryboard() {
     if (savedSong && !get("analysis-options").hidden) body.listening_version = Number(get("analysis-version").value);
     Object.assign(body, await songPCM(source));
     body.song_data = (await asDataURL(source)).split(",")[1];
-    const result = id ? await tasks.submit("/mv/records/" + id + "/versions", body, previous)
-                      : await post("/mv/storyboard", body);
+    const result = await tasks.submit("/mv/records/" + id + "/versions", body, previous);
     if (generation !== viewGeneration || location.hash !== hash) return;
     try {
       if (localStorage.getItem(promptKey) === body.instruction) localStorage.removeItem(promptKey);
@@ -638,14 +610,8 @@ async function generateStoryboard() {
   } finally {
     composer.inert = false;
     get("detail-tools").inert = false;
-    generate.textContent = currentRecord ? "生成新版本" : "生成分镜方案";
+    generate.textContent = "生成新版本";
   }
 }
-generate.onclick = () => action(generate, () => currentRecord ? generateStoryboard()
-  : withBrowserTask("mv-new", generateStoryboard));
-document.addEventListener("vr-task-state", () => {
-  if (currentRecord || generate.hasAttribute("aria-busy")) return;
-  generate.disabled = browserTasks.has("mv-new");
-  generate.textContent = generate.disabled ? "正在生成分镜…" : "生成分镜方案";
-});
+generate.onclick = () => action(generate, generateStoryboard);
 audio.onerror = () => { get("feedback").textContent = "无法预览这首歌曲，请点击「更换歌曲」重新选择。"; };

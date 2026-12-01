@@ -114,10 +114,11 @@ function bindBoardSnapshots(board, {tasks, currentOwner, nameBusy, syncImages, p
   return async function refreshSnapshot(changedPath) {
     if (!active() || (changedPath && changedPath !== ownerPath && !changedPath.startsWith(ownerPath + "/"))) return;
     const read = ++snapshotRead;
+    const isLatest = () => active() && read === snapshotRead;
     const priorName = get("title").textContent;
     try {
       const record = await api(ownerPath + "?version=" + board.number);
-      if (!active() || read !== snapshotRead) return;
+      if (!isLatest()) return;
       if (!projectTitle && currentOwner() && !nameBusy() && priorName === get("title").textContent) {
         get("title").textContent = get("name").value = record.name;
         const picker = get("version");
@@ -129,13 +130,13 @@ function bindBoardSnapshots(board, {tasks, currentOwner, nameBusy, syncImages, p
       applySnapshot(record.snapshot);
       void refresh();
     } catch (error) {
-      if (!active() || read !== snapshotRead || error.status !== 404) return;
+      if (!isLatest() || error.status !== 404) return;
       if (onVersionMissing) { void onVersionMissing(); return; }
       if (!currentOwner()) { get("result").hidden = true; return; }
       try {
         const latest = await api(ownerPath);
-        if (active()) location.replace("#mv/" + board.record_id + "?version=" + latest.number);
-      } catch (missing) { if (active() && missing.status === 404) location.hash = "#mv"; }
+        if (isLatest()) location.replace("#mv/" + board.record_id + "?version=" + latest.number);
+      } catch (missing) { if (isLatest() && missing.status === 404) location.hash = "#mv"; }
     }
   };
 }
@@ -188,7 +189,7 @@ export function displayBoard(board, options) {
       const result = await api(path + (last ? "?delete_if_last=true" : ""), {method:"DELETE"});
       if (isCurrentRoute() && get("delete-version").onclick === deleteVersion) {
         if (result.next_version) location.replace(`#mv/${board.record_id}?version=${result.next_version}`);
-        else if (currentOwner()) location.replace("#mv");
+        else if (currentOwner()) location.replace("#mv-studio");
         else {
           get("result").hidden = true;
           await refreshRecords();

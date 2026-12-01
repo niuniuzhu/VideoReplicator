@@ -1,53 +1,73 @@
-/* Shared by the library, analysis, story workspace and activity views. */
-:root {
-  color-scheme: light;
-  --bg: #f3f6f6;
-  --card: #fff;
-  --surface-subtle: #edf2f2;
-  --ink: #172c33;
-  --muted: #546970;
-  --line: #d4dfe0;
-  --control-line: #809397;
-  --brand: #08766b;
-  --brand-fill: var(--brand);
-  --hover: #075e56;
-  --on-brand: #fff;
-  --assist: #ba3e15;
-  --assist-hover: #9b310b;
-  --on-assist: #fff;
-  --tint: #e5f4ef;
-  --success: #19664a;
-  --pending: #34549f;
-  --pending-bg: #eaf0ff;
-  --warning: #795313;
-  --warning-bg: #fff2d6;
-  --danger: #a62e40;
-  --danger-bg: #fff0f2;
-  --on-danger: #fff;
-  --scrim: #10212780;
-  --media-bg: #142128;
-  --studio-surface: #fcfbf7;
-  --studio-panel: #eef1e9;
-  --studio-divider: #c7cfc4;
-  --media-overlay-bg: #102127b3;
-  --media-overlay-ink: #fff;
-  --code-bg-dark: #101a1f;
-  --shadow: 0 16px 56px #12272e24;
+/* VideoReplicator design tokens (2026-12 redesign).
+   Dark is the default; [data-theme="light"] opts into the light palette.
+   Older token names (bg, card, brand…) stay as the public API used by every
+   stylesheet; their values now come from the professional editing palette. */
+:root,
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  /* Surfaces, deepest to most raised */
+  --app: #0e0e10;            /* sidebar and workspace chrome */
+  --bg: #141417;             /* page / workspace background */
+  --card: #1b1b1f;           /* panels, tables, cards */
+  --surface-subtle: #232328; /* inputs, raised rows, clips */
+  --hover-bg: #2b2b31;
+  --line: #29292f;
+  --control-line: #3a3a42;
+  --ink: #ececef;
+  --muted: #b1b1b9;
+  --faint: #8c8c96;
 
-  --nav-selected-bg: var(--tint);
+  /* Accent: amber for primary actions, selection and playheads */
+  --brand: #f6b357;          /* accent as text / outline */
+  --brand-fill: #f2a23a;     /* accent as fill */
+  --hover: #ffb556;
+  --on-brand: #1d1305;
+  --tint: rgba(242, 162, 58, .14);
+  --nav-selected-bg: var(--surface-subtle);
+  --assist: var(--surface-subtle);
+  --assist-hover: var(--hover-bg);
+  --on-assist: var(--ink);
+
+  /* Status — always paired with text */
+  --success: #4cc38a;
+  --success-bg: rgba(76, 195, 138, .14);
+  --pending: #62a9ff;
+  --pending-bg: rgba(98, 169, 255, .14);
+  --warning: #b8a1f2;        /* interrupted; kept off amber so it never reads as the accent */
+  --warning-bg: rgba(184, 161, 242, .14);
+  --danger: #f06b6b;
+  --danger-bg: rgba(240, 107, 107, .14);
+  --on-danger: #1f0b0b;
+
+  --scrim: #000000a6;
+  --media-bg: #000;
+  --studio-surface: var(--card);
+  --studio-panel: var(--surface-subtle);
+  --studio-divider: var(--line);
+  --media-overlay-bg: #000000a3;
+  --media-overlay-ink: #f1f1f3;
+  --code-bg-dark: #0e0e10;
+  --wave: #63636f;
+  --wave-played: #c08a3e;
+  --shadow: 0 12px 40px #0000008c, 0 0 0 1px var(--control-line);
+
   --feedback-info-bg: var(--pending-bg);
   --feedback-error-bg: var(--danger-bg);
-  --font-ui: system-ui, "Segoe UI", "Microsoft YaHei", sans-serif;
-  --font-mono: ui-monospace, Consolas, monospace;
-  --text-small: .75rem;
-  --text-label: .875rem;
-  --line-ui: 1.6;
-  --line-prose: 1.8;
-  --text-body: 1rem;
-  --text-section: 1.25rem;
-  --text-card: 1.125rem;
-  --text-title: 2rem;
-  --text-story-title: 1.5rem;
+
+  /* Type */
+  --font-ui: "Inter", "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Mono", ui-monospace, Consolas, monospace;
+  --text-small: .75rem;        /* 12 · timecodes, badges, captions */
+  --text-label: .8125rem;      /* 13 · UI text, controls, tables */
+  --text-body: .875rem;        /* 14 · reading text */
+  --text-card: .875rem;        /* 14 · card titles (semibold) */
+  --text-section: 1rem;        /* 16 · panel titles */
+  --text-title: 1.25rem;       /* 20 · page titles */
+  --text-story-title: 1.5rem;  /* 24 · story / script titles */
+  --line-ui: 1.45;
+  --line-prose: 1.75;
+
+  /* Space (4px grid) */
   --space-1: 4px;
   --space-2: 8px;
   --space-3: 12px;
@@ -55,61 +75,74 @@
   --space-5: 20px;
   --space-6: 24px;
   --space-8: 32px;
-  --radius-control: 8px;
-  --radius: 12px;
-  --radius-dialog: 16px;
-  --target: 44px;
+
+  /* Shape and sizing */
+  --radius-control: 4px;
+  --radius: 6px;
+  --radius-dialog: 10px;
+  --target: 32px;
+  --control-height: 30px;
   --card-padding: var(--space-3) var(--space-4);
   --card-gap: var(--space-3);
-  --control-height: 36px;
-  --button-padding: var(--space-1) var(--space-2);
+  --button-padding: var(--space-1) var(--space-3);
   --action-gap: var(--space-2);
-  --select-option-height: 32px;
-  --select-arrow-space: 28px;
-  --page-width: 1280px;
-  --motion: 160ms;
+  --select-option-height: 28px;
+  --select-arrow-space: 26px;
+  --page-width: 1280px;        /* reading width for document-style pages */
+  --bar-height: 48px;
+  --sidebar-width: 216px;
+  --rail-width: 56px;
+  --inspector-width: 360px;
+  --motion: 140ms;
   --motion-spread: 300ms;
 }
-:root[data-theme="dark"] {
-  color-scheme: dark;
-  --bg: #121212;
-  --card: #1e1e1e;
-  --surface-subtle: #292929;
-  --studio-surface: var(--card);
-  --studio-panel: var(--surface-subtle);
-  --studio-divider: var(--line);
-  --media-bg: var(--bg);
-  --media-overlay-bg: #121212b3;
-  --code-bg-dark: var(--bg);
-  --ink: #f4f1ee;
-  --muted: #bdbab9;
-  --line: #414141;
-  --control-line: #858585;
-  --brand: #f2a5b3;
-  --brand-fill: #9f304e;
-  --hover: #b63e5c;
-  --on-brand: #fff7f8;
-  --assist: #e4a8b4;
-  --assist-hover: #f2bcc7;
-  --on-assist: #321722;
-  --tint: #252525;
-  --nav-selected-bg: #49212c;
-  --success: #97dfba;
-  --pending: #c2ceff;
-  --pending-bg: #29364c;
-  --warning: #efd092;
-  --warning-bg: #443924;
-  --danger: #ffa4ad;
-  --danger-bg: #452a33;
-  --on-danger: #351520;
-  --scrim: #000a;
-  --shadow: 0 16px 56px #0005;
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --app: #e5e5e9;
+  --bg: #efeff2;
+  --card: #ffffff;
+  --surface-subtle: #f4f4f7;
+  --hover-bg: #e9e9ee;
+  --line: #dcdce2;
+  --control-line: #c6c6ce;
+  --ink: #18181c;
+  --muted: #484851;
+  --faint: #63636d;
+
+  --brand: #985700;
+  --brand-fill: #ec9416;
+  --hover: #f6a52e;
+  --on-brand: #1d1305;
+  --tint: rgba(236, 148, 22, .14);
+
+  --success: #1d8653;
+  --success-bg: rgba(29, 134, 83, .12);
+  --pending: #1f6cd0;
+  --pending-bg: rgba(31, 108, 208, .12);
+  --warning: #7656c6;
+  --warning-bg: rgba(118, 86, 198, .12);
+  --danger: #cf3a3a;
+  --danger-bg: rgba(207, 58, 58, .12);
+  --on-danger: #fff;
+
+  --scrim: #10101880;
+  --media-bg: #111114;
+  --media-overlay-bg: #111114b3;
+  --code-bg-dark: #18181c;
+  --wave: #b9b9c3;
+  --wave-played: #c99a5a;
+  --shadow: 0 12px 40px #14141e2e, 0 0 0 1px var(--control-line);
 }
 
 @media (pointer: coarse) {
-  :root { --control-height: var(--target); --select-option-height: var(--target); }
+  :root, :root[data-theme] { --target: 44px; --control-height: 44px; --select-option-height: 44px; }
 }
 
 @media (max-width: 35rem) {
-  :root { --action-gap: var(--space-1); --card-padding: var(--space-3); }
+  :root, :root[data-theme] { --action-gap: var(--space-1); --card-padding: var(--space-3); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root, :root[data-theme] { --motion: 0ms; --motion-spread: 0ms; }
 }

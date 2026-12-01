@@ -39,12 +39,17 @@ function subscribe(tasks, owner, path, {isCurrentRoute, active, syncOperations, 
   });
   const videos = pollTaskState(path + "/videos", 3000, isCurrentRoute, renderJobs, {active, onError:showRefreshError});
   operations.schedule();
+  let activation;
   return {
-    poll: operations.refresh, refreshVideos: videos.refresh, refreshSnapshot,
-    refresh(changedOwner) {
+    owner, poll: operations.refresh, refreshVideos: videos.refresh, refreshSnapshot,
+    activate() {
+      if (!active() || activation) return;
+      activation = Promise.all([operations.refresh(), videos.refresh()]).finally(() => { activation = null; });
+    },
+    refresh(changedOwner, scope) {
       if ((!changedOwner || changedOwner === owner) && active()) {
         void operations.refresh();
-        void videos.refresh();
+        if (scope !== "operations") void videos.refresh();
       }
     },
     stop() {
@@ -61,16 +66,18 @@ export function createMVTasks(currentOwner, refreshRecords) {
   const tasks = {
     states: {},
     refreshEditor: null,
-    notify(owner) { channel?.postMessage(owner); },
+    notify(change) { channel?.postMessage(change); },
     snapshot(path) { return current?.refreshSnapshot(path); },
-    submit(path, body, previous) {
-      const owner = currentOwner();
-      tasks.notify(owner);
-      return api(path, {method:"POST", headers:{"Content-Type":"application/json", "X-MV-Previous":previous},
-        body:JSON.stringify(body)}).finally(() => {
-          tasks.notify(owner);
-          void current?.poll();
-        });
+    submit(path, body, previous, scope) {
+      const submittedOwner = currentOwner() ?? current?.owner;
+      const change = scope ? {owner:submittedOwner, scope} : submittedOwner;
+      const pending = api(path, {method:"POST", headers:{"Content-Type":"application/json", "X-MV-Previous":previous},
+        body:JSON.stringify(body)});
+      tasks.notify(change);
+      return pending.finally(() => {
+        tasks.notify(change);
+        if (current && current.owner === submittedOwner) void current.poll();
+      });
     },
     reset() {
       current?.stop();
@@ -87,13 +94,12 @@ export function createMVTasks(currentOwner, refreshRecords) {
   document.addEventListener("vr-mv-refresh", event => {
     const path = event.detail;
     if (path && !path.startsWith("/mv/")) return;
-    if (location.hash === "#mv") void refreshRecords().catch(error => notice(error.message, true));
     void tasks.snapshot(path);
   });
-  if (channel) channel.onmessage = event => current?.refresh(event.data);
-  window.addEventListener("focus", () => current?.refresh());
+  if (channel) channel.onmessage = ({data}) => current?.refresh(data?.owner ?? data, data?.scope);
+  window.addEventListener("focus", () => current?.activate());
   document.addEventListener("visibilitychange", () => {
-    if (!document.hidden) current?.refresh();
+    if (!document.hidden) current?.activate();
   });
   return tasks;
 }
