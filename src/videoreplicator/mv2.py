@@ -15,6 +15,7 @@ from PIL import Image, UnidentifiedImageError
 from pydantic import BaseModel, Field
 
 from . import media, mv_records
+from .mv2_dependencies import Dependency, PLAN_RULE, validate_edges, plan_existing, reference_number, dependency_assets
 from .models import ModelClient
 from .music_listening import request_analysis
 from .mv import MVInput, generate_mv_prompt, picture_content, rewrite_clip_content, song_lyrics, source_sections
@@ -44,6 +45,16 @@ class StoryParagraph(BaseModel):
     narrative: str = Field(min_length=1)
 
 
+class DirectionOption(Direction):
+    lyric_anchor: str = Field(min_length=1, description="一个可见的行动或画面变化怎样表达全曲主旨；纯音乐写情绪落点")
+    music_cue: str = Field(min_length=1, description="一处具体的声画落点")
+
+
+class DirectionBatch(BaseModel):
+    song_interpretation: str = Field(min_length=1, description="三个方案共用的全曲解读，包含主要表达与情绪变化")
+    directions: list[DirectionOption] = Field(min_length=3, max_length=3)
+
+
 class ScriptSection(StoryParagraph):
     time_range: str = ""
 
@@ -54,6 +65,7 @@ IMAGE_SIZES = {"16:9": "1536x864", "9:16": "864x1536", "1:1": "1024x1024"}
 
 
 class Reference(BaseModel):
+    dependencies: list[Dependency] | None = None
     subject_type: SubjectType | None = None
     aspect_ratio: AspectRatio | None = None
     layout: str | None = None
@@ -81,6 +93,7 @@ class ReferenceDescription(BaseModel):
 
 
 class PlannedReference(ReferenceDescription):
+    dependencies: list[Dependency] = Field(max_length=9, description=PLAN_RULE)
     name: str = Field(min_length=1, max_length=255)
     subject_type: SubjectType
     shape: Literal["横向", "纵向", "紧凑"]
@@ -103,7 +116,7 @@ class PlannedReference(ReferenceDescription):
             elif category == "道具" and self.shape == "紧凑":
                 ratio = "1:1"
         framing = prompts["mv-ref-" + template].format(ratio=ratio)
-        return Reference(name=self.name, category=category, subject_type=subject, aspect_ratio=ratio,
+        return Reference(dependencies=self.dependencies, name=self.name, category=category, subject_type=subject, aspect_ratio=ratio,
                          layout=layout, description=self.description.rstrip() + "\n\n" + framing)
 
 
@@ -114,14 +127,19 @@ class PlannedScript(BaseModel):
 
 
 class SlotRequest(Name):
+    reference: int | None = Field(default=None, ge=1, le=9)
     asset: UUID | None = None
     description: str = Field(default="", max_length=4000)
     script: int | None = Field(default=None, ge=1)
 
 
-class ScriptRequest(BaseModel):
-    document: ScriptDocument | None = None
+class DirectionRequest(BaseModel):
     instruction: str = Field(default="", max_length=20000)
+
+
+class ScriptRequest(DirectionRequest):
+    direction_id: UUID | None = None
+    document: ScriptDocument | None = None
     source: int | None = Field(default=None, ge=1)
     text: str | None = Field(default=None, min_length=1, max_length=20000)
 
@@ -360,8 +378,44 @@ def register(app, config, catalog):
             p["lyrics"] = "\n".join(cleaned)
         return project_files.change(pid, save, expected)
 
+    def song_brief(p, instruction):
+        if not p["listening"]:
+            raise ValueError("请先生成听感")
+        if "lyrics" not in p:
+            raise ValueError("请先到听歌页识别歌词")
+        return {"duration_seconds": p["song"]["duration"], "music_listening": p["listening"],
+                "lyrics": p["lyrics"], "lyric_ranges": p.get("lyric_ranges", []), "instruction": instruction}
+
+    @router.post("/projects/{pid}/directions")
+    def directions(pid: UUID, body: DirectionRequest, expected: str | None = None):
+        def save(p, folder):
+            brief = song_brief(p, body.instruction)
+            history = p.setdefault("direction_batches", [])
+            stories = [d["concept"] for batch in history for d in batch["directions"]]
+            for script in p["scripts"]:
+                director = (script.get("document") or {}).get("director") or {}
+                stories.append(director.get("concept") or script["text"][:1000])
+            brief["previous_concepts"] = list(dict.fromkeys(stories))
+            prompt = (
+                "你是 MV 导演。先通读完整歌词，结合听感，用两句话概括全曲的主要表达，以及从开头到结尾的情绪或态度。"
+                "结合前后文理解结尾，保留歌词中的犹豫、矛盾和未解决之处。氛围或意象型歌曲可以围绕情绪、重复或意象构思；"
+                "歌词稀少时结合音乐结构，纯音乐以听感为依据。\n"
+                "三个中文导演方案共用这份歌曲解读，并保留用户明确的创作要求。每个方案给出标题，用两三句话写清"
+                "开头的处境、中间的变化和最后的画面。也可以写表演、空间或视觉意象的发展。简述视觉风格。"
+                "歌词落点须点明哪个具体动作或画面变化承载全曲的主要表达；只引用一句歌词不足以说明关联。"
+                "纯音乐写情绪落点。声画落点须来自给定听感，写清音乐变化时画面发生什么。\n"
+                "previous_concepts 仅用于识别旧方案的具体事件、关键行动与收束方式。歌曲主题、情绪和用户指定的元素"
+                "可以反复出现。同批的三种故事或视觉过程也应明显不同，只替换职业、场地或道具不算新构想。"
+                "交稿前逐一检查：若与歌曲的联系只剩一句歌词、一个道具或一次踩点，重构该方案。"
+                "只返回共同解读和三个完成的候选，不输出检查过程。")
+            client = ModelClient(config, "rewrite", folder, settings=dict(config.model("rewrite"), system_prompt=prompt))
+            batch = client.chat_result("mv2-directions", [{"type": "text", "text": json.dumps(brief, ensure_ascii=False)}], DirectionBatch)
+            history.append({"instruction": body.instruction, "song_interpretation": batch.song_interpretation, "directions": [
+                dict(d.model_dump(), id=uuid4().hex) for d in batch.directions]})
+        return project_files.change(pid, save, expected)
+
     @router.post("/projects/{pid}/scripts")
-    def script(pid: UUID, body: ScriptRequest):
+    def script(pid: UUID, body: ScriptRequest, expected: str | None = None):
         def save(p, folder):
             if not p["listening"]:
                 raise ValueError("请先生成听感")
@@ -370,26 +424,53 @@ def register(app, config, catalog):
             text = body.text
             document = body.document
             if text is None and document is None:
-                if "lyrics" not in p:
-                    raise ValueError("请先到听歌页识别歌词")
+                brief = song_brief(p, body.instruction)
                 settings = dict(config.model("rewrite"), system_prompt="\n\n".join(
-                    (config.prompts["mv-script"], config.prompts["mv-ref-description"])))
+                    (config.prompts["mv-script"], config.prompts["mv-ref-description"], PLAN_RULE)))
+                if body.direction_id:
+                    selected = next(((batch, d) for batch in p.get("direction_batches", [])
+                                     for d in batch["directions"] if d["id"] == body.direction_id.hex), None)
+                    if selected is None:
+                        raise ValueError("此导演方案不属于当前项目")
+                    batch, direction = selected
+                    brief.update(instruction=batch["instruction"], selected_direction=direction)
+                    settings["system_prompt"] += "\n按 selected_direction 展开正文和参考素材，保留其标题、核心行动、结局、视觉风格与声画落点。"
+                    if batch.get("song_interpretation"):
+                        brief["song_interpretation"] = batch["song_interpretation"]
+                        settings["system_prompt"] += "以本轮全曲解读为依据，在正文中用具体行动或视觉变化兑现所选方案的歌词或情绪落点。"
                 client = ModelClient(config, "rewrite", folder, settings=settings)
-                brief = {"duration_seconds": p["song"]["duration"], "music_listening": p["listening"],
-                         "lyrics": p["lyrics"], "lyric_ranges": p.get("lyric_ranges", []), "instruction": body.instruction}
                 content = [{"type": "text", "text": json.dumps(brief, ensure_ascii=False)}]
                 plan = client.chat_result("mv-script", content, PlannedScript)
                 document = ScriptDocument(director=plan.director, sections=[ScriptSection(**s.model_dump()) for s in plan.sections],
                                           references=[r.resolve(config.prompts) for r in plan.references])
             if document is not None:
+                validate_edges([r.dependencies or [] for r in document.references])
                 text = document.as_text()
                 if len(text) > 20000:
                     raise ValueError("剧本超过两万字，请缩短后重试")
             if not text.strip():
                 raise ValueError("剧本内容为空")
-            p["scripts"].append(dict(text=text, source=body.source, document=document.model_dump() if document else None))
+            record = dict(text=text, source=body.source, document=document.model_dump() if document else None)
+            if body.direction_id and body.text is None and body.document is None:
+                record["direction_id"] = body.direction_id.hex
+            p["scripts"].append(record)
             p["stage"] = f"已有剧本 V{len(p['scripts'])}"
-        return project_files.change(pid, save)
+        return project_files.change(pid, save, expected)
+
+    @router.post("/projects/{pid}/scripts/{version}/dependencies")
+    def prepare_dependencies(pid: UUID, version: int, expected: str):
+        return project_files.change(pid, lambda p, folder: plan_existing(config, folder, item(p["scripts"], version)), expected)
+
+    @router.put("/projects/{pid}/scripts/{version}/dependencies/{number}/{edge}/{source}")
+    def confirm_dependency(pid: UUID, version: int, number: int, edge: int, source: int, expected: str):
+        def save(p, folder):
+            script = item(p["scripts"], version)
+            ref = item(script["document"]["references"], number)
+            options = item(ref["dependencies"], edge)["sources"]
+            if source not in options:
+                raise ValueError("请选择清单中的候选参考图")
+            script.setdefault("dependency_choices", {})[f"{number}.{edge-1}"] = source
+        return project_files.change(pid, save, expected)
 
     def selected_asset(aid):
         row, _ = asset_bytes(aid.hex)
@@ -405,12 +486,20 @@ def register(app, config, catalog):
             slot = dict(name=body.name.strip(), description=body.description, script=owner, asset=None)
             if body.script:
                 doc = item(p["scripts"], body.script).get("document") or {}
-                for ref in doc.get("references", []):
+                refs = doc.get("references", [])
+                if body.reference:
+                    item(refs, body.reference)
+                for ref_number, ref in enumerate(refs, 1):
+                    if body.reference and body.reference != ref_number:
+                        continue
                     resolved = ref.copy()
                     adapt_old_reference(resolved, config.prompts)
                     if ref["name"] == body.name and body.description in (ref["description"], resolved["description"]):
+                        slot["reference"] = ref_number
                         slot.update({k: resolved[k] for k in ("subject_type", "aspect_ratio", "layout", "description") if resolved.get(k)})
                         break
+                if body.reference and slot.get("reference") != body.reference:
+                    raise ValueError("参考图清单已更新，请刷新后重试")
             if body.asset:
                 slot["asset"] = selected_asset(body.asset)
             p["slots"].append(slot)
@@ -473,7 +562,7 @@ def register(app, config, catalog):
                       and call["started_at"] <= meta["created"]),
                      key=lambda call: call["started_at"], default=None)
         if latest and latest["status"] == "succeeded":
-            prompt = latest["request"]["json"]["prompt"]
+            prompt = (latest["request"].get("json") or latest["request"]["data"])["prompt"]
             size = (assets / aid.hex).stat().st_size
             marker = f"[image omitted; {(size + 2) // 3 * 4} characters]"
             images = (latest.get("response") or {}).get("data") or []
@@ -501,14 +590,31 @@ def register(app, config, catalog):
                 if body.script:
                     item(p["scripts"], body.script)
                 slot_description, prompt = reference_prompt(config, folder, slot, body.script, body.instruction)
-                client = ModelClient(config, "image", folder)
+                script = item(p["scripts"], owner) if p["scripts"] else {}
+                refs = (script.get("document") or {}).get("references", [])
+                if reference_number(slot, refs) and len(refs) > 1:
+                    plan_existing(config, folder, script)
+                inputs = dependency_assets(script, [p["slots"][i] for i in slot_indices(p, owner)], slot)
+                settings = None
+                files = []
+                if inputs:
+                    settings = config.model("image")
+                    settings["endpoint"] = settings.get("edit_endpoint", "images/edits")
+                    for index, source in enumerate(inputs, 1):
+                        row, pixels = asset_bytes(source["asset_id"])
+                        if len(pixels) > config.app.max_model_file_mb * 1024**2:
+                            raise ValueError("参考图超过模型文件大小上限")
+                        ext = row["mime"].split("/")[-1]
+                        files.append(("image[]", (source["asset_id"] + "." + ext, pixels, row["mime"])))
+                        prompt += f"\n输入图{index}「{source['name']}」：{source['use']}"
+                client = ModelClient(config, "image", folder, settings=settings)
                 parameters = dict(client.settings.get("parameters", {}))
                 if slot.get("aspect_ratio"):
                     parameters.pop("aspect_ratio", None)
                     parameters.pop("resolution", None)
                     parameters["size"] = IMAGE_SIZES[slot["aspect_ratio"]]
-                raw = client.request("mv-reference", json={**parameters,
-                                     "model":client.settings["model"], "prompt":prompt,"n":1})
+                payload = {**parameters, "model":client.settings["model"], "prompt":prompt, "n":1}
+                raw = client.request("mv-reference", **({"data":payload, "files":files} if files else {"json":payload}))
                 mime, data = "image/png", base64.b64decode(raw["data"][0]["b64_json"], validate=True)
                 name = slot["name"]
             white_background = not body.upload and slot.get("layout") in ("人物五视图", "生物多视图", "单件白底图")
@@ -516,6 +622,8 @@ def register(app, config, catalog):
             aid = uuid4().hex
             meta = dict(id=aid, name=name, width=width, height=height, mime=mime, created=now(), project=p["id"], script=body.script,
                         source="上传" if body.upload else "生成", instruction=body.instruction if body.upload else prompt)
+            if not body.upload and inputs:
+                meta["reference_inputs"] = inputs
             assets.mkdir(parents=True, exist_ok=True)
             with catalog.store.connect() as db:
                 db.execute("BEGIN IMMEDIATE")
