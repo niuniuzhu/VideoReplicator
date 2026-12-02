@@ -91,7 +91,7 @@ function watchBoardTasks(board, {tasks, currentOwner}, {path, cards, desk, shots
   });
 }
 
-function bindBoardSnapshots(board, {tasks, currentOwner, nameBusy, syncImages, projectTitle, onVersionMissing},
+function bindBoardSnapshots(board, {tasks, currentOwner, nameBusy, syncImages, projectTitle, onVersionMissing, studio},
   {path, active, shots, refresh}) {
   const ownerPath = "/mv/records/" + board.record_id;
   let snapshotRead = 0;
@@ -101,6 +101,7 @@ function bindBoardSnapshots(board, {tasks, currentOwner, nameBusy, syncImages, p
     board.image_history = snapshot.image_history;
     snapshot.clips.forEach((updated, index) => shots[index]?.takes.syncClip(updated));
     tasks.refreshEditor?.();
+    studio?.onSnapshot?.(snapshot);
   }
   const replaceImage = event => {
     openBoardImage(board, path, snapshot => {
@@ -111,6 +112,17 @@ function bindBoardSnapshots(board, {tasks, currentOwner, nameBusy, syncImages, p
     }, event.currentTarget);
   };
   get("replace-reference").onclick = get("edit-reference").onclick = replaceImage;
+  // The director desk's material bin replaces one shared image for this version.
+  studio?.connect?.({
+    replaceShared(number, trigger) {
+      openBoardImage(board, path, snapshot => {
+        if (!active()) return;
+        snapshotRead++;
+        applySnapshot(snapshot);
+        void refresh();
+      }, trigger, {sharedSlot: number});
+    }
+  });
   return async function refreshSnapshot(changedPath) {
     if (!active() || (changedPath && changedPath !== ownerPath && !changedPath.startsWith(ownerPath + "/"))) return;
     const read = ++snapshotRead;

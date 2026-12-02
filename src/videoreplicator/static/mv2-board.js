@@ -3,6 +3,7 @@ import {makeBoardForm, openBoardDrawer} from "./mv2-board-form.js";
 import {displayBoard, mvElement} from "./mv-results.js";
 import {createMVTasks} from "./mv-tasks.js";
 import {openBatch} from "./mv-batch.js";
+import {mountMaterials} from "./mv2-materials.js";
 
 let videoOwner = null;
 const videoTasks = createMVTasks(() => videoOwner, async () => {});
@@ -10,8 +11,16 @@ const result = mvElement("result");
 const originalParent = result.parentElement;
 const videoHost = document.getElementById("mv2-video-workspace");
 
+function removeMaterials() {
+  const desk = result.querySelector(".mv-desk");
+  desk?.querySelector(":scope > .studio-bin")?.remove();
+  desk?.querySelector(":scope > .studio-material")?.remove();
+  if (desk) delete desk.dataset.material;
+}
+
 export function leaveBoard() {
   videoHost.removeAttribute("data-review");
+  removeMaterials();
   if (!videoOwner) return;
   videoTasks.reset();
   videoOwner = null;
@@ -92,6 +101,8 @@ export async function renderBoard(view, p, page, {step, v, ver, referenceNumber,
     videoHost.append(result);
     videoHost.hidden=result.hidden=false;
     videoTasks.reset();
+    removeMaterials();
+    let materials, materialApi, shot = initialShot ?? 0;
     displayBoard({...record.snapshot,script_version:board.script,record_id:record.id,number:v}, {
       tasks:videoTasks,currentOwner:()=>videoOwner,nameBusy:()=>false,
       refreshRecords:async()=>{},syncImages:()=>{}, projectTitle:p.name,
@@ -105,9 +116,16 @@ export async function renderBoard(view, p, page, {step, v, ver, referenceNumber,
         lyrics:p.lyric_ranges || [],
         songUrl:p.song ? "/api/mv2/projects/"+p.id+"/audio" : "",
         duration:p.song?.duration || 0,
-        onSelect: i => onSelect(v, i)
+        onSelect: i => { shot = i; materials?.shot(i); onSelect(v, i); },
+        connect: api => { materialApi = api; materials?.connect(api); },
+        onSnapshot: snapshot => materials?.snapshot(snapshot)
       }
     });
+    if(step!=="review"){
+      materials=mountMaterials(result.querySelector(".mv-desk"), p, board, v, record.snapshot, page);
+      materials.shot(shot);
+      if(materialApi)materials.connect(materialApi);
+    }
     const batch=view.querySelector("[data-batch]");
     batch.disabled=false;
     batch.onclick=()=>openBatch(record.id,v,batch,data=>showQueue(v,data));

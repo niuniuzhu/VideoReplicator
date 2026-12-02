@@ -215,6 +215,8 @@ main:focus { outline: none; }
   .brand-name, .local-label, #rail-toggle { display: none; }
   .side-nav { display: flex; padding: var(--space-1); }
   .side-nav .nav-link { padding: 0 var(--space-2); gap: var(--space-2); }
+  .app-shell.is-rail .side-nav .nav-link { padding-inline:var(--space-2); }
+  .app-shell.is-rail .brand { padding-inline:var(--space-2); }
   .app-shell.is-rail .side-nav .label { display: inline; }
   .side-foot { margin: 0 0 0 auto; padding: 0 var(--space-2); border: 0; }
   main { --main-pad-top: var(--space-4); --main-pad-x: var(--space-3); padding-bottom: var(--space-6); }
@@ -2087,3 +2089,16 @@ h1, h2 { text-wrap: balance; }
 #catalog-view .catalog-grid small { padding: 2px var(--space-3) var(--space-2); font-size: var(--text-small); color: var(--faint); }
 #calls-view > .section-heading { align-items: center; margin-bottom: var(--space-3); }
 #calls-view .call-filters label { font-size: var(--text-small); color: var(--faint); }
+
+/* Wide screens: keep story prose beside its notes and add asset columns. */
+@container (min-width: 750px) {
+  #story-content { grid-template-columns: minmax(0, 42em) minmax(220px, 28rem); justify-content: start; }
+}
+@container (min-width: 1400px) {
+  .asset-cards { grid-template-columns: repeat(auto-fill, minmax(26rem, 1fr)); }
+  .asset-card:only-child { grid-column: span 2; }
+}
+.candidate-entry img { background: none; object-position: left center; }
+/* Storyboard segments are read line by line: bound the whole column on wide
+   screens so prompts and shot notes still fill their (narrower) column. */
+#story-boards { max-inline-size: 80rem; }

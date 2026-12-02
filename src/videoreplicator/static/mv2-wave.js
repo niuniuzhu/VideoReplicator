@@ -89,13 +89,14 @@ export function mountWave(container, src, duration, seek) {
       container.setAttribute("aria-valuetext", clock(seconds));
     },
     setSections(sections) {
-      container.querySelector(".studio-wave-sections").replaceChildren(...sections.map(({start, end}, i) => {
+      container.querySelector(".studio-wave-sections").replaceChildren(...sections.map(({start, end, title}, i) => {
         const button = document.createElement("button");
         button.type = "button";
         button.dataset.time = start;
         button.className = i % 2 ? "alt" : "";
         button.title = "从 " + clock(start) + " 播放";
-        button.textContent = clock(start) + "–" + clock(end);
+        button.textContent = title || clock(start) + "–" + clock(end);
+        if (title) button.title = clock(start) + "–" + clock(end) + " · " + title + "，点击从这里播放";
         button.style.left = start / duration * 100 + "%";
         button.style.width = (end - start) / duration * 100 + "%";
         return button;

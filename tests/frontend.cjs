@@ -2155,13 +2155,14 @@ async function main() {
     }
     await cdp('Emulation.setTouchEmulationEnabled',{enabled:false});
     await evaluate("location.hash='mv-studio/studio_fixture/review'");
-    await until("document.querySelector('.v2-body a')?.textContent==='前往拍摄'");
-    assert.equal(await evaluate("document.querySelectorAll('.v2-steps a').length"),5);
+    await until("document.querySelector('.v2-body a')?.textContent==='去上传歌曲'");
+    assert.deepEqual(await evaluate("[...document.querySelectorAll('.v2-steps a')].map(a=>a.dataset.step)"),
+      ["audio","directions","script","board","review"]);
     await evaluate("document.querySelector('.v2-body a').click()");
-    await until("location.hash==='#mv-studio/studio_fixture/board' && document.querySelector('.v2-body h2')?.textContent==='准备分镜'");
+    await until("location.hash==='#mv-studio/studio_fixture/audio' && document.querySelector('[data-pick-song]')");
     await evaluate("document.querySelector('.studio-links a').click()");
     await until("location.hash==='#mv-studio' && document.querySelector('.studio-resume')");
-    assert.equal(await evaluate("document.querySelector('.v2-list a').hash"), '#mv-studio/studio_fixture/board');
+    assert.equal(await evaluate("document.querySelector('.v2-list a').hash"), '#mv-studio/studio_fixture/audio');
     assert.equal(await evaluate("document.querySelector('a[href^=\"#mv2\"]')"), null);
     await evaluate("location.hash='mv2/studio_fixture/board'");
     await until("document.querySelector('#mv2-view').hidden && !document.querySelector('#library-view').hidden");
@@ -2202,6 +2203,11 @@ async function main() {
     await evaluate("document.querySelector('#move-slot select').value='2'; document.querySelector('#move-slot').requestSubmit()");
     await until("document.querySelector('[data-sort-status]')?.textContent === '槽位版本已更新'");
     assert.ok(await evaluate("document.activeElement.matches('[data-number=\"1\"] .v2-grip')"));
+    // Before the first storyboard, 拍摄 prepares the materials beside the storyboard form.
+    await evaluate("location.hash='mv-studio/script_fixture/board'");
+    await until("document.querySelector('.studio-prep .studio-prep-refs .v2-slot-list') && document.querySelector('.studio-prep-side #board')");
+    assert.equal(await evaluate("document.querySelector('.v2-steps [aria-current=page]').dataset.step"), 'board');
+    assert.equal(await evaluate("document.querySelector('.studio-prep-refs .v2-ref-version h2').textContent"), '准备素材');
     directorProject.open_batch_versions = [1];
     directorProject.scripts.push({text:'第二版剧本'});
     directorProject.slots.push({...scriptRef, name:'另一角色', script:1, asset:directorProject.slots[0].asset},
@@ -2209,6 +2215,13 @@ async function main() {
     directorProject.boards = [{script:1, refs:[directorProject.slots[0]], clips:board.clips}];
     await evaluate("location.hash='mv-studio/script_fixture/board/1/1'");
     await until("document.querySelector('#mv2-video-workspace:not([hidden]) .mv-directory nav button')");
+    // The material bin opens a material in the stage and inspector, and returns to the shot.
+    await until("document.querySelectorAll('.studio-bin [data-material]').length === 1");
+    await evaluate("document.querySelector('.studio-bin [data-material]').click()");
+    await until("document.querySelector('.mv-desk')?.dataset.material === '1' && document.querySelector('.studio-material [data-material-back]')");
+    assert.equal(await evaluate("getComputedStyle(document.querySelector('#mv-output')).display"), 'none');
+    await evaluate("document.querySelector('[data-material-back]').click()");
+    await until("!document.querySelector('.mv-desk').dataset.material && getComputedStyle(document.querySelector('#mv-output')).display !== 'none'");
     await evaluate("document.querySelector('[data-board-drawer]').click()");
     const checkedSlots = () => evaluate("[...document.querySelectorAll('#board [name=slot]:checked')].map(input => input.value)");
     assert.deepEqual(await checkedSlots(), ['1']);
