@@ -5929,6 +5929,43 @@
         }
       }
     },
+    "/api/jobs/activity": {
+      "get": {
+        "operationId": "job_activity_api_jobs_activity_get",
+        "parameters": [
+          {
+            "name": "x-videoreplicator",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "1",
+              "title": "X-Videoreplicator"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/jobs/{job_id}": {
       "get": {
         "operationId": "job_api_jobs__job_id__get",
@@ -6434,6 +6471,57 @@
         }
       }
     },
+    "/api/videos/export-board": {
+      "post": {
+        "operationId": "export_board_api_videos_export_board_post",
+        "parameters": [
+          {
+            "name": "x-videoreplicator",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "1",
+              "title": "X-Videoreplicator"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/BoardExportItem"
+                },
+                "title": "Items"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/jobs/{job_id}/video": {
       "get": {
         "operationId": "download_generated_video_api_jobs__job_id__video_get",
@@ -6652,6 +6740,44 @@
           "shots"
         ],
         "title": "BatchPlan"
+      },
+      "BoardExportItem": {
+        "properties": {
+          "job": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Job"
+          },
+          "image": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 512
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Image"
+          },
+          "duration": {
+            "type": "number",
+            "maximum": 600.0,
+            "minimum": 0.0,
+            "title": "Duration",
+            "default": 0
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "BoardExportItem"
       },
       "BoardImageReplacement": {
         "properties": {

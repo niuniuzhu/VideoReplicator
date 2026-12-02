@@ -86,6 +86,21 @@ def ffmpeg_input(path, app, start=0):
             "-ss", str(start), "-protocol_whitelist", "file,pipe", "-i", str(path)]
 
 
+def placeholder_clip(folder, index, duration, app, image=None, size=(1280, 720)):
+    """A silent stand-in for a shot without footage: its reference still, or black."""
+    width, height = (value + value % 2 for value in size)
+    source = (["-loop", "1", "-framerate", "30", "-i", str(image)] if image
+              else ["-f", "lavfi", "-i", f"color=c=black:s={width}x{height}:r=30"])
+    dest = folder / f"placeholder-{index}.mp4"
+    run([app.ffmpeg, "-v", "error", "-nostdin", "-y", *source, "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
+         "-t", f"{duration:.3f}", "-map", "0:v:0", "-map", "1:a:0", "-vf",
+         f"scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,"
+         "setsar=1,fps=30,format=yuv420p",
+         "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-c:a", "aac", "-ac", "2", "-ar", "48000",
+         str(dest)], timeout=600)
+    return dest
+
+
 def join_clips(paths, folder, app):
     """Build one downloadable MP4 inside an export-specific temporary directory."""
     streams = []

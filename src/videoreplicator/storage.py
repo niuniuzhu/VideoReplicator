@@ -1,5 +1,5 @@
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from itertools import chain
 import json
 import os
@@ -653,6 +653,37 @@ class Store:
         with self.connect() as con:
             rows = con.execute("SELECT * FROM jobs ORDER BY created_at DESC LIMIT 100").fetchall()
         return [decode_job(row) for row in rows]
+
+    def job_activity(self, hours=24, limit=30):
+        """Running and queued jobs plus unresolved recent failures, without request payloads.
+
+        A failure stays listed until a newer job for the same target (the same shot,
+        video, story or project) replaces it."""
+        since = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
+        keys = ("mv_record_id", "version", "clip_index", "upscale_of", "project_id", "video_id",
+                "storyboard_id", "story_id", "remote_id", "remote_failed")
+        extract = ",".join(f"json_extract(request,'$.{key}') AS {key}" for key in keys)
+        with self.connect() as con:
+            rows = con.execute(f"""SELECT id,kind,status,progress,error,created_at,updated_at,{extract} FROM jobs
+                WHERE status IN ('queued','running') OR updated_at>=? ORDER BY updated_at DESC LIMIT 500""",
+                (since,)).fetchall()
+        active, failed, seen = [], [], set()
+        for row in map(dict, rows):
+            target = {key: value for key in keys if (value := row.pop(key)) is not None}
+            remote_id, remote_failed = target.pop("remote_id", None), target.pop("remote_failed", None)
+            key = (row["kind"], *(target.get(k) for k in ("mv_record_id", "version", "clip_index", "upscale_of",
+                                                          "project_id", "video_id", "storyboard_id", "story_id")))
+            newest = key not in seen
+            seen.add(key)
+            resumable = row["status"] in ("failed", "interrupted") and bool(remote_id) and not remote_failed
+            item = {**row, "error": (row["error"] or "")[:300] or None, "target": target,
+                    "can_resume_query": resumable, "status": "interrupted" if resumable else row["status"]}
+            if row["status"] in ("queued", "running"):
+                active.append(item)
+            elif newest and item["status"] in ("failed", "interrupted"):
+                failed.append(item)
+        return {"active": active[:limit], "failed": failed[:limit],
+                "counts": {"active": len(active), "failed": len(failed)}}
 
     @staticmethod
     def _video_job(con, job_id):
