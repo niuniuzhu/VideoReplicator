@@ -366,7 +366,13 @@ class Store:
 
     def enqueue(self, kind, request, retry_of=None, *, frame_images=()):
         with self.connect() as con:
-            if kind == "import":
+            if kind == "mv2_directions":
+                con.execute("BEGIN IMMEDIATE")
+                active = con.execute("""SELECT * FROM jobs WHERE kind=? AND status IN ('queued','running')
+                    AND json_extract(request,'$.project_id')=?""", (kind, request["project_id"])).fetchone()
+                if active:
+                    return decode_job(active)
+            elif kind == "import":
                 con.execute("BEGIN IMMEDIATE")
                 field = next((key for key in ("url", "digest", "staged") if request.get(key)), None)
                 if field and con.execute("""SELECT 1 FROM jobs WHERE kind='import' AND status IN ('queued','running')
