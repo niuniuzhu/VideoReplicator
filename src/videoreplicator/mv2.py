@@ -164,6 +164,31 @@ class BoardRequest(BaseModel):
     requirements: str = Field(default="", max_length=4000)
 
 
+class CurrentLine(BaseModel):
+    """The version the director desk is working on at each level of the project tree."""
+    direction: UUID | None = None
+    script: int | None = Field(default=None, ge=1)
+    board: int | None = Field(default=None, ge=1)
+
+
+def script_direction(project, number):
+    """A revision belongs to the direction of the script it was revised from."""
+    seen = set()
+    while number and number not in seen and 1 <= number <= len(project["scripts"]):
+        seen.add(number)
+        script = project["scripts"][number - 1]
+        direction = script.get("direction_id") or (script.get("adopted_direction") or {}).get("id")
+        if direction:
+            return direction
+        number = script.get("source")
+    return None
+
+
+def move_line(project, script=None, board=None):
+    """New work becomes the current line: its script, that script's direction and storyboard."""
+    project["current"] = dict(direction=script_direction(project, script), script=script, board=board)
+
+
 class ShotEdit(BaseModel):
     prompt: str = Field(min_length=1, max_length=20000)
     requirements: str = Field(default="", max_length=4000)
@@ -330,6 +355,22 @@ def register(app, config, catalog):
             raise ValueError("请输入项目名称")
         updated = project_files.change(pid, lambda project, folder: project.update(name=name), expected)
         return {"name": updated["name"], "updated": updated["updated"]}
+
+    @router.put("/projects/{pid}/current")
+    def set_current(pid: UUID, body: CurrentLine):
+        """Remember the version being worked on; not an edit, so the revision stays."""
+        def save(p, folder):
+            if body.script is not None:
+                item(p["scripts"], body.script)
+            if body.board is not None and item(p["boards"], body.board)["script"] != body.script:
+                raise ValueError("分镜与剧本版本不一致")
+            direction = body.direction.hex if body.direction else None
+            if body.script is not None and script_direction(p, body.script) not in (None, direction):
+                raise ValueError("剧本与导演方案不一致")
+            if direction and not any(d["id"] == direction for b in p.get("direction_batches", []) for d in b["directions"])                     and script_direction(p, body.script) != direction:
+                raise ValueError("导演方案不存在")
+            p["current"] = dict(direction=direction, script=body.script, board=body.board)
+        return {"current": project_files.change(pid, save, touch=False)["current"]}
 
     @router.get("/projects/{pid}")
     def project(pid: UUID):
@@ -525,6 +566,7 @@ def register(app, config, catalog):
                 if not old.get("draft") or old.get("direction_id") or not body.direction_id:
                     raise ValueError("请选择尚未采用方案的草稿")
                 p["scripts"][version-1] = draft
+            move_line(p, version or len(p["scripts"]))
             p["stage"] = f"剧本 V{version or len(p['scripts'])} 草稿"
         return project_files.change(pid, save, expected)
 
@@ -586,6 +628,7 @@ def register(app, config, catalog):
                 p["scripts"].append(record)
             else:
                 p["scripts"][version - 1] = record
+            move_line(p, version or len(p["scripts"]))
             p["stage"] = f"已有剧本 V{version or len(p['scripts'])}"
         return project_files.change(pid, save, expected)
 
@@ -815,6 +858,7 @@ def register(app, config, catalog):
             p["boards"].append(dict(script=body.script, refs=refs, clips=clips, sections=sections,
                                     strategy="planned", max_shot=body.max_shot, requirements=body.requirements,
                                     listening=p["listening"], writer_model=request._writer_model))
+            move_line(p, body.script, len(p["boards"]))
             p["stage"] = f"已有分镜 V{len(p['boards'])}"
         return project_files.change(pid, generate, expected)
 

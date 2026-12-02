@@ -162,14 +162,14 @@ function bindReferenceGeneration(view, p, ver, references, {post, url, slotRevis
       const match=item.querySelector(".studio-ref-match");
       if(match){
         const used=slots[index]?.asset;
-        match.innerHTML=used?`<a href="${url("refs/"+(index+1))}">${img(used)}<span>实际用图 · ${esc(used.name)}</span></a>`:"实际用图 · 待补图";
+        match.innerHTML=used?`<a href="${url("refs/"+(index+1)+"?v="+ver+"&from=script")}">${img(used)}<span>实际用图 · ${esc(used.name)}</span></a>`:"实际用图 · 待补图";
       }
       button.disabled=generating || full;
       button.textContent=full?label+"（槽位已满）":label;
       if(index>=0){
         const meta=item.querySelector(".v2-ref-meta");
         const anchor=meta.querySelector("a") || meta.appendChild(document.createElement("a"));
-        anchor.href=url("refs/"+(index+1));
+        anchor.href=url("refs/"+(index+1)+"?v="+ver+"&from=script");
         anchor.textContent="已用于槽位 "+(index+1);
       }
     });
@@ -263,20 +263,11 @@ function bindReferenceGeneration(view, p, ver, references, {post, url, slotRevis
 
 export function renderScript(view, p, ver, {key, needs, params, post, go, url, slotRevision, referenceProgress}) {
     const slots = scriptSlots(p, ver);
-    view.innerHTML="<h2>剧本</h2>";
+    view.innerHTML="";
     if(!p.listening){view.innerHTML+='<p class="muted">生成剧本需要歌曲的听感分析。</p>'+link(url("audio"),p.song?"去生成听感":"去上传歌曲");return;}
-    const scriptTitle = record => record.document?.director?.title ||
-      (record.text || "").replace(/【[^】]*】/g, "").trim().split(/\n/)[0].slice(0, 24) || "未命名";
-    const versionList = `<nav class="studio-versions" aria-label="剧本版本"><header><h3>剧本版本 · ${p.scripts.length}</h3></header>${p.scripts.map((record, i) => [record, i + 1]).reverse().map(([record, n]) =>
-      `<button type="button" data-version="${n}" ${n === ver ? 'aria-current="true"' : ""}><span><b>V${n}</b>${esc(record.draft?"剧本草稿":scriptTitle(record))}</span><small>${record.draft ? "草稿" : record.source ? "修订自 V" + record.source : n === 1 ? "初稿" : "按导演方案写成"}</small></button>`).join("")}</nav>`;
-    function bindNavigation(){
-      delegateClicks(view.querySelector(".studio-versions"), {
-        "[data-version]":button=>go((needs?"refs/needs":"script")+"?v="+button.dataset.version)
-      });
-    }
+    // The step head carries the title, the version picker and the next step.
     if(!ver || p.scripts[ver-1].draft){
-      view.innerHTML=`<div class="studio-script-layout">${versionList}<article class="v2-script-main"><div class="v2-script-head"><h2>${ver?"剧本 V"+ver+" · 草稿":"剧本"}</h2></div><div data-draft-body></div></article></div>`;
-      bindNavigation();
+      view.innerHTML=`<div class="studio-script-layout"><article class="v2-script-main"><div data-draft-body></div></article></div>`;
       const body=view.querySelector("[data-draft-body]");
       if(!ver)body.innerHTML=p.lyrics_ready===false?link(url("audio"),"去听歌页识别歌词"):link(url("directions"),"去导演方案选择创意");
       else renderDraft(body,p,ver,{post,go,url});
@@ -320,7 +311,7 @@ export function renderScript(view, p, ver, {key, needs, params, post, go, url, s
       const match=content.match(/^([^：:\n]{1,50})[：:]([\s\S]+)$/);
       return {name:match?.[1] || "参考图 "+(i+1),description:match?.[2] || content};
     });
-    const refReader = references.length ? `${doc?`<div class="v2-tools v2-ref-batch"><button type="button" class="secondary" id="generate-all">${missingReferenceLabel(slots, references)}</button><span role="status"></span>${needs?`<a data-board-next hidden href="${url("board/new?v="+ver)}">生成分镜</a>`:""}</div>
+    const refReader = references.length ? `${doc?`<div class="v2-tools v2-ref-batch"><button type="button" class="secondary" id="generate-all">${missingReferenceLabel(slots, references)}</button><span role="status"></span>${needs?`<a data-board-next hidden href="${url("refs?v="+ver)}">去生成分镜</a>`:""}</div>
       <dialog id="ref-batch-confirm" aria-labelledby="ref-batch-title"><h2 id="ref-batch-title">确认生成参考图</h2><p></p><div class="v2-tools"><button type="button" class="secondary" data-choice="cancel" autofocus>取消</button><button type="button" class="primary" data-choice="all">继续生成</button></div></dialog>`:""}<div class="v2-section-layout" data-ref-reader>
       <nav aria-label="素材目录"><h3>素材目录</h3>${references.map((r,i)=>`<button type="button" data-ref-index="${i}"><span>${esc(r.name)}</span><small>${esc(r.category)}</small></button>`).join("")}</nav>
       <div><label class="v2-section-picker">选择素材<select>${references.map((r,i)=>`<option value="${i}">${esc([r.category,r.name].filter(Boolean).join(" · "))}</option>`).join("")}</select></label>
@@ -331,7 +322,7 @@ export function renderScript(view, p, ver, {key, needs, params, post, go, url, s
           ? blocks.findIndex((block,index)=>index>0 && block.trimStart().startsWith(r.aspect_ratio)) : -1;
         const framing=framingStart>0 ? blocks.splice(framingStart) : [];
         return `<section data-ref-item="${i}" hidden><header class="v2-ref-heading"><h3>${esc(r.name)}</h3>${editButton(doc?"编辑素材":"编辑剧本原文",1+sections.length+i)}
-          <div class="v2-ref-meta">${referenceFormat(r) || (r.category?`<small>${esc(r.category)}</small>`:"")}${slot>=0?link(url("refs/"+(slot+1)),"已用于槽位 "+(slot+1)):""}</div></header>
+          <div class="v2-ref-meta">${referenceFormat(r) || (r.category?`<small>${esc(r.category)}</small>`:"")}${slot>=0?link(url("refs/"+(slot+1)+"?v="+ver+"&from=script"),"已用于槽位 "+(slot+1)):""}</div></header>
           <div data-reading><div class="studio-ref-match"></div><div data-dependencies></div>${blocks.map(paragraph).join("")}${framing.length?`<details><summary>构图要求</summary>${framing.map(paragraph).join("")}</details>`:""}
           ${doc?`<div class="v2-tools"><form id="use-ref-${i}"><button class="secondary" ${full?"disabled":""}>${label}</button><span role="status"></span></form></div>` :""}</div><div data-inline></div></section>`;
       }).join("")}</div></div>` : "<p>本版剧本暂无参考图。</p>";
@@ -341,27 +332,26 @@ export function renderScript(view, p, ver, {key, needs, params, post, go, url, s
     const panels = doc ? [
       `<div class="studio-director-reader"><header class="v2-ref-heading"><h3>${esc(doc.director.title)}</h3>${editButton("编辑导演方案",0)}</header><div data-reading>${paragraph(doc.director.concept)}<section class="director-style"><h4>美术风格</h4>${paragraph(doc.director.visual_style)}</section></div><div data-inline></div>${sourceInfo}</div>`,
       sectionReader,
-      refReader
+      needs ? refReader : ""
     ] : legacy && [0,1,2].map(i=>i===2?refReader:`<header class="v2-ref-heading"><h3>${labels[i]}</h3>${editButton("编辑剧本原文",0)}</header><div data-reading>${paragraph(legacy[i+1].trim())}</div><div data-inline></div>`);
-    const tabKey = key+"-tab";
     const requestedSection=Number(params.get("section"));
     const hasSection=!needs && Number.isInteger(requestedSection) && requestedSection>0 && requestedSection<=sections.length;
-    const active = needs?2:hasSection?1:Math.min(2,Math.max(0,Number(sessionStorage.getItem(tabKey)??(sections.length?1:0))));
-    const tabs = panels ? `<div role="tablist" aria-label="剧本内容" class="tab-strip v2-doc-tabs">${labels.map((label,i)=>
-      `<button type="button" id="doc-tab-${i}" role="tab" aria-controls="doc-panel-${i}">${label}</button>`).join("")}</div>
-      ${panels.map((html,i)=>`<section role="tabpanel" id="doc-panel-${i}" aria-labelledby="doc-tab-${i}" tabindex="0" hidden>${html}</section>`).join("")}` : prose;
+    // Reference images are prepared in the 参考图 step; the script reads alongside its direction.
+    const modes=[["read","段落剧本"],["direction","导演方案"]];
+    const toolbar = needs ? "" : `<div class="script-reading-tools" role="group" aria-label="阅读视图">${modes.map(([mode,label])=>
+      `<button type="button" data-reading-mode="${mode}">${label}</button>`).join("")}</div>`;
+    const tabs = panels ? toolbar + panels.map((html,i)=>
+      `<section id="doc-panel-${i}" aria-label="${labels[i]}" tabindex="-1" hidden>${html}</section>`).join("") : prose;
     const kicker = doc ? `<span class="muted">导演方案 · ${sections.length} 段 · ${references.length} 张参考图需求</span>` : "";
-    view.innerHTML = `<div class="studio-script-layout${needs ? " is-needs" : ""}">${versionList}
-      <article class="v2-script-main"><div class="v2-script-head"><h2>${ver ? "剧本 V" + ver : "剧本"}</h2>${kicker}</div>
+    view.innerHTML = `<div class="studio-script-layout${needs ? " is-needs" : ""}">
+      <article class="v2-script-main">${kicker ? `<div class="v2-script-head">${kicker}</div>` : ""}
       <details class="v2-edit" ${panels?"hidden":""}><summary>编辑此版</summary>
         <form id="edit">${submit("另存为剧本 V"+(p.scripts.length+1))}<span data-draft role="status"></span>${editor}</form></details><div class="v2-script-text">${tabs}</div></article></div>`;
     const edit=view.querySelector("#edit"), draftKey=key+"-draft-"+ver;
     const chapter=view.querySelector("[data-chapter]");
     if(chapter)chapter.onchange=()=>view.querySelectorAll(".v2-story-reader>section")[chapter.selectedIndex].focus();
     if(needs){
-      view.querySelector(".v2-script-head h2").textContent="按剧本补图";
-      view.querySelector('[role="tablist"]')?.setAttribute("hidden","");
-      view.insertAdjacentHTML("afterbegin",link(url("refs"),"‹ 用图槽位"));
+      view.insertAdjacentHTML("afterbegin",link(url("refs?v="+ver),"‹ 返回剧本 V"+ver+" 参考图"));
     }
     const endInline = bindScriptEditor(view, edit, draftKey, panels, groups.length);
     const refReaderView=view.querySelector("[data-ref-reader]");
@@ -383,66 +373,63 @@ export function renderScript(view, p, ver, {key, needs, params, post, go, url, s
       selector.onchange=()=>selectRef(selector.selectedIndex);
       selectRef(Math.max(0,Math.min(entries.length-1,Number(sessionStorage.getItem(refKey))||0)));
     }
-    bindNavigation();
     const save=async body=>{const updated=await post("scripts",body);if(body.source){sessionStorage.removeItem(draftKey);const selection=view.querySelector("[data-ref-reader] select");if(selection)sessionStorage.setItem(key+"-reference-"+updated.scripts.length,selection.value);}sessionStorage.setItem(key,updated.scripts.length);await go("script");};
     if (panels) {
-      const buttons = [...view.querySelectorAll('[role="tab"]')];
-      // On wide screens the section script stays in the main column and the
-      // direction / reference list share a side column beside it.
-      // Very wide screens show all three: script, direction and reference list.
-      const wideQuery = needs ? null : matchMedia("(min-width: 1360px)");
-      const tripleQuery = needs ? null : matchMedia("(min-width: 2200px)");
-      const isWide = () => !!wideQuery?.matches && view.isConnected;
-      const isTriple = () => isWide() && !!tripleQuery?.matches;
-      let chosen = active, side = active === 2 ? 2 : 0;
-      const activate = (i, user) => {
-        const section = view.querySelector(".v2-script-text");
-        const wide = isWide();
-        const scrolledPastStart = !wide && section.getBoundingClientRect().top < 0;
-        endInline();
-        if(user){
-          chosen = i;
-          if(i !== 1) side = i;
-          if(!needs) sessionStorage.setItem(tabKey,i);
+      if(needs){
+        view.querySelector("#doc-panel-2").hidden=false;
+      }else{
+        const section=view.querySelector(".v2-script-text");
+        const buttons=[...section.querySelectorAll("[data-reading-mode]")];
+        const wide=matchMedia("(min-width: 1360px)");
+        const extraWide=matchMedia("(min-width: 2200px)");
+        const preferenceKey=key+"-reading-mode";
+        let mode=hasSection?"read":localStorage.getItem(preferenceKey)||"read";
+        if(!modes.some(([m])=>m===mode))mode="read";
+        let readingOffset=0;
+        function update(){
+          const current=mode;
+          const split=wide.matches && current!=="read";
+          section.classList.toggle("is-split",split);
+          section.classList.toggle("is-triple",current==="both");
+          section.querySelector("#doc-panel-1").hidden=!split && current!=="read";
+          section.querySelector("#doc-panel-0").hidden=current!=="both" && current!=="direction";
+          section.querySelector("#doc-panel-2").hidden=current!=="both" && current!=="refs";
+          for(const button of buttons){
+            button.hidden=button.dataset.readingMode==="both" && !extraWide.matches;
+            button.setAttribute("aria-pressed",String(button.dataset.readingMode===current));
+          }
         }
-        const selected = wide && i === 1 ? side : i;
-        const triple = isTriple();
-        section.classList.toggle("is-split", wide);
-        section.classList.toggle("is-triple", triple);
-        buttons.forEach((b,j)=>{
-          b.hidden = wide && j === 1;
-          b.setAttribute("aria-selected",String(selected===j));
-          b.tabIndex=selected===j?0:-1;
-          view.querySelector("#doc-panel-"+j).hidden=!(triple || selected===j || wide && j===1);
-        });
-        if(scrolledPastStart) section.scrollIntoView({block:"start"});
-      };
-      buttons.forEach((b,i)=>{
-        b.onclick=()=>activate(i,true);
-        b.onkeydown=e=>{
-          const order = isWide() ? [0,2] : [0,1,2], at = order.indexOf(i);
-          const target={ArrowLeft:order[(at+order.length-1)%order.length],ArrowRight:order[(at+1)%order.length],Home:order[0],End:order.at(-1)}[e.key];
-          if(target===undefined)return;
-          e.preventDefault();activate(target,true);buttons[target].focus();
+        for(const button of buttons)button.onclick=()=>{
+          const next=button.dataset.readingMode;
+          if(next===mode)return;
+          if(!wide.matches && mode==="read")readingOffset=window.scrollY;
+          endInline();
+          mode=next;
+          localStorage.setItem(preferenceKey,mode);
+          update();
+          if(!wide.matches){
+            if(mode==="read")window.scrollTo(0,readingOffset);
+            else section.scrollIntoView({block:"start"});
+          }
         };
-      });
-      if(wideQuery){
-        const onResize = () => {
-          if(view.contains(buttons[0])) return activate(chosen);
-          wideQuery.removeEventListener("change", onResize);
-          tripleQuery.removeEventListener("change", onResize);
-        };
-        wideQuery.addEventListener("change", onResize);
-        tripleQuery.addEventListener("change", onResize);
+        function resize(){
+          if(section.isConnected)update();
+          else{
+            wide.removeEventListener("change",resize);
+            extraWide.removeEventListener("change",resize);
+          }
+        }
+        wide.addEventListener("change",resize);
+        extraWide.addEventListener("change",resize);
+        update();
       }
-      activate(active);
       if(hasSection){
         chapter.selectedIndex=requestedSection-1;
         const target=view.querySelectorAll(".v2-story-reader>section")[requestedSection-1];
         target.focus({preventScroll:true});
         target.scrollIntoView({block:"start"});
       }
-      if (doc) bindReferenceGeneration(view, p, ver, references, {post, url, slotRevision, referenceProgress});
+      if (doc && needs) bindReferenceGeneration(view, p, ver, references, {post, url, slotRevision, referenceProgress});
     }
     bind("edit",f=>{
       if(!doc)return save({source:ver,text:f.get("text")});

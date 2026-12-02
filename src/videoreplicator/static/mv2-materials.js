@@ -39,8 +39,7 @@ export function mountMaterials(desk, p, board, v, snapshot, {url}, signal) {
   bin.innerHTML = `<header><h2>素材</h2><span>${refs.length}</span>
       <button type="button" class="icon-button" popovertarget="studio-bin-menu" aria-label="素材操作" title="素材操作"><svg aria-hidden="true"><use href="#i-more"/></svg></button></header>
     <div id="studio-bin-menu" popover class="studio-bin-menu">
-      ${link(url("refs?v=" + board.script), "管理素材槽位")}${needs ? link(url("refs/needs?v=" + board.script), "按剧本补图 · 剧本 V" + board.script) : ""}
-      <button type="button" data-material-new-board>用最新素材生成新版分镜</button></div>
+      ${link(url("refs?v=" + board.script), "剧本 V" + board.script + " 参考图 · 生成新版分镜")}${needs ? link(url("refs/needs?v=" + board.script), "按剧本补图 · 剧本 V" + board.script) : ""}</div>
     <p class="studio-bin-hint" aria-live="polite"></p>
     <div class="studio-bin-list">${refs.map((ref, i) => `<button type="button" class="studio-bin-item" data-material="${i + 1}" aria-pressed="false" title="图 ${i + 1} · ${esc(ref.name)}">
       <span class="studio-bin-thumb"><img alt="" data-material-image="${i + 1}"><b>${i + 1}</b><em hidden>主</em></span>
@@ -216,14 +215,14 @@ export function mountMaterials(desk, p, board, v, snapshot, {url}, signal) {
   signal.addEventListener("abort", () => prompts.disconnect());
 
   desk.addEventListener("click", event => {
-    const target = event.target.closest("button[data-material],[data-material-back],[data-material-shot],[data-material-replace],[data-material-version],[data-material-restore],[data-material-new-board],.mv-directory nav button");
+    const target = event.target.closest("button[data-material],[data-material-back],[data-material-shot],[data-material-replace],[data-material-version],[data-material-restore],.mv-directory nav button");
     if (!target || !desk.contains(target)) return;
     if (target.matches(".mv-directory nav button")) closeMaterial(false);
     else if (target.hasAttribute("data-material-back")) closeMaterial(true);
     else if (target.hasAttribute("data-material-replace")) api?.replaceShared(open, target);
     else if (target.dataset.materialVersion) viewVersion(target);
     else if (target.hasAttribute("data-material-restore")) restore(target);
-    else if (target.hasAttribute("data-material-new-board")) { menu.hidePopover(); document.querySelector("[data-board-drawer]")?.click(); }
+
     else if (target.dataset.materialShot) {
       closeMaterial(false);
       desk.querySelectorAll(".mv-directory nav button")[Number(target.dataset.materialShot)]?.click();

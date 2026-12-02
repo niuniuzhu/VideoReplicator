@@ -1,7 +1,7 @@
 import {bind, emptyStep, link, submit} from "./mv2-forms.js";
 import {startScriptWrite} from "./mv2-script.js";
 
-export function renderDirections(view,p,{post,go,url,reload,current},target){
+export function renderDirections(view,p,{post,go,url,reload,current,line},target){
   const draft=target && p.scripts[target-1]?.draft && !p.scripts[target-1].direction_id ? target : 0;
   const batches=(p.direction_batches || []).map((b,i)=>({...b,index:i+1,directions:b.directions.filter(d=>!d.deleted)}))
     .filter(b=>b.directions.length).reverse();
@@ -9,7 +9,7 @@ export function renderDirections(view,p,{post,go,url,reload,current},target){
   const ready=p.lyrics_ready!==false && p.listening;
   const versions=id=>p.scripts.flatMap((s,i)=>s.direction_id===id?[{n:i+1,draft:s.draft}]:[]);
   const listGroup=b=>`<section><h3>第 ${b.index} 批</h3>${b.directions.map(d=>
-    `<button type="button" data-choice="${esc(d.id)}"><strong>${esc(d.title)}</strong></button>`
+    `<button type="button" data-choice="${esc(d.id)}"><strong>${esc(d.title)}</strong>${line?.direction===d.id?"<small>当前</small>":""}</button>`
   ).join("")}</section>`;
   const optionGroup=b=>`<optgroup label="第 ${b.index} 批">${b.directions.map(d=>`<option value="${esc(d.id)}">${esc(d.title)}</option>`).join("")}</optgroup>`;
   view.innerHTML=`<section class="direction-library"><nav class="direction-index" aria-label="导演方案目录">
@@ -102,7 +102,7 @@ export function renderDirections(view,p,{post,go,url,reload,current},target){
     const used=versions(d.id);
     const facts=[["美术风格",d.visual_style],[p.lyrics?.trim()?"歌词落点":"情绪落点",d.lyric_anchor],["声画落点",d.music_cue]].filter(([,v])=>v);
     return `<section class="direction-sheet" data-direction="${esc(d.id)}">
-      <header><h2>${esc(d.title)}</h2><button class="icon-button" type="button" data-delete title="删除方案" aria-label="删除方案 ${esc(d.title)}"><svg aria-hidden="true"><use href="#i-trash"/></svg></button></header>
+      <header><h2>${esc(d.title)}</h2>${line?.direction===d.id?'<span class="badge succeeded direction-current">当前方案</span>':""}<button class="icon-button" type="button" data-delete title="删除方案" aria-label="删除方案 ${esc(d.title)}"><svg aria-hidden="true"><use href="#i-trash"/></svg></button></header>
       <div class="direction-origin">${used.map(v=>link(url("script?v="+v.n),(v.draft?"继续草稿 V":"查看剧本 V")+v.n)).join(" ")}</div>
       <p class="direction-concept">${esc(d.concept)}</p>
       <form data-adopt>${submit(draft?"用于草稿 V"+draft:used.length?"按此方案再写一版":"用此方案写剧本")}</form>
@@ -160,7 +160,7 @@ export function renderDirections(view,p,{post,go,url,reload,current},target){
   };
   picker.onchange=()=>select(picker.value);
   if(entries.length){
-    select(sessionStorage.getItem(key));
+    select(sessionStorage.getItem(key) || line?.direction);
   }else{
     reader.innerHTML=emptyStep("wand","暂无导演方案","根据歌曲的听感和歌词生成不同的视觉构想，再选一个写成剧本。",ready?'<button class="primary" data-first>生成导演方案</button>':link(url("audio"),"去听歌页准备歌词和听感"));
     if(ready)reader.querySelector("[data-first]").onclick=()=>open();

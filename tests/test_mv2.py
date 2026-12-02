@@ -60,6 +60,35 @@ class ProjectListeningTest(unittest.TestCase):
             self.assertEqual(final["updated"], edit.json()["updated"])
             self.assertEqual(len(final["direction_batches"]), 1)
 
+    def test_current_line_is_validated_and_follows_new_work(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app = create_app(initialize(Path(tmp) / "config.toml"), start_worker=False)
+            client = TestClient(app, headers={"X-VideoReplicator": "1"})
+            project = client.post("/api/mv2/projects", json={"name": "当前线"}).json()
+            route = "/api/mv2/projects/" + project["id"]
+            path = Path(tmp) / "data" / "mv2" / project["id"] / "project.json"
+            first, second = "1" * 32, "2" * 32
+            saved = read_json(path)
+            saved.update(song={"duration": 10}, listening="渐强", lyrics="再试一次",
+                         direction_batches=[{"instruction": "", "directions": [{"id": first, "title": "甲"}, {"id": second, "title": "乙"}]}],
+                         scripts=[{"text": "一", "direction_id": first}, {"text": "二", "source": 1}],
+                         boards=[{"script": 2, "refs": [], "clips": []}])
+            write_json(path, saved)
+            line = {"direction": first, "script": 2, "board": 1}
+            response = client.put(route + "/current", json=line)
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.json()["current"], line)
+            # Remembering the line is not an edit: open forms keep their revision.
+            self.assertEqual(read_json(path)["updated"], saved["updated"])
+            self.assertEqual(client.put(route + "/current", json={"direction": first, "script": 1, "board": 1}).status_code, 400)
+            self.assertEqual(client.put(route + "/current", json={"direction": second, "script": 2}).status_code, 400)
+            self.assertEqual(client.put(route + "/current", json={"script": 3}).status_code, 400)
+            self.assertEqual(client.put(route + "/current", json={"direction": second}).json()["current"],
+                             {"direction": second, "script": None, "board": None})
+            drafted = client.post(route + "/script-drafts", params={"expected": saved["updated"]},
+                                  json={"direction_id": first}).json()
+            self.assertEqual(drafted["current"], {"direction": first, "script": 3, "board": None})
+
     def test_library_deletion_keeps_adopted_snapshot_and_history(self):
         with tempfile.TemporaryDirectory() as tmp:
             app = create_app(initialize(Path(tmp) / "config.toml"), start_worker=False)

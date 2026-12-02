@@ -48,10 +48,10 @@
     let tries = 0;
     const look = () => {
       if (token !== watching || tries++ > 30) return;
-      const heading = mv ? document.querySelector("#mv2-view .v2-project-title h1") : document.getElementById("detail-title");
+      const heading = mv ? document.querySelector("#mv2-view .v2-project-title h1 a") : document.getElementById("detail-title");
       const name = heading?.textContent.trim();
       // The previous page's title can linger until the new page renders.
-      const ready = name && (mv ? !!document.querySelector("#mv2-view .v2-steps a")?.hash.includes(mv[1])
+      const ready = name && (mv ? !!document.querySelector("#mv2-view .v2-project-title h1 a")?.hash.includes(mv[1])
         : !document.getElementById("detail-view").hidden && name !== "视频分析");
       if (ready) remember(mv ? "mv" : "video", mv ? mv[1] : decodeURIComponent(video[1]), name);
       else setTimeout(look, 300);
