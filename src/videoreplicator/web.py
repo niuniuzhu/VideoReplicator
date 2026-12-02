@@ -83,6 +83,12 @@ class ClipEdit(ClipInputs):
     prompt: str = Field(min_length=1, max_length=20000)
 
 
+class BoardExportItem(BaseModel, extra="forbid"):
+    job: str | None = Field(None, max_length=64)
+    image: str | None = Field(None, max_length=512)
+    duration: float = Field(0, ge=0, le=600)
+
+
 class MVName(BaseModel):
     name: str = Field(min_length=1, max_length=255)
 
@@ -499,6 +505,52 @@ def create_app(config_path="config.toml", start_worker=True):
                     raise ValueError("这些片段正在合并导出")
                 path = media.join_clips(paths, Path(temp.name), config.app)
             return FileResponse(path, media_type="video/mp4", filename="sequence.mp4",
+                                background=BackgroundTask(temp.cleanup))
+        except Exception:
+            temp.cleanup()
+            raise
+
+    @app.post("/api/videos/export-board", tags=["视频库"])
+    def export_board(items: list[BoardExportItem]):
+        """Join a whole board in shot order; shots without footage become stills or black."""
+        if not items or len(items) > 200:
+            raise ValueError("请选择 1–200 个要导出的镜头")
+        temp = TemporaryDirectory(dir=service.store.root)
+        folder = Path(temp.name)
+        try:
+            footage = {i: generated_video(item.job) for i, item in enumerate(items) if item.job}
+            records = {(request.get("mv_record_id"), request.get("version")) for request, _ in footage.values()}
+            if len(records) > 1:
+                raise ValueError("只能导出同一分镜版本的镜头")
+            owner = next(iter(records))[0] if records else None
+            size = (1280, 720)
+            if footage:
+                first = media.probe(next(iter(footage.values()))[1], config.app)
+                size = (first["width"], first["height"])
+            sources = []
+            for i, item in enumerate(items):
+                if i in footage:
+                    sources.append(footage[i][1])
+                    continue
+                if item.duration <= 0:
+                    raise ValueError(f"第 {i + 1} 个缺片占位需要时长")
+                image = None
+                if item.image:
+                    parts = urlsplit(item.image).path.split("/")
+                    if len(parts) != 7 or parts[1:4] != ["api", "mv", "records"] or parts[5] != "media":
+                        raise ValueError("占位图片地址无效")
+                    if owner and parts[4] != owner:
+                        raise ValueError("占位图片不属于这个分镜版本")
+                    _, data = mv_records_store.get_media(service.store, parts[4], unquote(parts[6]))
+                    image = folder / f"still-{i}"
+                    image.write_bytes(data)
+                sources.append(media.placeholder_clip(folder, i, item.duration, config.app, image, size))
+            key = json.dumps([item.model_dump() for item in items]).encode()
+            with submission_lock("export", key) as acquired:
+                if not acquired:
+                    raise ValueError("这些镜头正在合并导出")
+                path = media.join_clips(sources, folder, config.app)
+            return FileResponse(path, media_type="video/mp4", filename="board.mp4",
                                 background=BackgroundTask(temp.cleanup))
         except Exception:
             temp.cleanup()

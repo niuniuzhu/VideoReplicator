@@ -11,7 +11,25 @@ export function selectedImageCaption(slot) {
 
 export const link = (url,label) => `<a href="${esc(url)}">${esc(label)}</a>`;
 export const submit = label => `<button class="primary" type="submit">${label}</button>`;
-export const options = (list,n) => list.map((_,i)=>`<option value="${i+1}" ${i+1===n?"selected":""}>V${i+1}</option>`).join("");
+export function emptyStep(icon,title,description,actions){
+  return `<section class="studio-empty-step"><svg aria-hidden="true"><use href="#i-${icon}"/></svg>
+    <h2>${esc(title)}</h2><p class="muted">${esc(description)}</p><div class="v2-tools">${actions}</div></section>`;
+}
+export function nextStepAction(project,url){
+  let route="audio", label="去上传歌曲";
+  if(project.song){
+    if(!project.listening || project.lyrics_ready===false){
+      label=project.listening?"去识别歌词":"去分析歌曲";
+    }else{
+      const latest=project.scripts.length;
+      const available=project.direction_batches?.some(batch=>batch.directions.some(d=>!d.deleted));
+      route=latest?"script?v="+latest:"directions";
+      label=latest?"继续剧本":available?"选择导演方案":"去生成导演方案";
+    }
+  }
+  return `<a class="primary" href="${esc(url(route))}">${label}</a>`;
+}
+export const options = (list,n) => list.map((item,i)=>item.draft?"":`<option value="${i+1}" ${i+1===n?"selected":""}>V${i+1}</option>`).join("");
 export function referenceFormat(ref) {
   return ref.aspect_ratio ? `<small>${[ref.subject_type,ref.layout,ref.aspect_ratio].filter(Boolean).map(esc).join(" · ")}</small>` : "";
 }

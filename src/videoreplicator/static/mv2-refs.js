@@ -1,4 +1,4 @@
-import {img, link, versionSelect} from "./mv2-forms.js";
+import {emptyStep, img, link, nextStepAction, versionSelect} from "./mv2-forms.js";
 import {missingReferenceLabel, scriptSlots} from "./mv2-script.js";
 import {bindSlotActions, pickSlot} from "./mv2-slot-actions.js";
 
@@ -7,10 +7,13 @@ function slotCard(s, number, url, state) {
   const menu = "v2-slot-menu-"+number;
   const caption = `<span class="v2-slot-label"><strong><span data-position>${number}</span> · ${esc(s.name)}</strong>${s.asset?(s.asset.name!==s.name?`<small>${esc(s.asset.name)}</small>`:""):`<small aria-live="polite">${esc(message || "待选图")}</small>`}</span>`;
   const thumb = `<span class="v2-slot-thumb">${s.asset && !s.asset.missing ? img(s.asset) : `<svg aria-hidden="true"><use href="#i-${s.asset?"eye":"plus"}"/></svg>`}</span>`;
-  return `<article class="v2-slot-card" data-number="${number}" data-asset="${esc(s.asset?.id || "")}">
+  const quick = s.asset ? "" : `<div class="v2-slot-quick"><button type="button" class="primary" data-op="generate">生成图片</button>
+    <button type="button" class="secondary" data-op="library">从资产库选</button></div>`;
+  const brief = !s.asset && s.description ? `<p class="v2-slot-brief">${esc(s.description.split(/\n\s*\n/)[0])}</p>` : "";
+  return `<article class="v2-slot-card${s.asset ? "" : " is-empty"}" data-number="${number}" data-asset="${esc(s.asset?.id || "")}">
     <button type="button" class="icon-button v2-grip" title="拖动排序" aria-label="移动槽位 ${number} · ${esc(s.name)}"><svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor" stroke="none"><path d="M8 4h2v3H8zm6 0h2v3h-2zM8 11h2v3H8zm6 0h2v3h-2zM8 18h2v3H8zm6 0h2v3h-2z"/></svg></button>
     ${s.asset ? `<a href="${url("refs/"+number)}">${thumb}${caption}</a>`
-      : `<button class="v2-empty-slot" popovertarget="${menu}">${thumb}${caption}</button>`}
+      : `<button class="v2-empty-slot" popovertarget="${menu}">${thumb}${caption}</button>${quick}${brief}`}
     <button class="icon-button v2-slot-more" popovertarget="${menu}" aria-label="管理槽位 ${number} · ${esc(s.name)}" title="管理槽位"><svg aria-hidden="true"><use href="#i-more"/></svg></button>
     ${s.asset?.missing?'<div class="v2-slot-repair"><span>图片缺失</span><button class="secondary" data-repair>重新选图</button></div>':""}
     <div id="${menu}" popover class="v2-slot-menu">
@@ -101,9 +104,13 @@ export async function renderReferences(view, p, page) {
   }
   const cards=slots.map((slot,i)=>slotCard(slot,i+1,url,page.referenceState(i+1))).join("");
   const ready = slots.filter(s=>s.asset && !s.asset.missing).length;
-  view.innerHTML = `<header class="v2-ref-heading studio-bar"><div><div class="v2-ref-version"><h2>参考图</h2>${ver?versionSelect("剧本",p.scripts,ver):""}</div><span class="muted">${ready} 张可用 · 已用 ${slots.length}/9 个槽位</span></div><div class="v2-tools">
+  const empty=!ver && !slots.length;
+  const heading=empty?emptyStep("image","暂无参考图","参考图用来保持角色、场景和道具的外观一致。可以在这里提前备图，也可以按剧本清单补齐。",
+    nextStepAction(p,url)+'<button type="button" class="secondary" id="empty-slot">提前准备参考图</button>'):
+    `<header class="v2-ref-heading studio-bar"><div><div class="v2-ref-version"><h2>${esc(page.title || "参考图")}</h2>${ver?versionSelect("剧本",p.scripts,ver):""}</div><span class="muted">${ready} 张可用 · 已用 ${slots.length}/9 个槽位</span></div><div class="v2-tools">
     ${p.scripts[ver-1]?.document?.references?.length?`<a class="secondary studio-needs-link" href="${esc(url("refs/needs"))}">${esc(missingReferenceLabel(slots, p.scripts[ver-1].document.references))}</a>`:""}
-    ${slots.length<9?'<button type="button" class="secondary" id="empty-slot"><svg aria-hidden="true"><use href="#i-plus"/></svg>添加空槽位</button>':""}</div></header>
+    ${slots.length<9?'<button type="button" class="secondary" id="empty-slot"><svg aria-hidden="true"><use href="#i-plus"/></svg>添加空槽位</button>':""}</div></header>`;
+  view.innerHTML=`${heading}
     <span data-sort-status role="status"></span>
     ${workingBoard?`<div class="v2-tools"><strong>分镜 V${boardNumber} 共用图</strong>${workingBoard.refs.map((r,i)=>link(url("board/"+boardNumber+"/ref/"+(i+1)),r.name)).join("")}</div>`:""}
     <div class="v2-slot-list">${cards}</div><input type="file" hidden id="ref-file" accept="image/png,image/jpeg,image/webp">
@@ -117,6 +124,7 @@ export async function renderReferences(view, p, page) {
   bindSlotActions(view, p, slots, page);
   page.onReferenceUpdate((version, project) => {
     if (version !== ver || !current()) return;
+    if(empty){if(project)page.reload(project);return;}
     if (project && project.updated >= p.updated) {
       p.updated = project.updated;
       slots.splice(0, slots.length, ...scriptSlots(project, ver));

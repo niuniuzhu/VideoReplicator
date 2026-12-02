@@ -49,10 +49,26 @@ const AssetLibrary = (() => {
       sequence = 0,
       timer;
     const chosen = new Map();
-    container.innerHTML = `<form class="catalog-filters"><label>搜索图片<input type="search" placeholder="输入图片名称"></label><label>来源项目<select data-project></select></label><label>素材来源<select data-kind></select></label></form>
+    container.innerHTML = `<form class="catalog-filters"><label>搜索图片<input type="search" placeholder="输入图片名称"></label><label>来源项目<select data-project></select></label><label>素材来源<select data-kind></select></label>
+      <div class="catalog-size tab-strip segmented" role="group" aria-label="缩略图大小"><button type="button" data-size="s" aria-pressed="false">小</button><button type="button" data-size="m" aria-pressed="false">中</button><button type="button" data-size="l" aria-pressed="false">大</button></div></form>
       <p data-info role="status"></p><div class="catalog-grid"></div><div class="catalog-pages"><button class="secondary" data-prev>上一页</button><span></span><button class="secondary" data-next>下一页</button></div>
       ${select ? '<footer class="catalog-submit"><span></span><a target="_blank" rel="noopener" hidden>查看选中原图</a><button class="primary">确认选用</button></footer>' : ""}`;
     const el = (s) => container.querySelector(s);
+    // Thumbnail size is a per-browser preference shared by the page and the picker.
+    const sizes = container.querySelector(".catalog-size");
+    const applySize = (size) => {
+      container.dataset.thumbSize = size;
+      for (const option of sizes.children) option.setAttribute("aria-pressed", String(option.dataset.size === size));
+    };
+    let savedSize = "m";
+    try { savedSize = localStorage.getItem("vr-catalog-size") || "m"; } catch {}
+    applySize(["s", "m", "l"].includes(savedSize) ? savedSize : "m");
+    sizes.onclick = (event) => {
+      const option = event.target.closest("[data-size]");
+      if (!option) return;
+      applySize(option.dataset.size);
+      try { localStorage.setItem("vr-catalog-size", option.dataset.size); } catch {}
+    };
     const info = el("[data-info]"),
       grid = el(".catalog-grid"),
       project = el("[data-project]"),

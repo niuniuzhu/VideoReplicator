@@ -247,6 +247,10 @@ def register(app, config, service):
     def jobs():
         return service.store.jobs()
 
+    @app.get("/api/jobs/activity", tags=["任务"], summary="进行中与未解决的失败任务")
+    def job_activity():
+        return service.store.job_activity()
+
     @app.get("/api/jobs/{job_id}", tags=["任务"])
     def job(job_id: str):
         return service.store.job(job_id)

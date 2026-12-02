@@ -92,7 +92,7 @@
   --bar-height: 48px;
   --sidebar-width: 216px;
   --rail-width: 56px;
-  --inspector-width: 360px;
+  --inspector-width: clamp(360px, 22vw, 480px); /* inspectors grow on wide screens */
   --motion: 140ms;
   --motion-spread: 300ms;
 }

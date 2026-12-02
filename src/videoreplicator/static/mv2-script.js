@@ -1,4 +1,4 @@
-import {bind, img, link, referenceFormat, submit} from "./mv2-forms.js";
+import {bind, emptyStep, img, link, referenceFormat, submit} from "./mv2-forms.js";
 
 export function scriptSlots(project, version) {
   return project.slots.filter(slot => slot.script === (version || 1));
@@ -261,19 +261,33 @@ function bindReferenceGeneration(view, p, ver, references, {post, url, slotRevis
   });
 }
 
-export function renderScript(view, p, ver, {key, needs, creating, params, post, go, url, slotRevision, referenceProgress}) {
+export function renderScript(view, p, ver, {key, needs, params, post, go, url, slotRevision, referenceProgress}) {
     const slots = scriptSlots(p, ver);
     view.innerHTML="<h2>剧本</h2>";
     if(!p.listening){view.innerHTML+='<p class="muted">生成剧本需要歌曲的听感分析。</p>'+link(url("audio"),p.song?"去生成听感":"去上传歌曲");return;}
-    if(!ver || creating){
-      return renderNewScript(view,p,ver,{post,go,url});
+    const scriptTitle = record => record.document?.director?.title ||
+      (record.text || "").replace(/【[^】]*】/g, "").trim().split(/\n/)[0].slice(0, 24) || "未命名";
+    const versionList = `<nav class="studio-versions" aria-label="剧本版本"><header><h3>剧本版本 · ${p.scripts.length}</h3></header>${p.scripts.map((record, i) => [record, i + 1]).reverse().map(([record, n]) =>
+      `<button type="button" data-version="${n}" ${n === ver ? 'aria-current="true"' : ""}><span><b>V${n}</b>${esc(record.draft?"剧本草稿":scriptTitle(record))}</span><small>${record.draft ? "草稿" : record.source ? "修订自 V" + record.source : n === 1 ? "初稿" : "按导演方案写成"}</small></button>`).join("")}</nav>`;
+    function bindNavigation(){
+      delegateClicks(view.querySelector(".studio-versions"), {
+        "[data-version]":button=>go((needs?"refs/needs":"script")+"?v="+button.dataset.version)
+      });
+    }
+    if(!ver || p.scripts[ver-1].draft){
+      view.innerHTML=`<div class="studio-script-layout">${versionList}<article class="v2-script-main"><div class="v2-script-head"><h2>${ver?"剧本 V"+ver+" · 草稿":"剧本"}</h2></div><div data-draft-body></div></article></div>`;
+      bindNavigation();
+      const body=view.querySelector("[data-draft-body]");
+      if(!ver)body.innerHTML=p.lyrics_ready===false?link(url("audio"),"去听歌页识别歌词"):link(url("directions"),"去导演方案选择创意");
+      else renderDraft(body,p,ver,{post,go,url});
+      return;
     }
     const text = ver ? p.scripts[ver-1].text : "";
     const prose = text.split(/^(【[^【】\n]+】)\s*$/m).map((part, i) => i % 2
       ? `<h3>${esc(part.slice(1,-1))}</h3>`
       : (part.trim() ? `<p class="v2-prose">${esc(part.trim())}</p>` : "")).join("");
     const doc = p.scripts[ver-1]?.document;
-    const labels = ["导演方案","段落剧本","参考图清单"];
+    const labels = ["采用的导演方案","段落剧本","参考图清单"];
     const fieldNames = {title:"标题",concept:"导演构想",visual_style:"美术风格",time_range:"时间范围",narrative:"段落内容",category:"类别",name:"素材名称",description:"槽位描述"};
     const editFields = (record,path) => Object.entries(record).filter(([k])=>Object.hasOwn(fieldNames,k) && (k!=="time_range" || record.time_range) && !(k==="category" && record.subject_type)).map(([k,v])=>
       `<label>${fieldNames[k]}${k==="category" ? `<select name="${path}.${k}">${["角色","场景","道具"].map(c=>`<option ${c===v?"selected":""}>${c}</option>`).join("")}</select>` :
@@ -321,8 +335,11 @@ export function renderScript(view, p, ver, {key, needs, creating, params, post, 
           <div data-reading><div class="studio-ref-match"></div><div data-dependencies></div>${blocks.map(paragraph).join("")}${framing.length?`<details><summary>构图要求</summary>${framing.map(paragraph).join("")}</details>`:""}
           ${doc?`<div class="v2-tools"><form id="use-ref-${i}"><button class="secondary" ${full?"disabled":""}>${label}</button><span role="status"></span></form></div>` :""}</div><div data-inline></div></section>`;
       }).join("")}</div></div>` : "<p>本版剧本暂无参考图。</p>";
+    const record=p.scripts[ver-1];
+    const adopted=record.adopted_direction || (p.direction_batches || []).flatMap(b=>b.directions).find(d=>d.id===record.direction_id);
+    const sourceInfo=adopted?`<details class="direction-source"><summary>方案原稿 · ${esc(adopted.title)}</summary>${[adopted.concept,adopted.visual_style,adopted.lyric_anchor,adopted.music_cue,record.song_interpretation].filter(Boolean).map(paragraph).join("")}</details>`:"";
     const panels = doc ? [
-      `<div class="studio-director-reader"><header class="v2-ref-heading"><h3>${esc(doc.director.title)}</h3>${editButton("编辑导演方案",0)}</header><div data-reading>${paragraph(doc.director.concept)}<section class="director-style"><h4>美术风格</h4>${paragraph(doc.director.visual_style)}</section></div><div data-inline></div></div>`,
+      `<div class="studio-director-reader"><header class="v2-ref-heading"><h3>${esc(doc.director.title)}</h3>${editButton("编辑导演方案",0)}</header><div data-reading>${paragraph(doc.director.concept)}<section class="director-style"><h4>美术风格</h4>${paragraph(doc.director.visual_style)}</section></div><div data-inline></div>${sourceInfo}</div>`,
       sectionReader,
       refReader
     ] : legacy && [0,1,2].map(i=>i===2?refReader:`<header class="v2-ref-heading"><h3>${labels[i]}</h3>${editButton("编辑剧本原文",0)}</header><div data-reading>${paragraph(legacy[i+1].trim())}</div><div data-inline></div>`);
@@ -333,13 +350,9 @@ export function renderScript(view, p, ver, {key, needs, creating, params, post, 
     const tabs = panels ? `<div role="tablist" aria-label="剧本内容" class="tab-strip v2-doc-tabs">${labels.map((label,i)=>
       `<button type="button" id="doc-tab-${i}" role="tab" aria-controls="doc-panel-${i}">${label}</button>`).join("")}</div>
       ${panels.map((html,i)=>`<section role="tabpanel" id="doc-panel-${i}" aria-labelledby="doc-tab-${i}" tabindex="0" hidden>${html}</section>`).join("")}` : prose;
-    const scriptTitle = record => record.document?.director?.title ||
-      (record.text || "").replace(/【[^】]*】/g, "").trim().split(/\n/)[0].slice(0, 24) || "未命名";
-    const versionList = ver ? `<nav class="studio-versions" aria-label="剧本版本"><h3>剧本版本 · ${p.scripts.length}</h3>${p.scripts.map((record, i) => [record, i + 1]).reverse().map(([record, n]) =>
-      `<button type="button" data-version="${n}" ${n === ver ? 'aria-current="true"' : ""}><span><b>V${n}</b>${esc(scriptTitle(record))}</span><small>${record.source ? "修订自 V" + record.source : n === 1 ? "初稿" : "按导演方案写成"}</small></button>`).join("")}</nav>` : "";
     const kicker = doc ? `<span class="muted">导演方案 · ${sections.length} 段 · ${references.length} 张参考图需求</span>` : "";
     view.innerHTML = `<div class="studio-script-layout${needs ? " is-needs" : ""}">${versionList}
-      <article class="v2-script-main"><div class="v2-script-head"><h2>${ver ? "剧本 V" + ver : "剧本"}</h2>${kicker}${needs?"":`<a class="studio-new-script" href="${url("script/new?v="+ver)}">新建剧本</a>`}</div>
+      <article class="v2-script-main"><div class="v2-script-head"><h2>${ver ? "剧本 V" + ver : "剧本"}</h2>${kicker}</div>
       <details class="v2-edit" ${panels?"hidden":""}><summary>编辑此版</summary>
         <form id="edit">${submit("另存为剧本 V"+(p.scripts.length+1))}<span data-draft role="status"></span>${editor}</form></details><div class="v2-script-text">${tabs}</div></article></div>`;
     const edit=view.querySelector("#edit"), draftKey=key+"-draft-"+ver;
@@ -370,36 +383,58 @@ export function renderScript(view, p, ver, {key, needs, creating, params, post, 
       selector.onchange=()=>selectRef(selector.selectedIndex);
       selectRef(Math.max(0,Math.min(entries.length-1,Number(sessionStorage.getItem(refKey))||0)));
     }
-    delegateClicks(view.querySelector(".studio-versions") || document.createElement("nav"), {
-      "[data-version]": button => {
-        sessionStorage.setItem(key, button.dataset.version);
-        go(needs ? "refs/needs?v=" + button.dataset.version : "script");
-      },
-    });
+    bindNavigation();
     const save=async body=>{const updated=await post("scripts",body);if(body.source){sessionStorage.removeItem(draftKey);const selection=view.querySelector("[data-ref-reader] select");if(selection)sessionStorage.setItem(key+"-reference-"+updated.scripts.length,selection.value);}sessionStorage.setItem(key,updated.scripts.length);await go("script");};
     if (panels) {
       const buttons = [...view.querySelectorAll('[role="tab"]')];
-      const activate = i => {
+      // On wide screens the section script stays in the main column and the
+      // direction / reference list share a side column beside it.
+      // Very wide screens show all three: script, direction and reference list.
+      const wideQuery = needs ? null : matchMedia("(min-width: 1360px)");
+      const tripleQuery = needs ? null : matchMedia("(min-width: 2200px)");
+      const isWide = () => !!wideQuery?.matches && view.isConnected;
+      const isTriple = () => isWide() && !!tripleQuery?.matches;
+      let chosen = active, side = active === 2 ? 2 : 0;
+      const activate = (i, user) => {
         const section = view.querySelector(".v2-script-text");
-        const scrolledPastStart = section.getBoundingClientRect().top < 0;
+        const wide = isWide();
+        const scrolledPastStart = !wide && section.getBoundingClientRect().top < 0;
         endInline();
-
-        if(!needs)sessionStorage.setItem(tabKey,i);
+        if(user){
+          chosen = i;
+          if(i !== 1) side = i;
+          if(!needs) sessionStorage.setItem(tabKey,i);
+        }
+        const selected = wide && i === 1 ? side : i;
+        const triple = isTriple();
+        section.classList.toggle("is-split", wide);
+        section.classList.toggle("is-triple", triple);
         buttons.forEach((b,j)=>{
-          b.setAttribute("aria-selected",String(i===j));
-          b.tabIndex=i===j?0:-1;
-          view.querySelector("#doc-panel-"+j).hidden=i!==j;
+          b.hidden = wide && j === 1;
+          b.setAttribute("aria-selected",String(selected===j));
+          b.tabIndex=selected===j?0:-1;
+          view.querySelector("#doc-panel-"+j).hidden=!(triple || selected===j || wide && j===1);
         });
         if(scrolledPastStart) section.scrollIntoView({block:"start"});
       };
       buttons.forEach((b,i)=>{
-        b.onclick=()=>activate(i);
+        b.onclick=()=>activate(i,true);
         b.onkeydown=e=>{
-          const target={ArrowLeft:(i+2)%3,ArrowRight:(i+1)%3,Home:0,End:2}[e.key];
+          const order = isWide() ? [0,2] : [0,1,2], at = order.indexOf(i);
+          const target={ArrowLeft:order[(at+order.length-1)%order.length],ArrowRight:order[(at+1)%order.length],Home:order[0],End:order.at(-1)}[e.key];
           if(target===undefined)return;
-          e.preventDefault();activate(target);buttons[target].focus();
+          e.preventDefault();activate(target,true);buttons[target].focus();
         };
       });
+      if(wideQuery){
+        const onResize = () => {
+          if(view.contains(buttons[0])) return activate(chosen);
+          wideQuery.removeEventListener("change", onResize);
+          tripleQuery.removeEventListener("change", onResize);
+        };
+        wideQuery.addEventListener("change", onResize);
+        tripleQuery.addEventListener("change", onResize);
+      }
       activate(active);
       if(hasSection){
         chapter.selectedIndex=requestedSection-1;
@@ -420,52 +455,28 @@ export function renderScript(view, p, ver, {key, needs, creating, params, post, 
     });
 }
 
-function renderNewScript(view,p,ver,{post,go,url}) {
-    let batch = p.direction_batches?.at(-1);
-    const writeForm = p.lyrics_ready === false ? link(url("audio"),"去听歌页识别歌词") : `<section class="v2-direction-picker">
-      <form id="directions"><label>创作要求（可选）
-      <textarea name="instruction" maxlength="20000" placeholder="留空，根据歌词和听感构思。">${esc(batch?.instruction || "")}</textarea></label>
-      <button type="submit" class="${batch?"secondary":"primary"}">${batch?"换一批":"生成 3 个导演方案"}</button></form>
-      <form id="write" hidden><fieldset><legend>选择导演方案</legend><p data-interpretation hidden></p><div data-options></div></fieldset>
-      ${submit("按此方案写剧本")}</form></section>`;
-    view.innerHTML=`<article class="studio-script-create">
-      ${ver?link(url("script?v="+ver),"‹ 返回剧本 V"+ver):""}<h2>新建剧本</h2>${writeForm}</article>`;
-    const generate=view.querySelector("#directions"), write=view.querySelector("#write");
-    if(!generate)return;
-    const choose=()=>{
-      if(!batch)return;
-      write.hidden=false;
-      const interpretation=write.querySelector("[data-interpretation]");
-      interpretation.hidden=!batch.song_interpretation;
-      interpretation.textContent=batch.song_interpretation?"全曲解读 · "+batch.song_interpretation:"";
-      write.querySelector("[data-options]").innerHTML=batch.directions.map(d=>`<label class="v2-direction">
-        <input type="radio" required name="direction_id" value="${esc(d.id)}">
-        <span><strong>${esc(d.title)}</strong><span>${esc(d.concept)}</span><small class="direction-detail">美术风格 · ${esc(d.visual_style)}</small>
-        ${d.lyric_anchor?`<small>${p.lyrics?.trim()?"歌词":"情绪"}落点 · ${esc(d.lyric_anchor)}</small>`:""}
-        <small class="direction-detail">声画落点 · ${esc(d.music_cue)}</small></span></label>`).join("");
-      const button=generate.querySelector("button");
-      button.textContent="换一批";
-      button.className="secondary";
-    };
-    choose();
-    bind(generate,async f=>{
-      const submit=write.querySelector("button");
-      submit.disabled=true;
-      try{
-        const updated=await post("directions?expected="+encodeURIComponent(p.updated),{instruction:f.get("instruction")});
-        p.updated=updated.updated;
-        batch=updated.direction_batches.at(-1);
-        choose();
-        write.querySelector("input").focus();
-      }finally{submit.disabled=false;}
-    });
-    bind(write,async f=>{
-      const button=generate.querySelector("button");
-      button.disabled=true;
-      try{
-        const updated=await post("scripts?expected="+encodeURIComponent(p.updated),{direction_id:f.get("direction_id")});
-        await go("script?v="+updated.scripts.length);
-      }
-      finally{button.disabled=false;}
-    });
+export const startScriptWrite=new Set();
+const pendingScriptWrites=new Map();
+
+function renderDraft(view,p,ver,{post,go,url}){
+  const draft=p.scripts[ver-1], direction=draft.adopted_direction;
+  if(!direction){
+    view.innerHTML=emptyStep("wand","V"+ver+" 还没有导演方案","先在导演方案页选一个方案，再按它写成这一版剧本。",
+      `<a class="primary" href="${esc(url("directions?draft="+ver))}">选择导演方案</a>`);
+    return;
+  }
+  view.innerHTML=`<h3>${esc(direction.title)}</h3><p class="v2-prose">${esc(direction.concept)}</p>
+    <form><button type="submit" class="primary">按此方案写剧本</button><p role="status"></p></form>`;
+  const form=view.querySelector("form"), key=p.id+"/"+ver;
+  bind(form,async()=>{
+    form.querySelector("[role=status]").textContent="正在按所选方案写剧本…";
+    let request=pendingScriptWrites.get(key);
+    if(!request){
+      request=post("scripts?version="+ver+"&expected="+encodeURIComponent(p.updated),{direction_id:draft.direction_id});
+      pendingScriptWrites.set(key,request);
+    }
+    try{await request;if(view.isConnected)await go("script?v="+ver);}
+    finally{if(pendingScriptWrites.get(key)===request)pendingScriptWrites.delete(key);}
+  });
+  if(startScriptWrite.delete(key) || pendingScriptWrites.has(key))form.requestSubmit();
 }

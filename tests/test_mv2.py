@@ -16,6 +16,107 @@ from videoreplicator.web import create_app
 
 
 class ProjectListeningTest(unittest.TestCase):
+    def test_direction_job_uses_snapshot_and_appends_to_latest_project(self):
+        from threading import Event, Thread
+        with tempfile.TemporaryDirectory() as tmp:
+            app = create_app(initialize(Path(tmp) / "config.toml"), start_worker=False)
+            client = TestClient(app, headers={"X-VideoReplicator": "1"})
+            project = client.post("/api/mv2/projects", json={"name": "原名称"}).json()
+            route = "/api/mv2/projects/" + project["id"]
+            path = Path(tmp) / "data" / "mv2" / project["id"] / "project.json"
+            saved = read_json(path)
+            saved.update(song={"duration": 12}, listening="钢琴", lyrics="向前走")
+            write_json(path, saved)
+            payload = {"instruction": "远景"}
+            queued = client.post(route + "/directions", json=payload)
+            self.assertEqual(queued.status_code, 202)
+            self.assertEqual(client.post(route + "/directions", json=payload).json()["id"], queued.json()["id"])
+            started, release = Event(), Event()
+
+            def generate(tag, content, schema):
+                started.set()
+                self.assertTrue(release.wait(5))
+                brief = json.loads(content[0]["text"])
+                self.assertEqual((brief["lyrics"], brief["instruction"]), ("向前走", "远景"))
+                return schema(song_interpretation="前行", directions=[
+                    dict(title=str(i), concept="离开", visual_style="远景", lyric_anchor="出发", music_cue="鼓声") for i in range(3)])
+
+            with patch("videoreplicator.mv2.ModelClient") as model, patch("videoreplicator.config.Config.model", return_value={}):
+                model.return_value.chat_result.side_effect = generate
+                worker = Thread(target=app.state.service.tick)
+                worker.start()
+                try:
+                    self.assertTrue(started.wait(5))
+                    edit = client.post(route + "/name", params={"expected": saved["updated"]}, json={"name": "改名"})
+                    self.assertEqual(edit.status_code, 200)
+                finally:
+                    release.set()
+                    worker.join(5)
+            state = client.get(route + "/direction-task").json()
+            self.assertEqual(state["status"], "succeeded", state)
+            self.assertEqual(len(state["batch"]["directions"]), 3)
+            final = read_json(path)
+            self.assertEqual(final["name"], "改名")
+            self.assertEqual(final["updated"], edit.json()["updated"])
+            self.assertEqual(len(final["direction_batches"]), 1)
+
+    def test_library_deletion_keeps_adopted_snapshot_and_history(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app = create_app(initialize(Path(tmp) / "config.toml"), start_worker=False)
+            client = TestClient(app, headers={"X-VideoReplicator": "1"})
+            project = client.post("/api/mv2/projects", json={"name": "方案库"}).json()
+            route = "/api/mv2/projects/" + project["id"]
+            path = Path(tmp) / "data" / "mv2" / project["id"] / "project.json"
+            saved = read_json(path)
+            choice = {"id": "1" * 32, "title": "合影", "concept": "重新进入画面"}
+            saved.update(song={"duration": 10}, listening="渐强", lyrics="再试一次",
+                         direction_batches=[{"instruction": "", "directions": [choice]}])
+            write_json(path, saved)
+            adopted = client.post(route + "/script-drafts", params={"expected": saved["updated"]},
+                                  json={"direction_id": choice["id"]}).json()
+            deleted = client.delete(route + "/directions/" + choice["id"], params={"expected": adopted["updated"]}).json()
+            self.assertEqual(deleted["scripts"][0]["adopted_direction"], choice)
+            retained = deleted["direction_batches"][0]["directions"][0]
+            self.assertTrue(retained["deleted"])
+            self.assertEqual(retained["concept"], choice["concept"])
+            response = client.post(route + "/script-drafts", params={"expected": deleted["updated"]},
+                                   json={"direction_id": choice["id"]})
+            self.assertEqual(response.status_code, 400)
+
+    def test_draft_can_only_finish_from_its_own_batch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app = create_app(initialize(Path(tmp) / "config.toml"), start_worker=False)
+            client = TestClient(app, headers={"X-VideoReplicator": "1"})
+            project = client.post("/api/mv2/projects", json={"name": "草稿归属"}).json()
+            route = "/api/mv2/projects/" + project["id"]
+            path = Path(tmp) / "data" / "mv2" / project["id"] / "project.json"
+            saved = read_json(path)
+            saved.update(listening="逐渐变强", lyrics="再试一次", song={"duration": 10})
+            write_json(path, saved)
+            for instruction in ["舞台", "街头"]:
+                response = client.post(route + "/script-drafts", params={"expected": saved["updated"]},
+                                       json={"instruction": instruction})
+                self.assertEqual(response.status_code, 200, response.text)
+                saved = response.json()
+            choice = "0" * 32
+            saved = read_json(path)
+            saved["direction_batches"] = [{"version": 1, "instruction": "舞台", "directions": [{"id": choice}]}]
+            write_json(path, saved)
+            with patch("videoreplicator.mv2.ModelClient") as model, patch("videoreplicator.config.Config.model", return_value={}):
+                payload = {"direction_id": choice}
+                self.assertEqual(client.post(route + "/scripts?version=2", json=payload).status_code, 400)
+                model.assert_not_called()
+                model.return_value.chat_result.return_value = PlannedScript(
+                    director={"title": "上台", "concept": "再试一次", "visual_style": "自然光"},
+                    sections=[{"narrative": "她走进光里"}], references=[{"dependencies": [], "subject_type": "场景",
+                    "shape": "横向", "name": "舞台", "description": "空舞台"}])
+                result = client.post(route + "/scripts?version=1", json=payload)
+                self.assertEqual(result.status_code, 200, result.text)
+                first, second = result.json()["scripts"]
+                self.assertEqual(first["direction_id"], choice)
+                self.assertTrue(second["draft"])
+                self.assertEqual(client.post(route + "/scripts?version=1", json=payload).status_code, 400)
+
     def test_reference_dependencies(self):
         first = Dependency(sources=[1], use="人物外观")
         with self.assertRaisesRegex(ValueError, "循环"):

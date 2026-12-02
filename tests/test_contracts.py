@@ -53,6 +53,35 @@ class ContractTests(unittest.TestCase):
         self.assertEqual(summaries, {active['id']: (2, 'failed', True),
                                      empty['id']: (0, 'not_started', False)})
 
+    def test_job_activity_lists_running_jobs_and_unresolved_failures(self):
+        from datetime import datetime, timedelta, timezone
+        clock = datetime.now(timezone.utc)
+        def job(kind, status, request, error=None):
+            nonlocal clock
+            clock += timedelta(seconds=1)
+            job_id = "job_" + str(clock.timestamp()).replace(".", "")
+            with self.store.connect() as con:
+                con.execute("INSERT INTO jobs(id,kind,status,created_at,updated_at,progress,request,error) VALUES(?,?,?,?,?,?,?,?)",
+                            (job_id, kind, status, clock.isoformat(), clock.isoformat(), "进度", json.dumps(request), error))
+            return job_id
+        shot = lambda clip, **extra: {"mv_record_id": "mv2_" + "a" * 32, "version": 2, "clip_index": clip,
+                                      "clip_inputs": {"images": ["x" * 5000]}, **extra}
+        job("video_generation", "failed", shot(0), "502")
+        job("video_generation", "succeeded", shot(0))
+        open_failure = job("video_generation", "failed", shot(1), "E" * 400)
+        resumable = job("video_generation", "failed", shot(2, remote_id="remote"), "lost")
+        running = job("analyze", "running", {"video_id": "video_x"})
+        activity = self.store.job_activity()
+        self.assertEqual([item["id"] for item in activity["active"]], [running])
+        self.assertEqual({item["id"] for item in activity["failed"]}, {open_failure, resumable})
+        self.assertEqual(activity["counts"], {"active": 1, "failed": 2})
+        failure = next(item for item in activity["failed"] if item["id"] == open_failure)
+        self.assertEqual(failure["target"], {"mv_record_id": "mv2_" + "a" * 32, "version": 2, "clip_index": 1})
+        self.assertEqual(len(failure["error"]), 300)
+        self.assertNotIn("request", failure)
+        resumed = next(item for item in activity["failed"] if item["id"] == resumable)
+        self.assertEqual((resumed["status"], resumed["can_resume_query"]), ("interrupted", True))
+
     def test_job_decoding_order_and_limit(self):
         jobs = [self.store.enqueue('import', {'path': f'{index}.mp4'}) for index in range(103)]
         self.store.update_job(jobs[-1]['id'], status='failed', error='kept')

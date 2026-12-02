@@ -93,6 +93,36 @@ class VideoGenerationTest(unittest.TestCase):
             self.assertEqual(render.call_count, 3)
         self.assertEqual(self.api.post(route, json=ids[::2]).status_code, 400)
 
+    def test_export_board_fills_missing_shots_with_stills_or_black(self):
+        jobs = []
+        for index in range(2):
+            job = self.store.enqueue("video_generation", {"storyboard_id": self.board["id"],
+                "story_id": self.story["id"], "clip_index": index * 2})
+            folder = self.store.root / "jobs" / job["id"]
+            folder.mkdir(parents=True, exist_ok=True)
+            subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=red:s=96x54",
+                            "-t", "0.6", "-c:v", "libx264", str(folder / "result.mp4")], check=True)
+            self.store.update_job(job["id"], status="succeeded")
+            jobs.append(job["id"])
+        with self.store.connect() as con:
+            con.execute("INSERT INTO mv_records(id,name,created_at,last_version) VALUES('mv2_fixture','导出','2026-01-01',1)")
+            digest = self.store.save_mv_media(con, "mv2_fixture", "image/png", self.png.read_bytes(), "still.png")
+        still = f"/api/mv/records/mv2_fixture/media/{digest}"
+        output = self.store.root / "board.mp4"
+        for gap in ({"duration": 0.5}, {"duration": 0.5, "image": still}):
+            response = self.api.post("/api/videos/export-board", json=[{"job": jobs[0]}, gap, {"job": jobs[1]}])
+            self.assertEqual(response.status_code, 200, response.text if response.status_code != 200 else "")
+            output.write_bytes(response.content)
+            info = json.loads(subprocess.check_output(["ffprobe", "-v", "error", "-show_format", "-show_streams",
+                                                       "-of", "json", str(output)]))
+            self.assertAlmostEqual(float(info["format"]["duration"]), 1.7, delta=0.2)
+            video = next(t for t in info["streams"] if t["codec_type"] == "video")
+            self.assertEqual((video["width"], video["height"]), (96, 54))
+        only_stills = self.api.post("/api/videos/export-board", json=[{"duration": 0.4, "image": still}, {"duration": 0.4}])
+        self.assertEqual(only_stills.status_code, 200)
+        for bad in ([], [{"duration": 0}], [{"duration": 0.5, "image": "/api/assets/x"}]):
+            self.assertEqual(self.api.post("/api/videos/export-board", json=bad).status_code, 400, bad)
+
     def test_join_preserves_frames_across_h264_frame_rates(self):
         from videoreplicator.media import join_clips
         folder = self.store.root

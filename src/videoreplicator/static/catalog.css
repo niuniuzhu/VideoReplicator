@@ -127,3 +127,11 @@
 .catalog-slot-name input { min-width:0; flex:1 }
 .catalog-submit:has(.catalog-slot-name) { flex-wrap:wrap }
 .catalog-slot-name { flex-basis:100% }
+
+/* Thumbnail size: small / medium (default) / large */
+.catalog-size { align-self:end; margin-inline-start:auto }
+.catalog-size > button { min-width:2.5rem }
+[data-thumb-size="s"] .catalog-grid { grid-template-columns:repeat(auto-fill, minmax(min(8rem, 100%), 1fr)); gap:var(--space-2) }
+[data-thumb-size="l"] .catalog-grid { grid-template-columns:repeat(auto-fill, minmax(min(17rem, 100%), 1fr)); gap:var(--space-4) }
+[data-thumb-size="s"] .catalog-grid small { display:none }
+@media (max-width: 860px) { .catalog-size { display:none } }

@@ -4,6 +4,7 @@ import io
 import json
 import re
 import shutil
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from decimal import Decimal
 from pathlib import Path
@@ -20,7 +21,7 @@ from .mv2_dependencies import Dependency, PLAN_RULE, validate_edges, plan_existi
 from .models import ModelClient
 from .music_listening import request_analysis
 from .mv import MVInput, generate_mv_prompt, picture_content, rewrite_clip_content, song_lyrics, source_sections
-from .mv2_projects import (COMPOSITIONS, Projects, adapt_for_display, adapt_old_reference,
+from .mv2_projects import (COMPOSITIONS, ProjectBusy, Projects, adapt_for_display, adapt_old_reference,
                            composition_type, item, load, requested_slot_version, slot_indices)
 from .mv_clip import sync_vocal_revision, validate_prompt
 from .mv_records import uploaded_frame
@@ -137,6 +138,9 @@ class SlotRequest(Name):
 class DirectionRequest(BaseModel):
     instruction: str = Field(default="", max_length=20000)
 
+class DraftRequest(DirectionRequest):
+    direction_id: UUID | None = None
+
 
 class ScriptRequest(DirectionRequest):
     direction_id: UUID | None = None
@@ -235,6 +239,41 @@ def prepare_slot_image(data, mime, white_background):
     return width, height, data
 
 
+def generate_direction_batch(request, config, folder, job_id):
+    projects = Projects(config)
+    pid = UUID(request["project_id"])
+    brief = request["brief"]
+    prompt = (
+        "你是 MV 导演。先通读完整歌词，结合听感，用两句话概括全曲的主要表达，以及从开头到结尾的情绪或态度。"
+        "结合前后文理解结尾，保留歌词中的犹豫、矛盾和未解决之处。氛围或意象型歌曲可以围绕情绪、重复或意象构思；"
+        "歌词稀少时结合音乐结构，纯音乐以听感为依据。\n"
+        "三个中文导演方案共用这份歌曲解读，并保留用户明确的创作要求。每个方案给出标题，用两三句话写清"
+        "开头的处境、中间的变化和最后的画面。也可以写表演、空间或视觉意象的发展。简述视觉风格。"
+        "歌词落点须点明哪个具体动作或画面变化承载全曲的主要表达；只引用一句歌词不足以说明关联。"
+        "纯音乐写情绪落点。声画落点须来自给定听感，写清音乐变化时画面发生什么。\n"
+        "previous_concepts 仅用于识别旧方案的具体事件、关键行动与收束方式。歌曲主题、情绪和用户指定的元素"
+        "可以反复出现。同批的三种故事或视觉过程也应明显不同，只替换职业、场地或道具不算新构想。"
+        "交稿前逐一检查：若与歌曲的联系只剩一句歌词、一个道具或一次踩点，重构该方案。"
+        "只返回共同解读和三个完成的候选，不输出检查过程。")
+    client = ModelClient(config, "rewrite", folder, settings=dict(config.model("rewrite"), system_prompt=prompt))
+    batch = client.chat_result("mv2-directions", [{"type": "text", "text": json.dumps(brief, ensure_ascii=False)}], DirectionBatch)
+    directions = [dict(d.model_dump(), id=uuid4().hex) for d in batch.directions]
+    def append(project, _folder):
+        project.setdefault("direction_batches", []).append({
+            "job_id": job_id, "version": request.get("version"), "instruction": brief["instruction"],
+            "song_interpretation": batch.song_interpretation, "directions": directions,
+        })
+        if not project["scripts"]:
+            project["stage"] = "已有导演方案"
+    while True:
+        try:
+            projects.change(pid, append, touch=False)
+            break
+        except ProjectBusy:
+            time.sleep(0.25)
+    return {"id": directions[0]["id"]}
+
+
 def register(app, config, catalog):
     router = APIRouter(prefix="/api/mv2", tags=["MV 制作 v2"])
     project_files = Projects(config)
@@ -270,6 +309,9 @@ def register(app, config, catalog):
         with process_lock(path.with_suffix(".lock")) as acquired:
             if not acquired:
                 raise ValueError("项目正在处理另一个操作，请稍后重试")
+            task = direction_status(pid)
+            if task and task["status"] in ("queued", "running"):
+                raise ValueError("导演方案生成中，完成后可以删除项目")
             with catalog.store.connect() as db:
                 has_workspace = db.execute("SELECT 1 FROM mv_records WHERE id=?", (owner,)).fetchone()
             # Refuses while a batch, model operation or video job is still running.
@@ -408,37 +450,90 @@ def register(app, config, catalog):
         return {"duration_seconds": p["song"]["duration"], "music_listening": p["listening"],
                 "lyrics": p["lyrics"], "lyric_ranges": p.get("lyric_ranges", []), "instruction": instruction}
 
-    @router.post("/projects/{pid}/directions")
-    def directions(pid: UUID, body: DirectionRequest, expected: str | None = None):
-        def save(p, folder):
+    def direction_status(pid, job=None):
+        store = catalog.store
+        if job is None:
+            with store.connect() as db:
+                row = db.execute("""SELECT id FROM jobs WHERE kind='mv2_directions'
+                    AND json_extract(request,'$.project_id')=? ORDER BY rowid DESC LIMIT 1""", (pid.hex,)).fetchone()
+            if not row:
+                return None
+            job = store.job(row[0])
+        return {"id": job["id"], "status": job["status"], "error": job["error"],
+                "instruction": job["request"]["brief"]["instruction"], "first_direction": job["result_id"]}
+
+    @router.get("/projects/{pid}/direction-task")
+    def latest_direction_task(pid: UUID):
+        task = direction_status(pid)
+        if task and task["status"] in ("succeeded", "interrupted"):
+            for index, batch in enumerate(project_files.read(pid).get("direction_batches", []), 1):
+                if batch.get("job_id") == task["id"]:
+                    task.update(status="succeeded", batch={**batch, "index": index})
+                    break
+        return task
+
+    @router.post("/projects/{pid}/directions", status_code=202)
+    def directions(pid: UUID, body: DirectionRequest, expected: str | None = None, version: int | None = None):
+        with process_lock(project_files.path(pid).with_suffix(".lock")) as acquired:
+            if not acquired:
+                raise ValueError("项目正在处理另一个操作，请稍后重试")
+            p = project_files.read(pid)
+            if expected is not None and p["updated"] != expected:
+                raise ValueError("项目已更新，请刷新后重试")
+            if version is not None and not item(p["scripts"], version).get("draft"):
+                raise ValueError("只有草稿可以生成候选方案")
             brief = song_brief(p, body.instruction)
-            history = p.setdefault("direction_batches", [])
+            history = p.get("direction_batches", [])
             stories = [d["concept"] for batch in history for d in batch["directions"]]
             for script in p["scripts"]:
                 director = (script.get("document") or {}).get("director") or {}
-                stories.append(director.get("concept") or script["text"][:1000])
+                if not script.get("draft"):
+                    stories.append(director.get("concept") or script["text"][:1000])
             brief["previous_concepts"] = list(dict.fromkeys(stories))
-            prompt = (
-                "你是 MV 导演。先通读完整歌词，结合听感，用两句话概括全曲的主要表达，以及从开头到结尾的情绪或态度。"
-                "结合前后文理解结尾，保留歌词中的犹豫、矛盾和未解决之处。氛围或意象型歌曲可以围绕情绪、重复或意象构思；"
-                "歌词稀少时结合音乐结构，纯音乐以听感为依据。\n"
-                "三个中文导演方案共用这份歌曲解读，并保留用户明确的创作要求。每个方案给出标题，用两三句话写清"
-                "开头的处境、中间的变化和最后的画面。也可以写表演、空间或视觉意象的发展。简述视觉风格。"
-                "歌词落点须点明哪个具体动作或画面变化承载全曲的主要表达；只引用一句歌词不足以说明关联。"
-                "纯音乐写情绪落点。声画落点须来自给定听感，写清音乐变化时画面发生什么。\n"
-                "previous_concepts 仅用于识别旧方案的具体事件、关键行动与收束方式。歌曲主题、情绪和用户指定的元素"
-                "可以反复出现。同批的三种故事或视觉过程也应明显不同，只替换职业、场地或道具不算新构想。"
-                "交稿前逐一检查：若与歌曲的联系只剩一句歌词、一个道具或一次踩点，重构该方案。"
-                "只返回共同解读和三个完成的候选，不输出检查过程。")
-            client = ModelClient(config, "rewrite", folder, settings=dict(config.model("rewrite"), system_prompt=prompt))
-            batch = client.chat_result("mv2-directions", [{"type": "text", "text": json.dumps(brief, ensure_ascii=False)}], DirectionBatch)
-            history.append({"instruction": body.instruction, "song_interpretation": batch.song_interpretation, "directions": [
-                dict(d.model_dump(), id=uuid4().hex) for d in batch.directions]})
+            job = catalog.store.enqueue("mv2_directions", {"project_id": pid.hex, "version": version, "brief": brief})
+        return direction_status(pid, job)
+
+    def library_direction(p, did):
+        for batch in p.get("direction_batches", []):
+            for direction in batch["directions"]:
+                if direction["id"] == did.hex and not direction.get("deleted"):
+                    return batch, direction
+        raise ValueError("导演方案已移除或不存在")
+
+    @router.delete("/projects/{pid}/directions/{did}")
+    def delete_direction(pid: UUID, did: UUID, expected: str):
+        def save(p, folder):
+            _, direction = library_direction(p, did)
+            direction["deleted"] = True
+            if not p["scripts"] and not any(not d.get("deleted") for b in p["direction_batches"] for d in b["directions"]):
+                p["stage"] = "待选导演方案"
+        return project_files.change(pid, save, expected)
+
+    @router.post("/projects/{pid}/script-drafts")
+    def create_draft(pid: UUID, body: DraftRequest, expected: str, version: int | None = None):
+        def save(p, folder):
+            song_brief(p, body.instruction)
+            draft = dict(draft=True, text="", instruction=body.instruction)
+            if body.direction_id:
+                batch, direction = library_direction(p, body.direction_id)
+                draft.update(direction_id=direction["id"], adopted_direction=dict(direction),
+                             instruction=batch["instruction"], song_interpretation=batch.get("song_interpretation", ""))
+            if version is None:
+                p["scripts"].append(draft)
+            else:
+                old = item(p["scripts"], version)
+                if not old.get("draft") or old.get("direction_id") or not body.direction_id:
+                    raise ValueError("请选择尚未采用方案的草稿")
+                p["scripts"][version-1] = draft
+            p["stage"] = f"剧本 V{version or len(p['scripts'])} 草稿"
         return project_files.change(pid, save, expected)
 
     @router.post("/projects/{pid}/scripts")
-    def script(pid: UUID, body: ScriptRequest, expected: str | None = None):
+    def script(pid: UUID, body: ScriptRequest, expected: str | None = None, version: int | None = None):
         def save(p, folder):
+            if version is not None and (not item(p["scripts"], version).get("draft") or not body.direction_id
+                                        or body.source or body.text is not None or body.document is not None):
+                raise ValueError("请选择当前草稿的导演方案")
             if not p["listening"]:
                 raise ValueError("请先生成听感")
             if body.source:
@@ -450,10 +545,17 @@ def register(app, config, catalog):
                 settings = dict(config.model("rewrite"), system_prompt="\n\n".join(
                     (config.prompts["mv-script"], config.prompts["mv-ref-description"], PLAN_RULE)))
                 if body.direction_id:
-                    selected = next(((batch, d) for batch in p.get("direction_batches", [])
-                                     for d in batch["directions"] if d["id"] == body.direction_id.hex), None)
+                    draft = item(p["scripts"], version) if version else {}
+                    if draft.get("adopted_direction"):
+                        if draft["direction_id"] != body.direction_id.hex:
+                            raise ValueError("请选择当前草稿已采用的方案")
+                        selected = draft, draft["adopted_direction"]
+                    else:
+                        selected = next(((batch, d) for batch in p.get("direction_batches", [])
+                                     if batch.get("version") == version
+                                     for d in batch["directions"] if d["id"] == body.direction_id.hex and not d.get("deleted")), None)
                     if selected is None:
-                        raise ValueError("此导演方案不属于当前项目")
+                        raise ValueError("此导演方案不属于当前剧本版本")
                     batch, direction = selected
                     brief.update(instruction=batch["instruction"], selected_direction=direction)
                     settings["system_prompt"] += "\n按 selected_direction 展开正文和参考素材，保留其标题、核心行动、结局、视觉风格与声画落点。"
@@ -475,8 +577,16 @@ def register(app, config, catalog):
             record = dict(text=text, source=body.source, document=document.model_dump() if document else None)
             if body.direction_id and body.text is None and body.document is None:
                 record["direction_id"] = body.direction_id.hex
-            p["scripts"].append(record)
-            p["stage"] = f"已有剧本 V{len(p['scripts'])}"
+                record["adopted_direction"] = dict(direction)
+                record["song_interpretation"] = batch.get("song_interpretation", "")
+            elif body.source:
+                parent = item(p["scripts"], body.source)
+                record.update({k: parent[k] for k in ("direction_id", "adopted_direction", "song_interpretation") if k in parent})
+            if version is None:
+                p["scripts"].append(record)
+            else:
+                p["scripts"][version - 1] = record
+            p["stage"] = f"已有剧本 V{version or len(p['scripts'])}"
         return project_files.change(pid, save, expected)
 
     @router.post("/projects/{pid}/scripts/{version}/dependencies")
@@ -676,6 +786,8 @@ def register(app, config, catalog):
     def board(pid: UUID, body: BoardRequest, expected: str | None = None):
         def generate(p, folder):
             script = item(p["scripts"], body.script)
+            if script.get("draft"):
+                raise ValueError("请先将草稿写成剧本")
             indices = slot_indices(p, body.script)
             for i in indices:
                 p["slots"][i].setdefault("slot_id", uuid4().hex)
