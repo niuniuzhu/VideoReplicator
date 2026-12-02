@@ -183,7 +183,7 @@ function showAudio(view, p, {post, go, url, readProject, current}) {
     </header>
     <section class="studio-structure" aria-label="段落、听感与歌词"></section></div>`;
   const wave=mountWave(view.querySelector("[data-wave]"), "/api/mv2/projects/"+p.id+"/audio", duration, seconds => { track.currentTime = seconds; });
-  const board=view.querySelector(".studio-structure");
+  let board=view.querySelector(".studio-structure");
   let shown="";
   function renderBoard(project){
     const hasLyrics=Object.hasOwn(project,"lyrics");
@@ -204,6 +204,11 @@ function showAudio(view, p, {post, go, url, readProject, current}) {
     }
     wave.setSections(sections);
     const rows=sections.length ? sections : [{start:0, end:duration, text:"", cues:[], whole:true}];
+    // A fresh node drops the lyric editor handlers bound by the previous render,
+    // which would otherwise save with an outdated project revision.
+    const fresh=board.cloneNode(false);
+    board.replaceWith(fresh);
+    board=fresh;
     board.innerHTML=`<div class="structure-head" aria-hidden="true"><span>段落</span><span>听感</span><span>歌词${hasLyrics?"":" · 尚未识别"}</span></div>`+rows.map((s,i)=>`
       <article class="structure-row" data-start="${s.start}" data-end="${s.end}">
         <div class="structure-time"><b>${s.whole?"全曲":String(i+1).padStart(2,"0")}</b>

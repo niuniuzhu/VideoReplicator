@@ -25,7 +25,10 @@ export function mountMaterials(desk, p, board, v, snapshot, {url}, signal) {
   const slots = scriptSlots(p, board.script);
   const slotOf = ref => slots.findIndex(s => ref.slot_id ? s.slot_id === ref.slot_id : s.name === ref.name);
   const imageOf = (n, clip) => (clip?.image_overrides?.[n] || images[n - 1])?.url || "";
-  const usesOf = n => clips.map((clip, i) => ({clip, i})).filter(({clip}) => picturesOf(clip).includes(n));
+  // Every shot receives all shared images unless it replaced or removed one,
+  // matching mv_clip.clip_inputs and the shared-image replacement on the server.
+  const usesOf = n => clips.map((clip, i) => ({clip, i}))
+    .filter(({clip}) => !clip.image_overrides?.[n] && !clip.excluded_images?.includes(n));
 
   desk.querySelector(":scope > .studio-bin")?.remove();
   desk.querySelector(":scope > .studio-material")?.remove();
@@ -80,9 +83,13 @@ export function mountMaterials(desk, p, board, v, snapshot, {url}, signal) {
       section = document.createElement("section");
       section.className = "studio-shot-materials";
       section.dataset.signature = signature;
-      section.innerHTML = `<h4>本镜素材 · ${numbers.length}</h4><div>${numbers.map(n => `<button type="button" data-material="${n}" title="查看图 ${n} · ${esc(refs[n - 1]?.name || "")}">
-        <span class="studio-bin-thumb"><img alt="" data-shot-material="${i}/${n}"><b>${n}</b></span>
-        <span>${n === clip.picture ? "主参考 · " : ""}${esc(refs[n - 1]?.name || "参考图 " + n)}</span></button>`).join("")}</div>`;
+      section.innerHTML = `<h4>本镜素材 · ${numbers.length}</h4><div>${numbers.map(n => {
+        const thumb = `<span class="studio-bin-thumb"><img alt="" data-shot-material="${i}/${n}"><b>${n}</b></span>`;
+        if (!refs[n - 1]) return `<span class="studio-shot-extra" title="图 ${n} 是本镜专用参考图，在镜头编辑器中管理">${thumb}<span>本镜专用 · 图 ${n}</span></span>`;
+        const own = clip.image_overrides?.[n] ? "本镜专用 · " : "";
+        return `<button type="button" data-material="${n}" title="查看图 ${n} · ${esc(refs[n - 1].name)}">${thumb}
+          <span>${n === clip.picture ? "主参考 · " : ""}${own}${esc(refs[n - 1].name)}</span></button>`;
+      }).join("")}</div>`;
       panel.querySelector(".clip-heading")?.after(section);
     });
   }
@@ -125,7 +132,7 @@ export function mountMaterials(desk, p, board, v, snapshot, {url}, signal) {
           <div class="studio-material-history"><button type="button" data-material-version="current" aria-pressed="true"><img alt="" data-material-image="${n}"><span>当前</span></button>
           ${history[n].map((item, i) => `<button type="button" data-material-version="${i}" aria-pressed="false" title="${esc(item.name)}"><img alt="" src="${esc(item.url)}"><span>${i ? "替换前 " + (history[n].length - i) : "原图"}</span></button>`).join("")}</div>
           <div class="v2-tools" data-material-restore-bar hidden><button type="button" class="secondary" data-material-restore>恢复这张为本版共用图</button><span role="status"></span></div></section>` : ""}
-        <section><h4>用到这张的镜头 · ${uses.length}</h4><p class="muted">替换后，这些镜头需要重新生成视频。</p>
+        <section><h4>用到这张的镜头 · ${uses.length}</h4><p class="muted">这些镜头生成时都会带上这张共用图，替换后需要重新生成视频；已换成本镜专用图或移除此图的镜头不受影响。</p>
           <div class="studio-material-uses">${uses.map(({clip, i}) => `<button type="button" data-material-shot="${i}">
             <img alt="" data-shot-material="${i}/${clip.picture}"><span><b>镜 ${pad(i)}</b> ${esc(desk.querySelectorAll(".mv-directory nav button")[i]?.dataset.description || "")}
             <small>${time(clip.start)} – ${time(clip.end)}</small></span>${clip.picture === n ? '<span class="badge">主参考</span>' : ""}</button>`).join("") || '<p class="muted">本版没有镜头用到这张图。</p>'}</div></section>
@@ -186,10 +193,12 @@ export function mountMaterials(desk, p, board, v, snapshot, {url}, signal) {
   // <Picture N> in a shot's prompt opens that material.
   function linkPrompts() {
     for (const pre of desk.querySelectorAll("#mv-output .studio-inline-prompt pre")) {
-      if (pre.childElementCount || !pre.textContent.includes("<Picture ")) continue;
+      // Rewriting the text triggers the observer again; skip text already processed.
+      if (pre.dataset.linked === pre.textContent || !pre.textContent.includes("<Picture ")) continue;
       const fragment = document.createDocumentFragment();
       for (const [i, part] of pre.textContent.split(/<Picture (\d+)>/).entries()) {
         if (i % 2 === 0) { if (part) fragment.append(part); continue; }
+        if (!refs[part - 1]) { fragment.append("<Picture " + part + ">"); continue; }
         const chip = document.createElement("button");
         chip.type = "button";
         chip.className = "studio-picture-chip";
@@ -199,6 +208,7 @@ export function mountMaterials(desk, p, board, v, snapshot, {url}, signal) {
         fragment.append(chip);
       }
       pre.replaceChildren(fragment);
+      pre.dataset.linked = pre.textContent;
     }
   }
   const prompts = new MutationObserver(linkPrompts);
@@ -206,7 +216,7 @@ export function mountMaterials(desk, p, board, v, snapshot, {url}, signal) {
   signal.addEventListener("abort", () => prompts.disconnect());
 
   desk.addEventListener("click", event => {
-    const target = event.target.closest("[data-material],[data-material-back],[data-material-shot],[data-material-replace],[data-material-version],[data-material-restore],[data-material-new-board],.mv-directory nav button");
+    const target = event.target.closest("button[data-material],[data-material-back],[data-material-shot],[data-material-replace],[data-material-version],[data-material-restore],[data-material-new-board],.mv-directory nav button");
     if (!target || !desk.contains(target)) return;
     if (target.matches(".mv-directory nav button")) closeMaterial(false);
     else if (target.hasAttribute("data-material-back")) closeMaterial(true);
@@ -219,6 +229,7 @@ export function mountMaterials(desk, p, board, v, snapshot, {url}, signal) {
       desk.querySelectorAll(".mv-directory nav button")[Number(target.dataset.materialShot)]?.click();
     } else {
       const n = Number(target.dataset.material);
+      if (!refs[n - 1]) return;
       if (n === open) closeMaterial(true); else showMaterial(n, target);
     }
   }, {signal});

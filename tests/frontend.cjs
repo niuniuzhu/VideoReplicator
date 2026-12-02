@@ -2240,6 +2240,9 @@ async function main() {
     await evaluate("document.querySelector('.studio-bin [data-material]').click()");
     await until("document.querySelector('.mv-desk')?.dataset.material === '1' && document.querySelector('.studio-material [data-material-back]')");
     assert.equal(await evaluate("getComputedStyle(document.querySelector('#mv-output')).display"), 'none');
+    // Clicking the material's own text or image keeps the detail open.
+    await evaluate("document.querySelector('.studio-material header h3').click(); document.querySelector('.studio-material [data-stage-image]').click()");
+    assert.equal(await evaluate("document.querySelector('.mv-desk').dataset.material"), '1');
     // Earlier shared images can be viewed and restored from the material inspector.
     assert.ok(await evaluate("!!document.querySelector('.studio-material-history')"), "shared image history");
     {

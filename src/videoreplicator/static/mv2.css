@@ -874,3 +874,5 @@ dialog.studio-board-drawer { inset:0 0 0 auto; margin:0; padding:0; width:min(32
 .v2-script-text.is-triple > :is(#doc-panel-0,#doc-panel-2)::before { position:sticky; top:0; z-index:1; display:flex; align-items:center; height:var(--split-tabs); margin-bottom:var(--space-3); border-bottom:1px solid var(--line); background:var(--bg); color:var(--ink); font-size:var(--text-label); font-weight:600 }
 .v2-script-text.is-triple > #doc-panel-0::before { content:"采用的导演方案" }
 .v2-script-text.is-triple > #doc-panel-2::before { content:"参考图清单" }
+.studio-shot-extra { display:grid; gap:2px; padding:var(--space-1); border:1px dashed var(--line); border-radius:var(--radius); color:var(--faint); font-size:var(--text-small) }
+.studio-shot-extra > span:last-child { overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
