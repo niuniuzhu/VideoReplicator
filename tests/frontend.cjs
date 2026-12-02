@@ -82,7 +82,8 @@ async function main() {
   let selected = {0:'second'};
   let selectedScene = 'groupA';
   let failMVGeneration = false;
-  let directionRequest, failDirection = false;
+  let directionRequest, failDirection = false, sharedRestore;
+  let jobActivity = {active:[], failed:[], counts:{active:0, failed:0}};
   const clipPath = path.join(profile, 'sequence-test.mp4');
   execFileSync('ffmpeg', ['-v','error','-f','lavfi','-i','testsrc2=s=160x90:d=2','-c:v','libx264',clipPath]);
   const clipBytes = await fs.readFile(clipPath);
@@ -138,6 +139,20 @@ async function main() {
         if (url.pathname === '/api/mv/records/mv2_script_fixture/versions/1/batch') {
           res.writeHead(200, {'Content-Type':'application/json'});
           res.end(JSON.stringify({state:'running', run:{items:[{state:'running', generate:true}]}}));
+          return;
+        }
+        if (url.pathname === '/api/jobs/activity') {
+          res.writeHead(200, {'Content-Type':'application/json'});
+          res.end(JSON.stringify(jobActivity));
+          return;
+        }
+        if (req.method === 'PUT' && url.pathname === '/api/mv/records/mv2_script_fixture/versions/1/images/1') {
+          const chunks = [];
+          for await (const chunk of req) chunks.push(chunk);
+          sharedRestore = JSON.parse(Buffer.concat(chunks));
+          const snapshot = mvVersions[0];
+          res.writeHead(200, {'Content-Type':'application/json'});
+          res.end(JSON.stringify({images:snapshot.images, clips:snapshot.clips, image_history:snapshot.image_history}));
           return;
         }
         if ([1,2].some(v => url.pathname === scriptProjectPath + '/boards/'+v+'/workspace')) {
@@ -2198,6 +2213,11 @@ async function main() {
     await evaluate("document.querySelector('dialog[open][aria-label^=为槽位] [data-close]').click()");
     await until("location.hash === '#mv-studio/script_fixture/refs' && document.querySelector('.v2-slot-list')");
     await evaluate("releasePicker()");
+    // An empty slot offers generation and library picking right on its card.
+    await until("document.querySelector('.v2-slot-card.is-empty .v2-slot-quick [data-op=generate]')");
+    await evaluate("document.querySelector('.v2-slot-card.is-empty .v2-slot-quick [data-op=generate]').click()");
+    await until("document.querySelector('#ref-form[open] #generate')");
+    await evaluate("document.querySelector('#ref-form').close()");
     await evaluate("document.querySelector('.v2-slot-card .v2-grip').click()");
     await until("document.querySelector('#ref-form[open] #move-slot')");
     await evaluate("document.querySelector('#move-slot select').value='2'; document.querySelector('#move-slot').requestSubmit()");
@@ -2220,8 +2240,36 @@ async function main() {
     await evaluate("document.querySelector('.studio-bin [data-material]').click()");
     await until("document.querySelector('.mv-desk')?.dataset.material === '1' && document.querySelector('.studio-material [data-material-back]')");
     assert.equal(await evaluate("getComputedStyle(document.querySelector('#mv-output')).display"), 'none');
+    // Earlier shared images can be viewed and restored from the material inspector.
+    assert.ok(await evaluate("!!document.querySelector('.studio-material-history')"), "shared image history");
+    {
+      await evaluate("document.querySelectorAll('.studio-material-history button')[1].click()");
+      assert.ok(await evaluate("!document.querySelector('[data-material-restore-bar]').hidden"));
+      await evaluate("document.querySelector('[data-material-restore]').click()");
+      for (let i = 0; !sharedRestore && i < 80; i++) await sleep(50);
+      assert.equal(sharedRestore.name, mvVersions[0].image_history[1][0].name);
+      assert.ok(Array.isArray(sharedRestore.expected_shots));
+    }
     await evaluate("document.querySelector('[data-material-back]').click()");
     await until("!document.querySelector('.mv-desk').dataset.material && getComputedStyle(document.querySelector('#mv-output')).display !== 'none'");
+    // Each shot has its own transport under the stage.
+    assert.ok(await evaluate("[...document.querySelectorAll('.studio-shotbar')].some(bar => bar.checkVisibility())"));
+    // The global task queue chip opens a drawer listing running jobs and failures.
+    jobActivity = {active:[{id:'job_live', kind:'video_generation', status:'running', progress:'生成中', updated_at:new Date().toISOString(),
+      target:{mv_record_id:'mv2_script_fixture', version:1, clip_index:0}}], failed:[], counts:{active:1, failed:0}};
+    await evaluate("document.dispatchEvent(new Event('visibilitychange'))");
+    await until("!document.querySelector('#activity-toggle').hidden");
+    await evaluate("document.querySelector('#activity-toggle').click()");
+    await until("document.querySelector('#activity-drawer:not([hidden]) .activity-row')");
+    assert.equal(await evaluate("document.querySelector('.activity-row a').hash"), '#mv-studio/script_fixture/board/1/1');
+    await evaluate("document.querySelector('#activity-drawer [data-close]').click()");
+    jobActivity = {active:[], failed:[], counts:{active:0, failed:0}};
+    // 审片 shows whole-board export settings and a junction for every neighbouring pair.
+    await evaluate("location.hash='mv-studio/script_fixture/review/1/1'");
+    await until("document.querySelector('.studio-delivery-panel .studio-joins')");
+    assert.equal(await evaluate("document.querySelectorAll('.studio-join').length"), mvVersions[0].clips.length - 1);
+    await evaluate("location.hash='mv-studio/script_fixture/board/1/1'");
+    await until("document.querySelector('#mv2-video-workspace:not([hidden]) .mv-directory nav button') && document.querySelector('.studio-bin')");
     await evaluate("document.querySelector('[data-board-drawer]').click()");
     const checkedSlots = () => evaluate("[...document.querySelectorAll('#board [name=slot]:checked')].map(input => input.value)");
     assert.deepEqual(await checkedSlots(), ['1']);

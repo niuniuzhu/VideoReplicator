@@ -1,7 +1,7 @@
 import {renderDirections} from "./mv2-directions.js";
 import {renderLyrics} from "./mv2-lyrics.js";
 import {bind, emptyStep, link, nextStepAction, submit} from "./mv2-forms.js";
-import {renderScript} from "./mv2-script.js";
+import {missingReferenceIndices, renderScript, scriptSlots} from "./mv2-script.js";
 import {mountWave} from "./mv2-wave.js";
 import {leaveBoard, renderBoard, showSharedImage} from "./mv2-board.js";
 import {renderReferences} from "./mv2-refs.js";
@@ -279,10 +279,28 @@ function showBoardPreparation(view, p, page, ver) {
   const {url, go} = page;
   view.innerHTML=`<div class="studio-prep"><section class="studio-prep-refs" aria-label="准备素材"></section>
     <aside class="studio-prep-side" aria-labelledby="prep-board-title"><header><h2 id="prep-board-title">生成分镜</h2>
-    <p class="muted">素材备齐后，按剧本把整首歌切成镜头。生成以后，素材会放在拍摄页左侧的素材栏里。</p></header></aside></div>`;
+    <p class="muted">素材备齐后，按剧本把整首歌切成镜头。生成以后，素材会放在拍摄页左侧的素材栏里。</p></header>
+    <ul class="studio-checks" aria-label="生成前检查"></ul></aside></div>`;
   const side=view.querySelector(".studio-prep-side");
+  const check=(ok,title,detail,action="")=>`<li class="${ok?"is-ok":"is-missing"}"><svg aria-hidden="true"><use href="#i-${ok?"check":"close"}"/></svg>
+    <div><b>${esc(title)}</b><small>${esc(detail)}</small>${action}</div></li>`;
+  function paintChecks(project){
+    const script=project.scripts[ver-1], doc=script?.document, slots=scriptSlots(project,ver);
+    const lines=project.lyric_ranges?.filter(row=>row.text).length || 0;
+    const references=doc?.references || [];
+    const missing=references.length ? missingReferenceIndices(slots,references).length : 0;
+    const ready=slots.filter(s=>s.asset && !s.asset.missing).length;
+    side.querySelector(".studio-checks").innerHTML=[
+      check(!!project.listening && project.lyrics_ready!==false,"歌曲听感与歌词",project.listening?(lines?lines+" 句歌词":"未识别到歌词"):"尚未分析",
+        project.listening && project.lyrics_ready!==false?"":`<a href="${esc(url("audio"))}">去听歌页</a>`),
+      check(!!script && !script.draft,"剧本 V"+ver,doc?doc.sections.length+" 段 · 需要 "+references.length+" 张素材":"按文本剧本生成"),
+      check(references.length?!missing:ready>0,"素材",references.length?(missing?"还缺 "+missing+" 张":"都已就绪 · "+ready+" 张可用"):(ready?ready+" 张可用":"还没有可用的图"),
+        missing?`<a href="${esc(url("refs/needs?v="+ver))}">按剧本补图</a>`:"")
+    ].join("");
+  }
   let form;
   const mountForm=project=>{
+    paintChecks(project);
     if(form?.hasAttribute("aria-busy"))return;
     const next=makeBoardForm(project, page, {sourceScript:ver, onSaved:updated=>go("board/"+updated.boards.length)});
     if(form)form.replaceWith(next); else side.append(next);

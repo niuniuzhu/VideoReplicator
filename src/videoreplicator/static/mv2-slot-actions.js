@@ -149,7 +149,7 @@ export function bindSlotActions(view, project, slots, page) {
     if (button.matches("[data-repair]")) return pickSlot(slot, number, page);
     const op = button.dataset.op;
     if (!op) return;
-    button.closest("[popover]").hidePopover();
+    button.closest("[popover]")?.hidePopover();
     switch (op) {
       case "move": return choosePosition(number);
       case "library": return pickSlot(slot, number, page);

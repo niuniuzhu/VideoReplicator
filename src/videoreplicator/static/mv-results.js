@@ -114,6 +114,13 @@ function bindBoardSnapshots(board, {tasks, currentOwner, nameBusy, syncImages, p
   get("replace-reference").onclick = get("edit-reference").onclick = replaceImage;
   // The director desk's material bin replaces one shared image for this version.
   studio?.connect?.({
+    path,
+    apply(snapshot) {
+      if (!active()) return;
+      snapshotRead++;
+      applySnapshot(snapshot);
+      void refresh();
+    },
     replaceShared(number, trigger) {
       openBoardImage(board, path, snapshot => {
         if (!active()) return;

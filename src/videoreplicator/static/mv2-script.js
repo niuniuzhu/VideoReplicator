@@ -389,8 +389,11 @@ export function renderScript(view, p, ver, {key, needs, params, post, go, url, s
       const buttons = [...view.querySelectorAll('[role="tab"]')];
       // On wide screens the section script stays in the main column and the
       // direction / reference list share a side column beside it.
+      // Very wide screens show all three: script, direction and reference list.
       const wideQuery = needs ? null : matchMedia("(min-width: 1360px)");
+      const tripleQuery = needs ? null : matchMedia("(min-width: 2200px)");
       const isWide = () => !!wideQuery?.matches && view.isConnected;
+      const isTriple = () => isWide() && !!tripleQuery?.matches;
       let chosen = active, side = active === 2 ? 2 : 0;
       const activate = (i, user) => {
         const section = view.querySelector(".v2-script-text");
@@ -403,12 +406,14 @@ export function renderScript(view, p, ver, {key, needs, params, post, go, url, s
           if(!needs) sessionStorage.setItem(tabKey,i);
         }
         const selected = wide && i === 1 ? side : i;
+        const triple = isTriple();
         section.classList.toggle("is-split", wide);
+        section.classList.toggle("is-triple", triple);
         buttons.forEach((b,j)=>{
           b.hidden = wide && j === 1;
           b.setAttribute("aria-selected",String(selected===j));
           b.tabIndex=selected===j?0:-1;
-          view.querySelector("#doc-panel-"+j).hidden=!(selected===j || wide && j===1);
+          view.querySelector("#doc-panel-"+j).hidden=!(triple || selected===j || wide && j===1);
         });
         if(scrolledPastStart) section.scrollIntoView({block:"start"});
       };
@@ -422,8 +427,13 @@ export function renderScript(view, p, ver, {key, needs, params, post, go, url, s
         };
       });
       if(wideQuery){
-        const onResize = () => { if(view.contains(buttons[0])) activate(chosen); else wideQuery.removeEventListener("change", onResize); };
+        const onResize = () => {
+          if(view.contains(buttons[0])) return activate(chosen);
+          wideQuery.removeEventListener("change", onResize);
+          tripleQuery.removeEventListener("change", onResize);
+        };
         wideQuery.addEventListener("change", onResize);
+        tripleQuery.addEventListener("change", onResize);
       }
       activate(active);
       if(hasSection){
