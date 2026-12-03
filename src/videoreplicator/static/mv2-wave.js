@@ -2,6 +2,8 @@
 // browser, drawn as an SVG, clickable to seek and driven by the project transport.
 const peakCache = new Map();
 export const BARS = 480;
+const TICK_STEPS = [15, 30, 60, 120, 300];
+const MIN_TICK_GAP = 56; // px between time labels; one "00:00" label is about 33 px wide.
 
 export async function readPeaks(src) {
   if (!peakCache.has(src)) {
@@ -42,14 +44,29 @@ export function mountWave(container, src, duration, seek) {
   container.setAttribute("aria-valuemax", String(Math.round(duration || 0)));
   container.tabIndex = 0;
   const axis = container.querySelector(".studio-wave-axis");
-  const tick = duration > 120 ? 30 : 15;
+  let drawnTick = 0;
   // Positions go through CSSOM: the page's content security policy blocks style attributes.
-  for (let t = 0; t <= duration; t += tick) {
-    const label = document.createElement("span");
-    label.textContent = clock(t);
-    label.style.left = t / duration * 100 + "%";
-    axis.append(label);
+  function drawAxis(width) {
+    // Widen the usual 15 s / 30 s spacing only when labels would sit closer than MIN_TICK_GAP.
+    const tick = TICK_STEPS.find(step => step >= (duration > 120 ? 30 : 15) && step / duration * width >= MIN_TICK_GAP)
+      ?? TICK_STEPS.at(-1);
+    if (!duration || tick === drawnTick) return;
+    drawnTick = tick;
+    axis.replaceChildren();
+    for (let t = 0; t <= duration; t += tick) {
+      const label = document.createElement("span");
+      label.textContent = clock(t);
+      label.style.left = t / duration * 100 + "%";
+      // A label too close to the end is right-aligned so it stays inside the waveform.
+      if (t > 0 && (duration - t) / duration * width < MIN_TICK_GAP / 2) label.className = "is-end";
+      axis.append(label);
+    }
   }
+  const resize = new ResizeObserver(([entry]) => {
+    if (!container.isConnected) { resize.disconnect(); return; }
+    if (entry.contentRect.width) drawAxis(entry.contentRect.width);
+  });
+  resize.observe(container);
   const head = container.querySelector(".studio-wave-head");
   const played = container.querySelector("[data-played]");
   let current = 0;
@@ -92,9 +109,17 @@ export function mountWave(container, src, duration, seek) {
         button.type = "button";
         button.dataset.time = start;
         button.className = i % 2 ? "alt" : "";
-        button.title = "从 " + clock(start) + " 播放";
-        button.textContent = title || clock(start) + "–" + clock(end);
-        if (title) button.title = clock(start) + "–" + clock(end) + " · " + title + "，点击从这里播放";
+        const range = clock(start) + "–" + clock(end);
+        button.title = title ? range + " · " + title + "，点击从这里播放" : "从 " + clock(start) + " 播放";
+        button.setAttribute("aria-label", "段落 " + shotNumber(i) + " · " + range + (title ? " · " + title : ""));
+        // A section too narrow for its label shows only its number, matching the rows below.
+        const number = document.createElement("span");
+        number.className = "studio-wave-n";
+        number.textContent = shotNumber(i);
+        const label = document.createElement("span");
+        label.className = "studio-wave-label";
+        label.textContent = title || range;
+        button.append(number, label);
         button.style.left = start / duration * 100 + "%";
         button.style.width = (end - start) / duration * 100 + "%";
         return button;
