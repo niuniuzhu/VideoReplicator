@@ -82,19 +82,21 @@ async function api(path,body,method = body === undefined ? "GET" : "POST") {
   }
   return response.json();
 }
+// How many of the seven steps (STEPS) the project's saved stage has finished.
+// The stage text does not track reference images or shot videos, so a written
+// script stops at 参考图 and a cut shot list at 拍摄.
 function stageProgress(stage) {
-  if (stage.includes("分镜")) return 3;
-  if (stage.includes("剧本") && !stage.includes("待写")) return 3;
-  if (stage.includes("待选")) return 1;
-  if (stage.includes("导演方案")) return 2;
-  if (stage.includes("待写")) return 1;
+  if (stage.includes("分镜")) return 5;
+  if (stage.includes("剧本") && !stage.includes("待写") && !stage.includes("草稿")) return 3;
+  if (stage.includes("草稿") || stage.includes("待写")) return 2;
+  if (stage.includes("导演方案")) return 1;
   return 0;
 }
 async function showProjectList(current) {
   const rows=await api("projects");
   if (!current()) return;
   const createForm = `<form id="create"><label>项目名称<input required name="name" maxlength="255"></label>${submit("创建项目")}</form>`;
-  const labels = ["歌曲","方案","剧本","拍摄"];
+  const labels = STEPS.map(([,name]) => name);
   root.innerHTML=`<header class="studio-page-head"><h1>MV 导演台</h1><span class="muted">${rows.length} 个项目</span>${rows.length?`<button class="primary" id="new-project" aria-expanded="false"><svg aria-hidden="true"><use href="#i-plus"/></svg>新建项目</button>`:""}</header><div id="project-form" class="studio-create" ${rows.length?"hidden":""}>${createForm}</div>
   ${rows.length?`<div class="studio-list-head" aria-hidden="true"><span>项目</span><span>进度</span><span>更新</span><span></span><span></span></div>`:""}<div class="v2-list">${rows.map(p=>{
     const resume=localStorage.getItem("mv2-step-"+p.id)||"";
@@ -613,8 +615,14 @@ export async function open(hash, loadedProject) {
   if(!board){
     if(!refsInfo)return blocked("doc","先完成剧本","分镜按剧本和参考图来切。",stepRoute(line.script?"script":"directions",line),line.script?"去剧本":"去选方案");
     if(!refsInfo.usable)return blocked("image","先准备参考图","至少有一张参考图，才能切分镜头。","refs?v="+ver,"去参考图");
-    return blocked("film","还没有切分镜头",route==="storyboard" ? "在「参考图」里选好要用的图，按剧本把整首歌切成镜头。"
-      : stepName[step]+"要先有分镜。在「参考图」里选好要用的图，按剧本把整首歌切成镜头。","refs?v="+ver,"去参考图切镜");
+    if(route!=="storyboard")return blocked("film","还没有切分镜头",stepName[step]+"要先有分镜。先在「分镜」里按剧本把整首歌切成镜头。","storyboard","去切分镜头");
+    // The first cut happens right here, so 分镜 is never a page that only points back.
+    headline({note:"剧本「"+scriptTitle(script)+"」 · "+refsInfo.ready+" 张参考图可用"});
+    view.innerHTML=`<section class="studio-cut" aria-labelledby="cut-title"><header><h2 id="cut-title">切分镜头</h2>
+      <p class="muted">按剧本和选中的参考图，把整首歌切成镜头。切好后在这一页逐镜检查。</p></header></section>`;
+    view.querySelector(".studio-cut").append(makeBoardForm(p, page, {sourceScript:ver,
+      onSaved:updated=>go("storyboard/"+updated.boards.length)}));
+    return;
   }
   const own=tree.boardsOf(board.script);
   if(route!=="review" && Object.hasOwn(board,"script_changes")){

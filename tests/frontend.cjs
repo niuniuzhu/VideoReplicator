@@ -2207,7 +2207,8 @@ async function main() {
     await until("document.querySelector('.studio-prep [data-pending-filter]:checked') && document.querySelector('[data-missing-count]').textContent==='1'");
     assert.equal(await evaluate("document.querySelectorAll('.studio-need:not([hidden])').length"),1);
     await evaluate("document.querySelector('[data-pending-filter]').click()");
-    await until("document.querySelector('[data-pending-filter]:not(:checked)') && document.querySelector('.studio-bar #generate-all')?.checkVisibility()");
+    // Unchecking re-opens the page; wait for the full list (hidden while filtered) so the old page is not counted mid-render.
+    await until("document.querySelector('.studio-prep .v2-slot-list:not([hidden])') && document.querySelector('[data-pending-filter]:not(:checked)') && document.querySelector('.studio-bar #generate-all')?.checkVisibility()");
     assert.equal(await evaluate("document.querySelectorAll('.studio-need:not([hidden])').length"),1);
     await evaluate("document.querySelector('.studio-prep-side [data-fill]').click()");
     await until("location.hash.endsWith('/refs?v=1&filter=needs') && document.querySelector('#generate-all')?.checkVisibility()");
@@ -2272,11 +2273,17 @@ async function main() {
     }
     // 拍摄 and 成片 fill in their step status once the shot list's video jobs are read.
     const progressRead = "document.querySelector('[data-step-link=review] small')?.textContent !== '导出成片'";
-    await studioShots('studio-no-board', 'storyboard', "document.querySelector('.v2-body .studio-empty-step a')?.hash.endsWith('/refs?v=1')");
-    // Before the first storyboard, 拍摄 says so and sends to the 参考图 step, where the storyboard form is.
+    // Before the first storyboard, 分镜 holds the storyboard form itself; the project line fixes the script.
+    await studioShots('studio-no-board', 'storyboard', "!!document.querySelector('.v2-body .studio-cut #board [type=submit]')");
+    assert.equal(await evaluate("document.querySelector('.studio-cut [name=version]').closest('label').checkVisibility()"), false);
+    // 拍摄 says so and sends to 分镜.
     await evaluate("location.hash='mv-studio/script_fixture/board'");
-    await until("document.querySelector('.v2-body .studio-empty-step a')?.hash.endsWith('/refs?v=1')");
+    await until("document.querySelector('.v2-body .studio-empty-step a')?.hash.endsWith('/storyboard')");
     await evaluate("document.querySelector('.v2-body .studio-empty-step a').click()");
+    await until("document.querySelector('.v2-body .studio-cut #board')");
+    assert.equal(await evaluate("document.querySelector('.studio-step[aria-current]').dataset.stepLink"), 'storyboard');
+    // 参考图 keeps its own 切分镜头 form beside the images.
+    await evaluate("location.hash='mv-studio/script_fixture/refs?v=1'");
     await until("document.querySelector('.studio-prep .studio-prep-refs .v2-slot-list') && document.querySelector('.studio-prep-side #board')");
     assert.equal(await evaluate("document.querySelector('.studio-step[aria-current]').dataset.stepLink"), 'refs');
     assert.equal(await evaluate("document.querySelector('.studio-step-head h2').textContent"), '参考图');
@@ -2351,10 +2358,11 @@ async function main() {
     assert.equal(await evaluate("document.querySelector('.studio-step-next')"), null);
     await evaluate("location.hash='mv-studio/script_fixture/board/1/1'");
     await until("document.querySelector('#mv2-video-workspace:not([hidden]) .mv-directory nav button') && document.querySelector('.studio-bin')");
-    // 分镜 lists the shots as cards; each opens on the timeline, and 拍摄 is the next step.
+    // 分镜 lists the shots as cards; each card's 去拍摄 link opens it on the timeline, and 拍摄 is the next step.
     await evaluate("location.hash='mv-studio/script_fixture/storyboard/1'");
     await until(`document.querySelectorAll('.studio-storyboard .studio-shot-card').length === ${board.clips.length}`);
-    assert.ok(await evaluate("document.querySelector('.studio-shot-card').hash.endsWith('/board/1/1')"));
+    assert.ok(await evaluate("document.querySelector('.studio-shot-card > footer a').hash.endsWith('/board/1/1')"));
+    assert.equal(await evaluate("document.querySelector('.studio-shot-card').tagName"), 'ARTICLE');
     assert.equal(await evaluate("document.querySelector('.studio-step[aria-current]').dataset.stepLink"), 'storyboard');
     assert.ok(await evaluate("document.querySelector('.studio-step-next').hash.endsWith('/board/1')"));
     // With one shot list there is no 切镜历史, so 重新切镜 is a link of its own.

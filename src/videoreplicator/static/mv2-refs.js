@@ -1,6 +1,7 @@
 import {emptyStep, img, link, nextStepAction, versionSelect} from "./mv2-forms.js";
 import {missingReferenceIndices, referenceSlot, renderScript, scriptSlots} from "./mv2-script.js";
 import {bindSlotActions, pickSlot} from "./mv2-slot-actions.js";
+import {picturesOf} from "./mv2-materials.js";
 
 function slotCard(s, number, url, state, requirement) {
   const message=!s.asset && state?.name===s.name ? state.message : "";
@@ -35,11 +36,13 @@ async function showReferenceDetail(view, p, slot, {back, url, current, boardNumb
     <button class="icon-button" id="copy-ref" title="复制完整提示词" aria-label="复制完整提示词" disabled><svg aria-hidden="true"><use href="#i-copy"/></svg></button>
     <small role="status">正在读取…</small></header><div class="v2-prompt-text"></div></section>` : ""}</div>`;
   view.querySelector("[data-repick]").onclick=pick;
+  // Every shot whose prompt names this image, main reference first in each shot list.
   const uses=p.boards.flatMap((board,i)=>board.refs.flatMap((ref,j)=>{
     if(ref.asset.id!==asset.id)return [];
-    return board.clips.flatMap((clip,k)=>clip.picture===j+1?[link(url("board/"+(i+1)+"/"+(k+1)),"分镜 V"+(i+1)+" · 镜 "+(k+1))]:[]);
+    return board.clips.flatMap((clip,k)=>picturesOf(clip).includes(j+1)
+      ?[link(url("board/"+(i+1)+"/"+(k+1)),"分镜 V"+(i+1)+" · 镜 "+(k+1)+(clip.picture===j+1?" · 主参考":""))]:[]);
   }));
-  view.insertAdjacentHTML("beforeend",`<section class="studio-uses"><h3>生成分镜时用此图作主参考的镜头</h3><div class="v2-tools">${uses.join("")||"暂无引用镜头"}</div></section>`);
+  view.insertAdjacentHTML("beforeend",`<section class="studio-uses"><h3>提示词用到这张图的镜头 · ${uses.length}</h3><div class="v2-tools">${uses.join("")||"还没有镜头用到这张图"}</div></section>`);
   if(sharedIndex>=0){
     const panel=document.createElement("details");
     panel.innerHTML=`<summary>分镜 V${boardNumber} 使用的图</summary>`;

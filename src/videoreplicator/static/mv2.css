@@ -571,6 +571,43 @@
   .studio-workspace .mv-directory > header [data-summary] { display:none }
 }
 
+/* Short shots on the timeline: drop the caption, then the cover, so the number stays readable. */
+.studio-workspace .mv-directory nav button { container-type:inline-size }
+@container (max-width:100px){
+  .studio-workspace .mv-directory .mv-shot-caption { display:none }
+  .studio-workspace .mv-directory nav b { grid-row:1/3; align-self:center }
+}
+@container (max-width:60px){
+  .studio-workspace .mv-directory .mv-shot-cover { display:none }
+  .studio-workspace .mv-directory nav b { grid-column:1/-1; justify-self:center }
+}
+
+/* 拍摄 and 成片 fit one screen on desktop: the project head, steps and step head
+   on top, the timeline at the bottom, and the viewer, inspector, material bin
+   and delivery panel each scroll on their own instead of moving the whole page. */
+@media (min-width:861px) and (min-height:640px){
+  .app-main:has(> main > #mv2-video-workspace:not([hidden])) { height:100dvh; overflow:hidden }
+  #main:has(> #mv2-video-workspace:not([hidden])) { display:flex; flex-direction:column; min-height:0; padding-bottom:0; overflow:hidden }
+  #main:has(> #mv2-video-workspace:not([hidden])) > #mv2-view { flex:none }
+  .studio-workspace.mv-workspace-page:not([hidden]) { flex:1 1 0; min-height:0; display:flex; flex-direction:column; margin-bottom:0 }
+  .studio-workspace #mv-result { flex:1 1 0; min-height:0; display:flex; flex-direction:column }
+  .studio-workspace #mv-result > .mv-desk { flex:1 1 0; min-height:0; grid-template-rows:minmax(0,1fr) auto }
+  .studio-workspace .mv-desk > :is(#mv-output,.studio-material,.studio-delivery-panel) { flex:1 1 0; min-height:0; overflow:auto }
+  .studio-workspace .mv-desk > .mv-directory { position:relative }
+  .studio-workspace .mv-desk > .studio-bin { position:static; align-self:stretch; height:auto; max-height:none; min-height:0 }
+  .studio-bin-list { min-height:0; grid-auto-rows:max-content }
+  .studio-workspace:not([data-review]) .mv-desk > #mv-output { overflow:hidden }
+  .studio-workspace:not([data-review]) #mv-output > article:not([hidden]) { height:100%; grid-template-rows:minmax(0,1fr) }
+  .studio-material { height:100%; grid-template-rows:minmax(0,1fr) }
+  :is(#mv-output,.studio-material) .studio-shot-panel { min-height:0; overflow:auto; overscroll-behavior:contain }
+  .studio-workspace .studio-stage { min-height:0; overflow:auto; container-type:size }
+  /* The picture and the player share what the shot bar leaves of the stage. */
+  /* #main outranks the fixed 100dvh heights set for the stage further down. */
+  #main #mv2-video-workspace .mv-desk:has(> .studio-bin) .studio-stage > [data-stage-image] { height:max(8rem, calc(100cqh - 5.5rem)) }
+  #main #mv2-video-workspace .mv-desk:has(> .studio-bin) .studio-stage .mv-desk-player video { max-height:max(8rem, calc(100cqh - 5.5rem)) }
+  .studio-workspace .mv-desk > .studio-delivery-panel { position:static; align-self:stretch; max-height:none }
+}
+
 /* Director proposals */
 #mv2-view .v2-body[data-step=directions]:has(.direction-library) { padding:0 }
 .direction-library { display:grid; grid-template-columns:clamp(16rem,24vw,22rem) minmax(0,1fr); align-items:start; min-height:calc(100dvh - var(--bar-height)) }
@@ -724,6 +761,9 @@
 /* Materials used by the selected shot */
 .studio-shot-materials { display:grid; gap:var(--space-2) }
 #mv2-video-workspace .studio-shot-materials h4 { margin:0; font-size:var(--text-label); font-weight:600 }
+#mv2-video-workspace .studio-shot-materials > p { margin:0; font-size:var(--text-small); line-height:var(--line-ui) }
+#mv2-video-workspace .studio-picture-legend { margin:var(--space-1) 0 0; color:var(--muted); font-size:var(--text-small); line-height:var(--line-ui) }
+.studio-picture-legend span { font-family:var(--font-mono); color:var(--ink) }
 .studio-shot-materials > div { display:grid; grid-template-columns:repeat(auto-fill,minmax(7rem,1fr)); gap:var(--space-2) }
 #mv2-video-workspace .studio-shot-materials button { display:grid; gap:2px; min-height:0; padding:var(--space-1); border:1px solid var(--line); border-radius:var(--radius); background:var(--bg); color:var(--muted); text-align:start; font-size:var(--text-small); font-weight:400 }
 #mv2-video-workspace .studio-shot-materials button:hover { border-color:var(--control-line); background:var(--hover-bg); color:var(--ink) }
@@ -884,9 +924,25 @@
 }
 
 /* 分镜 · the storyboard */
-.studio-storyboard { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(17rem,100%),1fr)); gap:var(--space-3); margin:0; padding:var(--space-4) var(--main-pad-x) var(--space-8); list-style:none }
-.studio-shot-card { display:grid; align-content:start; gap:var(--space-2); height:100%; padding:var(--space-2); border:1px solid var(--line); border-radius:var(--radius); background:var(--card); color:var(--ink); text-decoration:none }
-.studio-shot-card:hover { border-color:var(--brand-fill) }
+.studio-storyboard { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(17rem,100%),1fr)); align-items:start; gap:var(--space-3); margin:0; padding:var(--space-4) var(--main-pad-x) var(--space-8); list-style:none }
+.studio-shot-card { display:flex; flex-direction:column; gap:var(--space-2); padding:var(--space-2); border:1px solid var(--line); border-radius:var(--radius); background:var(--card); color:var(--ink) }
+.studio-shot-card:hover { border-color:var(--control-line) }
+.studio-shot-card figure { margin:0 }
+#mv2-view .studio-shot-card.is-open p { display:block; -webkit-line-clamp:unset }
+/* Overrides the page footer style (rule, margins, column layout on phones). */
+.studio-shot-card > footer { display:flex; flex-direction:row; align-items:center; justify-content:flex-start; gap:var(--space-2); margin:auto 0 0; padding:var(--space-1) 0 0; border:0 }
+#mv2-view .studio-shot-card > footer [data-expand] { flex:none; width:auto; min-width:0; padding-inline:0; color:var(--muted); font-size:var(--text-small) }
+#mv2-view .studio-shot-card > footer a { margin-inline-start:auto; color:var(--brand); font-size:var(--text-label); text-decoration:none; white-space:nowrap }
+#mv2-view .studio-shot-card > footer a:hover { text-decoration:underline }
+/* 分镜 before the first cut: the storyboard form takes the page. */
+.studio-cut { width:min(100%, 76rem); margin:0 auto; padding:var(--space-5) var(--main-pad-x) var(--space-8) }
+#mv2-view .studio-cut > header h2 { margin:0; font-size:var(--text-section) }
+#mv2-view .studio-cut > header p { margin:var(--space-1) 0 0; font-size:var(--text-label) }
+/* The project line already fixes the script; a second picker would let it drift. */
+#mv2-view .studio-cut .board-settings label:has([name=version]) { display:none }
+#mv2-view .studio-cut #board .board-references .v2-grid { grid-template-columns:repeat(auto-fill,minmax(min(11rem,100%),1fr)) }
+/* However many images there are, the one action stays on screen. */
+#mv2-view .studio-cut #board footer { position:sticky; bottom:0; z-index:1; display:flex; flex-direction:row; justify-content:flex-end; align-items:center; gap:var(--space-3); margin:0 calc(-1 * var(--space-3)); padding:var(--space-3); border-top:1px solid var(--line); background:var(--app) }
 #mv2-view .studio-shot-card figure img, .studio-shot-blank { display:grid; place-items:center; width:100%; max-height:none; aspect-ratio:16/9; object-fit:cover; border-radius:var(--radius-control); background:var(--media-bg); color:var(--faint); font-size:var(--text-small) }
 .studio-shot-card header { display:flex; align-items:center; gap:var(--space-2); min-width:0; font-weight:600 }
 .studio-shot-card header b { color:var(--brand); font-family:var(--font-mono) }
