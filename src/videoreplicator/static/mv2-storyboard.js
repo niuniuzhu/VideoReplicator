@@ -9,7 +9,7 @@ export function showStoryboard(view, p, tree, n, {url, post}) {
   const prompt = text => (text || "").replace(/<Picture (\d+)>/g, "图 $1").replace(/\s+/g, " ").trim();
   view.innerHTML = `${tree.stale(n) ? `<p class="studio-line-note is-warn"><svg aria-hidden="true"><use href="#i-alert"/></svg>
       <span>切镜之后，参考图又换过。已拍的镜头不受影响；想让所有镜头用新图，可以重新切镜。</span>
-      <a class="secondary" href="${esc(url("refs?v=" + board.script))}">去参考图重新切镜</a></p>` : ""}
+      <a class="secondary" href="${esc(url("storyboard/" + n + "?cut=1"))}">重新切镜</a></p>` : ""}
     <ol class="studio-storyboard">${board.clips.map((clip, i) => {
       const ref = board.refs[clip.picture - 1];
       const span = clip.end - clip.start;

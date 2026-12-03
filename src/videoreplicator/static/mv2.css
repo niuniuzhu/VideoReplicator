@@ -325,7 +325,7 @@
 #mv2-view .v2-body { display:block; padding:var(--space-4) var(--main-pad-x); background:none; border:0 }
 #mv2-view .v2-body:is([data-step=audio],[data-step=script]):has(> :is(.studio-audio,.studio-script-layout)),
 #mv2-view .v2-body[data-step=refs]:has(> .studio-bar),
-#mv2-view .v2-body[data-step=board]:has(> .studio-prep) { padding:0 }
+#mv2-view .v2-body[data-step=refs]:has(> .studio-prep-refs) { padding:0 }
 #mv2-view .v2-body > * + * { margin-top:var(--space-3) }
 .studio-empty-step { display:grid; justify-items:center; gap:var(--space-2); max-width:28rem; margin:var(--space-8) auto; text-align:center }
 .studio-empty-step > svg { width:32px; height:32px; color:var(--faint) }
@@ -657,35 +657,11 @@
   .studio-workspace[data-review] #mv-output :is(p:not(.mv-desk-excerpt), pre) { max-inline-size:100ch }
 }
 
-/* 拍摄 · before the first storyboard: materials left, storyboard form right */
-.studio-prep { display:grid; grid-template-columns:minmax(0,1fr) var(--inspector-width); align-items:start; min-height:calc(100dvh - var(--bar-height)) }
+/* 参考图: the material list takes the page; cutting happens on 分镜. */
 .studio-prep-refs { min-width:0 }
 #mv2-view .studio-prep-refs > :not(.studio-bar,dialog,input) { margin-inline:var(--main-pad-x) }
 #mv2-view .studio-prep-refs > * + * { margin-top:var(--space-3) }
 #mv2-view .studio-prep-refs > .v2-slot-list { margin-block:var(--space-4) var(--space-8); grid-template-columns:repeat(auto-fill,minmax(min(16rem,100%),1fr)) }
-.studio-prep-side { position:sticky; top:0; display:grid; align-content:start; gap:var(--space-3); min-height:calc(100dvh - var(--bar-height)); max-height:calc(100dvh - var(--bar-height)); overflow:auto; padding:var(--space-4); border-inline-start:1px solid var(--line); background:var(--card) }
-#mv2-view .studio-prep-side > header h2 { margin:0; font-size:var(--text-section) }
-#mv2-view .studio-prep-side > header p { margin:var(--space-1) 0 0; font-size:var(--text-label); line-height:var(--line-ui) }
-/* The material list's script picker drives the form; a second picker would duplicate it. */
-#mv2-view .studio-prep-side .board-settings label:has([name=version]) { display:none }
-#mv2-view .studio-prep-side #board.board-preparation .board-fields { margin:0; padding-top:var(--space-3) }
-#mv2-view .studio-prep-side #board .board-references .v2-grid { grid-template-columns:1fr; gap:var(--space-1) }
-#mv2-view .studio-prep-side #board .board-references .v2-grid label { display:grid; grid-template-columns:4.5rem minmax(0,1fr); align-items:center; gap:0 var(--space-2); padding:var(--space-1); border-radius:var(--radius-control) }
-#mv2-view .studio-prep-side #board .board-references .v2-grid label:hover { background:var(--hover-bg) }
-#mv2-view .studio-prep-side #board .board-references .v2-grid img { grid-row:1 / span 3; width:100%; aspect-ratio:16/9; object-fit:cover; border-radius:3px }
-#mv2-view .studio-prep-side #board footer { display:grid; justify-content:stretch; gap:var(--space-2) }
-#mv2-view .studio-prep-side #board footer [type=submit] { justify-content:center; min-height:36px }
-/* Shown only once the form drops below the images. */
-#mv2-view .studio-prep-jump { display:none }
-.studio-prep-jump svg { width:15px; height:15px }
-#mv2-view .studio-prep-side h2:focus { outline:none }
-@media(max-width:860px){
-  .studio-prep { display:block; min-height:0 }
-  .studio-prep-side { position:static; min-height:0; max-height:none; border-inline-start:0; border-top:1px solid var(--line) }
-  #mv2-view .studio-prep-jump { display:inline-flex; align-items:center; gap:var(--space-1); min-height:max(34px, var(--target)) }
-  /* Clears the top navigation, which stays pinned on narrow screens. */
-  .studio-prep-side { scroll-margin-top:calc(var(--bar-height) + var(--space-2)) }
-}
 
 /* 拍摄 · material bin beside the stage */
 .studio-workspace { --bin-width:clamp(7.5rem, 9vw, 11rem) }
@@ -753,8 +729,6 @@
   .studio-material { grid-template-columns:minmax(0,1fr) }
 }
 #mv2-video-workspace .mv-desk:has(> .studio-bin) .studio-shot-main > .mv-desk-excerpt > span:first-child { display:none }
-#mv2-view .studio-prep-side #board [data-manage] { display:none }
-#mv2-view .studio-prep-side #board footer [type=submit] { width:100% }
 .studio-workspace .mv-directory[data-material-focus] nav button:not(.is-material-use) { opacity:.4 }
 .studio-workspace .mv-directory[data-material-focus] nav button.is-material-use { border-color:var(--brand-fill) }
 /* 拍摄 · per-shot transport under the stage */
@@ -947,13 +921,10 @@
 .studio-project .v2-slot-quick { position:absolute; top:0; left:0; right:0; aspect-ratio:16/9; display:flex; flex-wrap:wrap; align-content:center; justify-content:center; gap:var(--space-2); padding:var(--space-3); pointer-events:none }
 .studio-project .v2-slot-quick button { pointer-events:auto }
 .studio-project .v2-slot-brief { display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; overflow:hidden; margin:0; padding:0 var(--space-3) var(--space-3); color:var(--muted); font-size:var(--text-small); line-height:var(--line-ui) }
-#mv2-view .studio-prep-side #board footer { position:sticky; bottom:calc(-1 * var(--space-4)); z-index:1; margin-inline:calc(-1 * var(--space-4)); padding:var(--space-3) var(--space-4) var(--space-4); border-top:1px solid var(--line); background:var(--card) }
-#mv2-view .studio-prep-side #board .board-references .v2-grid label { grid-template-columns:3.5rem minmax(0,1fr); min-height:0; padding:3px var(--space-1) }
 .studio-shot-extra { display:grid; gap:2px; padding:var(--space-1); border:1px dashed var(--line); border-radius:var(--radius); color:var(--faint); font-size:var(--text-small) }
 .studio-shot-extra > span:last-child { overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
 /* Flow: storyboards per script version */
-.studio-prep-history { display:grid; gap:var(--space-1); margin-top:var(--space-2); padding:var(--space-2) var(--space-3); border-radius:var(--radius-control); background:var(--surface-subtle); font-size:var(--text-small) }
-#mv2-view .studio-prep-history p { margin:0; color:var(--muted) }
+#mv2-view .studio-prep-history { margin:var(--space-3) 0 0; color:var(--muted); padding:var(--space-2) var(--space-3); border-radius:var(--radius-control); background:var(--surface-subtle); font-size:var(--text-small) }
 /* ───── Current line: steps, step head, version picker, 全部版本 ───── */
 #mv2-view .v2-project-title h1 a { color:inherit; text-decoration:none }
 #mv2-view .v2-project-title h1 a:hover { color:var(--brand) }
@@ -1031,6 +1002,9 @@
 .studio-cut { width:min(100%, 76rem); margin:0 auto; padding:var(--space-5) var(--main-pad-x) var(--space-8) }
 #mv2-view .studio-cut > header h2 { margin:0; font-size:var(--text-section) }
 #mv2-view .studio-cut > header p { margin:var(--space-1) 0 0; font-size:var(--text-label) }
+/* What the cut needs, in one row above the form. */
+#mv2-view .studio-cut > .studio-checks { grid-template-columns:repeat(auto-fit,minmax(min(14rem,100%),1fr)); gap:var(--space-3); margin-top:var(--space-4); padding:var(--space-3) 0; border-block:1px solid var(--line) }
+#mv2-view .studio-cut #board.board-preparation .board-fields { border-top:0; margin-top:0 }
 /* The project line already fixes the script; a second picker would let it drift. */
 #mv2-view .studio-cut .board-settings label:has([name=version]) { display:none }
 #mv2-view .studio-cut #board .board-references .v2-grid { grid-template-columns:repeat(auto-fill,minmax(min(11rem,100%),1fr)) }

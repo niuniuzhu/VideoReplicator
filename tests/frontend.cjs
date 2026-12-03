@@ -2204,16 +2204,16 @@ async function main() {
     assert.equal(requests.filter(r => r.path === '/api/catalog/' + catalogItems[1].id).length, 1);
     await evaluate("document.querySelector('.catalog-dialog[open] [data-close]').click()");
     await evaluate("location.hash='mv-studio/script_fixture/refs/needs?v=1'");
-    await until("document.querySelector('.studio-prep [data-pending-filter]:checked') && document.querySelector('[data-missing-count]').textContent==='1'");
+    await until("document.querySelector('.studio-prep-refs [data-pending-filter]:checked') && document.querySelector('[data-missing-count]').textContent==='1'");
     assert.equal(await evaluate("document.querySelectorAll('.studio-need:not([hidden])').length"),1);
     await evaluate("document.querySelector('[data-pending-filter]').click()");
     // Unchecking re-opens the page; wait for the full list (hidden while filtered) so the old page is not counted mid-render.
-    await until("document.querySelector('.studio-prep .v2-slot-list:not([hidden])') && document.querySelector('[data-pending-filter]:not(:checked)') && document.querySelector('.studio-bar #generate-all')?.checkVisibility()");
+    await until("document.querySelector('.studio-prep-refs .v2-slot-list:not([hidden])') && document.querySelector('[data-pending-filter]:not(:checked)') && document.querySelector('.studio-bar #generate-all')?.checkVisibility()");
     assert.equal(await evaluate("document.querySelectorAll('.studio-need:not([hidden])').length"),1);
-    await evaluate("document.querySelector('.studio-prep-side [data-fill]').click()");
-    await until("location.hash.endsWith('/refs?v=1&filter=needs') && document.querySelector('#generate-all')?.checkVisibility()");
-    await evaluate("document.querySelector('.studio-need [data-library]').click()");
-    await until("document.querySelector('dialog.catalog-dialog[open]')");
+    await evaluate("document.querySelector('[data-pending-filter]').click()");
+    await until("location.hash.endsWith('/refs?v=1&filter=needs') && document.querySelector('[data-pending-filter]:checked') && document.querySelector('#generate-all')?.checkVisibility()");
+    // The needs list re-renders once its scripts load; click until the picker opens.
+    await until("document.querySelector('dialog.catalog-dialog[open]') || (document.querySelector('.studio-need [data-library]')?.click(), false)");
     await evaluate("document.querySelector('dialog.catalog-dialog[open] [data-close]').click()");
     await evaluate(`(() => {
       const file=document.querySelector('.studio-need input[type=file]');
@@ -2246,7 +2246,7 @@ async function main() {
     await until("typeof releasePicker === 'function'");
     await evaluate("document.querySelector('dialog[open][aria-label^=为槽位] [data-close]').click()");
     // Closing the picker returns to the 参考图 step of the script.
-    await until("location.hash === '#mv-studio/script_fixture/refs?v=1' && document.querySelector('.studio-prep .v2-slot-list')");
+    await until("location.hash === '#mv-studio/script_fixture/refs?v=1' && document.querySelector('.studio-prep-refs .v2-slot-list')");
     await evaluate("releasePicker()");
     // An empty slot offers generation and library picking right on its card.
     await until("document.querySelector('.v2-slot-card.is-empty .v2-slot-quick [data-op=generate]')");
@@ -2282,22 +2282,16 @@ async function main() {
     await evaluate("document.querySelector('.v2-body .studio-empty-step a').click()");
     await until("document.querySelector('.v2-body .studio-cut #board')");
     assert.equal(await evaluate("document.querySelector('.studio-step[aria-current]').dataset.stepLink"), 'storyboard');
-    // 参考图 keeps its own 切分镜头 form beside the images.
+    // The first cut shows what it needs above the form.
+    assert.equal(await evaluate("document.querySelectorAll('.studio-cut > .studio-checks li').length"), 3);
+    // 参考图 only prepares images; its next step is 分镜, where the cut happens.
     await evaluate("location.hash='mv-studio/script_fixture/refs?v=1'");
-    await until("document.querySelector('.studio-prep .studio-prep-refs .v2-slot-list') && document.querySelector('.studio-prep-side #board')");
+    await until("document.querySelector('.studio-prep-refs .v2-slot-list')");
     assert.equal(await evaluate("document.querySelector('.studio-step[aria-current]').dataset.stepLink"), 'refs');
     assert.equal(await evaluate("document.querySelector('.studio-step-head h2').textContent"), '参考图');
-    // On a phone the 切分镜头 form sits below every image; the head jumps to it (the main action before any shot list).
-    assert.ok(await evaluate("document.querySelector('[data-prep-jump]').checkVisibility() && document.querySelector('[data-prep-jump]').classList.contains('primary')"));
-    await evaluate("document.querySelector('[data-prep-jump]').click()");
-    // The form's title lands near the top, clear of the pinned navigation, with focus on it.
-    assert.ok(await evaluate(`(() => { const title = document.activeElement, rect = title.getBoundingClientRect();
-      const seen = document.elementFromPoint(rect.left + 8, rect.top + rect.height / 2);
-      return title.id === 'prep-board-title' && scrollY > 0 && rect.top < innerHeight / 2 && title.contains(seen); })()`));
-    assert.equal(await evaluate("document.querySelector('[data-prep-jump]').textContent.trim()"), '去切镜');
-    await studioShots('studio-refs', 'refs?v=1', "!!document.querySelector('.studio-prep-side #board')");
-    await cdp('Emulation.setDeviceMetricsOverride', {width:1440,height:900,deviceScaleFactor:1,mobile:false});
-    assert.equal(await evaluate("document.querySelector('[data-prep-jump]').checkVisibility()"), false, 'desktop keeps the form beside the images');
+    assert.equal(await evaluate("document.querySelector('.v2-body #board')"), null);
+    assert.ok(await evaluate("document.querySelector('.studio-step-next').textContent === '下一步：分镜' && document.querySelector('.studio-step-next').hash.endsWith('/storyboard')"));
+    await studioShots('studio-refs', 'refs?v=1', "!!document.querySelector('.studio-prep-refs .v2-slot-list')");
     await cdp('Emulation.setDeviceMetricsOverride', {width:375,height:900,deviceScaleFactor:1,mobile:false});
     directorProject.open_batch_versions = [1];
     directorProject.scripts.push({text:'第二版剧本'});
@@ -2369,7 +2363,7 @@ async function main() {
     assert.equal(await evaluate("document.querySelector('.studio-step[aria-current]').dataset.stepLink"), 'storyboard');
     assert.ok(await evaluate("document.querySelector('.studio-step-next').hash.endsWith('/board/1')"));
     // With one shot list there is no 切镜历史, so 重新切镜 is a link of its own.
-    assert.ok(await evaluate("!document.querySelector('[data-history=board]') && [...document.querySelectorAll('.studio-step-actions a')].some(a => a.textContent === '重新切镜' && a.hash.endsWith('/refs?v=1'))"));
+    assert.ok(await evaluate("!document.querySelector('[data-history=board]') && [...document.querySelectorAll('.studio-step-actions a')].some(a => a.textContent === '重新切镜' && a.hash.endsWith('/storyboard/1?cut=1'))"));
     await studioShots('studio-storyboard', 'storyboard/1', `document.querySelectorAll('.studio-storyboard .studio-shot-card').length === ${board.clips.length} && ${progressRead}`);
     await studioShots('studio-board', 'board/1', `!!document.querySelector('#mv2-video-workspace:not([hidden]) .mv-directory nav button') && !!document.querySelector('.studio-bin') && ${progressRead}`);
     await studioShots('studio-review', 'review/1', `!!document.querySelector('.studio-delivery-panel .studio-joins') && ${progressRead}`);
@@ -2392,9 +2386,11 @@ async function main() {
     await until("document.querySelector('.studio-picker:popover-open a[aria-current]')?.textContent.trim().startsWith('第 1 稿')");
     assert.equal(await evaluate("document.querySelectorAll('.studio-picker a[href*=\"script?v=\"]').length"), 2);
     await evaluate("document.querySelector('.studio-picker').hidePopover()");
-    // 参考图 cuts a new shot list, preset from the latest one.
-    await evaluate("location.hash='mv-studio/script_fixture/refs?v=1'");
-    await until("document.querySelector('.studio-prep-side #board')");
+    // 重新切镜 opens the cut form on 分镜, preset from the shot list it came from.
+    await evaluate("location.hash='mv-studio/script_fixture/storyboard/1?cut=1'");
+    await until("document.querySelector('.studio-cut #board')");
+    assert.equal(await evaluate("document.querySelector('.studio-step[aria-current]').dataset.stepLink"), 'storyboard');
+    assert.ok(await evaluate("[...document.querySelectorAll('.studio-step-actions a')].some(a => a.textContent === '返回分镜' && a.hash.endsWith('/storyboard/1'))"));
     const checkedSlots = () => evaluate("[...document.querySelectorAll('#board [name=slot]:checked')].map(input => input.value)");
     assert.deepEqual(await checkedSlots(), ['1']);
     const selectScript = version => evaluate(`document.querySelector('#board [name=version]').value='${version}';
