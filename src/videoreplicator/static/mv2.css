@@ -856,7 +856,6 @@ dialog.studio-board-drawer { inset:0 0 0 auto; margin:0; padding:0; width:min(32
 /* ───── Current line: steps, step head, version picker, 全部版本 ───── */
 #mv2-view .v2-project-title h1 a { color:inherit; text-decoration:none }
 #mv2-view .v2-project-title h1 a:hover { color:var(--brand) }
-.studio-versions-toggle svg { width:15px; height:15px }
 .studio-steps { display:flex; align-items:center; gap:var(--space-1); padding:var(--space-1) var(--space-4); background:var(--app); border-bottom:1px solid var(--line); overflow-x:auto; scrollbar-width:none }
 .studio-step { --st:var(--faint); display:flex; align-items:center; gap:var(--space-2); flex:0 1 auto; min-width:0; padding:3px var(--space-3) 3px var(--space-1); border-radius:var(--radius); color:var(--ink); text-decoration:none }
 .studio-step:hover { background:var(--hover-bg) }
@@ -883,9 +882,6 @@ dialog.studio-board-drawer { inset:0 0 0 auto; margin:0; padding:0; width:min(32
 .studio-step-actions:empty { display:none }
 #mv2-view .studio-step-next { display:inline-flex; align-items:center; gap:var(--space-1); min-height:34px; padding:0 var(--space-3) 0 var(--space-4); text-decoration:none }
 .studio-step-next svg { width:15px; height:15px }
-#mv2-view .studio-picker-button { display:inline-flex; align-items:center; gap:var(--space-1); min-height:28px; padding:0 var(--space-2) 0 var(--space-3); border:1px solid var(--control-line); border-radius:var(--radius-control); background:var(--surface-subtle); color:var(--ink); font-weight:600; white-space:nowrap }
-#mv2-view .studio-picker-button:hover { border-color:var(--brand-fill) }
-.studio-picker-button svg { width:14px; height:14px; color:var(--faint) }
 .studio-step-actions .studio-board-options { position:relative }
 .studio-step-actions .studio-board-options[open] > .v2-tools { position:absolute; z-index:5; top:calc(100% + 4px); right:0; width:min(36rem,90vw); max-height:70dvh; overflow:auto; border:1px solid var(--control-line); border-radius:var(--radius); box-shadow:var(--shadow) }
 .studio-picker { position:fixed; inset:auto; margin:0; width:20rem; max-height:70dvh; overflow:auto; padding:var(--space-1); border:1px solid var(--control-line); border-radius:var(--radius); background:var(--card); color:var(--ink); box-shadow:var(--shadow) }
@@ -905,23 +901,6 @@ dialog.studio-board-drawer { inset:0 0 0 auto; margin:0; padding:0; width:min(32
 .studio-line-note.is-warn { border-color:var(--warning); background:var(--warning-bg) }
 .studio-line-note.is-warn > svg { color:var(--warning) }
 #mv2-view .studio-line-note a { text-decoration:none }
-.studio-versions { position:fixed; z-index:30; top:0; right:0; bottom:0; display:grid; grid-template-rows:auto auto minmax(0,1fr); gap:var(--space-2); width:min(26rem,100vw); padding:var(--space-3) var(--space-3) 0; border-inline-start:1px solid var(--control-line); background:var(--card); box-shadow:var(--shadow) }
-.studio-versions[hidden] { display:none }
-.studio-versions > header { display:flex; align-items:center; justify-content:space-between }
-#mv2-view .studio-versions h2 { margin:0; font-size:var(--text-section) }
-#mv2-view .studio-versions > p { margin:0; padding:0 var(--space-1); font-size:var(--text-small) }
-.studio-versions > nav { overflow:auto; padding-bottom:var(--space-6) }
-.studio-version-row { --depth:0; display:grid; grid-template-columns:auto minmax(0,1fr) auto; align-items:center; gap:var(--space-2); min-height:30px; padding:0 var(--space-2) 0 calc(var(--space-2) + var(--depth) * 20px); border-radius:var(--radius-control); color:var(--ink); font-size:var(--text-label); text-decoration:none; white-space:nowrap }
-.studio-version-row[data-depth="1"] { --depth:1 } .studio-version-row[data-depth="2"] { --depth:2 } .studio-version-row[data-depth="3"] { --depth:3 } .studio-version-row[data-depth="4"] { --depth:4 }
-.studio-version-row:hover { background:var(--hover-bg) }
-.studio-version-row svg { width:15px; height:15px; color:var(--faint) }
-.studio-version-row span { overflow:hidden; text-overflow:ellipsis }
-.studio-version-row small { color:var(--faint); font-size:var(--text-small) }
-.studio-version-row.is-direction { margin-top:var(--space-2); font-weight:600 }
-.studio-version-row.is-direction svg { color:var(--brand) }
-.studio-version-row[aria-current] { background:var(--tint); color:var(--brand) }
-#mv2-view .studio-version-row.is-empty { margin:0; color:var(--faint); font-size:var(--text-small) }
-#mv2-view .studio-version-group { margin:var(--space-4) 0 0; padding:0 var(--space-2); color:var(--faint); font-size:var(--text-small) }
 .direction-current { margin-inline-start:var(--space-2) }
 .direction-choices [data-choice] small { margin-inline-start:var(--space-2); color:var(--success); font-size:var(--text-small) }
 /* The step head names the script; the material list's own title and picker would repeat it. */
@@ -954,4 +933,32 @@ dialog.studio-board-drawer { inset:0 0 0 auto; margin:0; padding:0; width:min(32
 #mv2-view .studio-step-actions .studio-board-options > summary { display:inline-flex; margin:0; padding-block:0; align-items:center; min-height:var(--target); padding:0 var(--space-3); border:1px solid var(--control-line); border-radius:var(--radius-control); background:var(--surface-subtle); font-weight:500; list-style:none }
 .studio-step-actions .studio-board-options > summary::-webkit-details-marker { display:none }
 .studio-step-actions .studio-board-options > summary:hover { background:var(--hover-bg) }
-.direction-choices [data-choice]:has(small) { display:flex; align-items:center; justify-content:space-between }
+#mv2-view .direction-choices [data-choice]:has(small) { display:flex; align-items:center; justify-content:space-between }
+/* Step head: views of 拍摄, 历史, 复制为新项目 */
+.studio-views { display:inline-flex; padding:2px; border:1px solid var(--control-line); border-radius:var(--radius-control); background:var(--surface-subtle) }
+.studio-views a { display:inline-flex; align-items:center; min-height:26px; padding:0 var(--space-3); border-radius:3px; color:var(--muted); font-size:var(--text-label); text-decoration:none; white-space:nowrap }
+.studio-views a:hover { color:var(--ink) }
+.studio-views a[aria-current] { background:var(--card); color:var(--ink); font-weight:600; box-shadow:0 0 0 1px var(--line) }
+#mv2-view .studio-history-button { display:inline-flex; align-items:center; gap:var(--space-1) }
+.studio-history-button svg, [data-copy-project] svg { width:15px; height:15px }
+#mv2-view [data-copy-project] { display:inline-flex; align-items:center; gap:var(--space-1) }
+.studio-copy-dialog { width:min(30rem, calc(100vw - 2 * var(--space-4))) }
+#mv2-view .studio-copy-dialog h2 { margin:0 0 var(--space-1) }
+.studio-copy-dialog form { display:grid; gap:var(--space-3) }
+.studio-copy-dialog fieldset { display:grid; gap:var(--space-2); margin:0; padding:0; border:0 }
+.studio-copy-dialog legend { margin-bottom:var(--space-2); color:var(--muted); font-size:var(--text-label) }
+#mv2-view .studio-copy-dialog fieldset label { display:grid; grid-template-columns:auto minmax(0,1fr); align-items:start; gap:var(--space-2); padding:var(--space-2) var(--space-3); border:1px solid var(--line); border-radius:var(--radius); cursor:pointer }
+.studio-copy-dialog fieldset label:has(:checked) { border-color:var(--brand-fill); background:var(--tint) }
+.studio-copy-dialog fieldset label[hidden] { display:none }
+.studio-copy-dialog fieldset span { display:grid; gap:2px }
+.studio-copy-dialog fieldset small { color:var(--faint); font-size:var(--text-small) }
+.studio-copy-dialog input[type=radio] { margin-top:3px; accent-color:var(--brand-fill) }
+#mv2-view .direction-actions { gap:var(--space-2) }
+#mv2-view .direction-actions form { margin:0 }
+.studio-copy-dialog form > label, .studio-copy-dialog input[name=name] { width:100% }
+#mv2-view .studio-step-next svg:first-child:not(:last-child) { margin-inline-start:calc(-1 * var(--space-1)) }
+.studio-shot-card header b { flex:none }
+.studio-shot-card header span:not(.studio-shot-state) { flex:1 1 auto; min-width:0 }
+.studio-shot-state[data-state=old] { background:var(--warning-bg); color:var(--warning) }
+#mv2-view .studio-line-note button, #mv2-view .studio-line-note a { flex:none }
+.studio-line-note [role=status] { color:var(--muted) }

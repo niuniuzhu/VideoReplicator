@@ -2171,19 +2171,19 @@ async function main() {
     await cdp('Emulation.setTouchEmulationEnabled',{enabled:false});
     // A later step explains what it waits for and links back along the line.
     await evaluate("location.hash='mv-studio/studio_fixture/review'");
-    await until("document.querySelector('.v2-body .studio-empty-step a')?.textContent==='去选方案'");
-    assert.equal(await evaluate("document.querySelector('[data-step-link=review]').className.includes('is-locked')"), true);
+    await until("document.querySelector('.v2-body .studio-empty-step a')?.textContent==='去选创意'");
+    assert.equal(await evaluate("document.querySelector('[data-step-link=board]').className.includes('is-locked')"), true);
     await evaluate("document.querySelector('.v2-body .studio-empty-step a').click()");
     await until("location.hash==='#mv-studio/studio_fixture/directions' && document.querySelector('.v2-body .studio-empty-step a')?.textContent==='去歌曲'");
     await evaluate("document.querySelector('.v2-body .studio-empty-step a').click()");
     await until("location.hash==='#mv-studio/studio_fixture/audio' && document.querySelector('[data-pick-song]')");
     await evaluate("document.querySelector('.studio-links a').click()");
     await until("location.hash==='#mv-studio' && document.querySelector('.studio-resume')");
-    // A project resumes the step it was left on, shown in the seven-step bar.
+    // A project resumes the step it was left on, shown in the five-step bar.
     assert.equal(await evaluate("document.querySelector('.v2-list a').hash"), '#mv-studio/studio_fixture');
     await evaluate("document.querySelector('.v2-list a').click()");
     await until("location.hash==='#mv-studio/studio_fixture/audio' && document.querySelector('.studio-step[aria-current]')?.dataset.stepLink==='audio'");
-    assert.equal(await evaluate("document.querySelectorAll('.studio-steps .studio-step').length"), 7);
+    assert.equal(await evaluate("document.querySelectorAll('.studio-steps .studio-step').length"), 5);
     assert.equal(await evaluate("document.querySelector('.studio-step-head h2').textContent"), '歌曲');
     assert.equal(await evaluate("document.querySelector('a[href^=\"#mv2\"]')"), null);
     await evaluate("location.hash='mv2/studio_fixture/board'");
@@ -2237,10 +2237,7 @@ async function main() {
     await evaluate("document.querySelector('.v2-body .studio-empty-step a').click()");
     await until("document.querySelector('.studio-prep .studio-prep-refs .v2-slot-list') && document.querySelector('.studio-prep-side #board')");
     assert.equal(await evaluate("document.querySelector('.studio-step[aria-current]').dataset.stepLink"), 'refs');
-    assert.equal(await evaluate("document.querySelector('.studio-step-head h2').textContent"), '参考图');
-    // Old links to the script's 参考图 tab open the same step.
-    await evaluate("location.hash='mv-studio/script_fixture/script?v=1&tab=refs'");
-    await until("location.hash === '#mv-studio/script_fixture/refs?v=1' && document.querySelector('.studio-prep-side #board')");
+    assert.equal(await evaluate("document.querySelector('.studio-step-head h2').textContent"), '角色与场景');
     directorProject.open_batch_versions = [1];
     directorProject.scripts.push({text:'第二版剧本'});
     directorProject.slots.push({...scriptRef, name:'另一角色', script:1, asset:directorProject.slots[0].asset},
@@ -2248,17 +2245,16 @@ async function main() {
     directorProject.boards = [{script:1, refs:[directorProject.slots[0]], clips:board.clips}];
     await evaluate("location.hash='mv-studio/script_fixture/board/1/1'");
     await until("document.querySelector('#mv2-video-workspace:not([hidden]) .mv-directory nav button')");
-    // The step head names the storyboard; its menu lists the script's other storyboards.
+    // 拍摄 shows the shot list as a timeline or cards, with export as its next step; no version numbers.
     assert.equal(await evaluate("document.querySelector('.studio-step[aria-current]').dataset.stepLink"), 'board');
-    assert.equal(await evaluate("document.querySelector('[data-picker=board]').textContent.trim()"), '分镜 V1');
+    assert.equal(await evaluate("document.querySelector('.studio-views a[aria-current]').textContent"), '时间线');
     assert.ok(await evaluate("!!document.querySelector('.studio-step-actions [data-batch]') && document.querySelector('.studio-step-next').hash.endsWith('/review/1')"));
-    await evaluate("document.querySelector('[data-picker=board]').click()");
-    await until("document.querySelector('.studio-picker:popover-open a[aria-current]')?.textContent.trim().startsWith('分镜 V1')");
-    await evaluate("document.querySelector('.studio-picker').hidePopover()");
-    // 全部版本 lists every version with the current line highlighted.
-    await evaluate("document.querySelector('[data-versions]').click()");
-    await until("document.querySelector('.studio-versions:not([hidden]) .studio-version-row.is-board[aria-current]')");
-    await evaluate("document.querySelector('.studio-versions [data-close]').click()");
+    assert.equal(await evaluate("/V\\d/.test(document.querySelector('.studio-steps').textContent + document.querySelector('.studio-step-head').textContent)"), false);
+    // Another idea goes to a copy of the project.
+    await evaluate("document.querySelector('[data-copy-project]').click()");
+    await until("document.querySelector('.studio-copy-dialog[open]')");
+    assert.equal(await evaluate("[...document.querySelectorAll('.studio-copy-dialog [name=upto]')].filter(input => input.checkVisibility()).length"), 3);
+    await evaluate("document.querySelector('.studio-copy-dialog [data-cancel]').click()");
     // The material bin opens a material in the stage and inspector, and returns to the shot.
     await until("document.querySelectorAll('.studio-bin [data-material]').length === 1");
     await evaluate("document.querySelector('.studio-bin [data-material]').click()");
@@ -2297,15 +2293,20 @@ async function main() {
     assert.equal(await evaluate("document.querySelectorAll('.studio-join').length"), mvVersions[0].clips.length - 1);
     await evaluate("location.hash='mv-studio/script_fixture/board/1/1'");
     await until("document.querySelector('#mv2-video-workspace:not([hidden]) .mv-directory nav button') && document.querySelector('.studio-bin')");
-    // 分镜 lists the storyboard's shots; each opens in 拍摄.
+    // 镜头表 lists the shots as cards; each opens on the timeline.
     await evaluate("location.hash='mv-studio/script_fixture/storyboard/1'");
     await until(`document.querySelectorAll('.studio-storyboard .studio-shot-card').length === ${board.clips.length}`);
     assert.ok(await evaluate("document.querySelector('.studio-shot-card').hash.endsWith('/board/1/1')"));
-    // 生成新版分镜 (the storyboard menu) opens this script's 参考图 step, preset from its latest storyboard.
-    await evaluate("document.querySelector('[data-picker=board]').click()");
-    await until("document.querySelector('.studio-picker:popover-open a[data-add]')");
-    await evaluate("document.querySelector('.studio-picker a[data-add]').click()");
-    await until("location.hash.endsWith('/refs?v=1') && document.querySelector('.studio-prep-side #board')");
+    // Earlier scripts are in the script's 历史稿; picking one makes it current.
+    await evaluate("location.hash='mv-studio/script_fixture/script?v=1'");
+    await until("document.querySelector('[data-history=script]')");
+    await evaluate("document.querySelector('[data-history=script]').click()");
+    await until("document.querySelector('.studio-picker:popover-open a[aria-current]')?.textContent.trim().startsWith('第 1 稿')");
+    assert.equal(await evaluate("document.querySelectorAll('.studio-picker a[href*=\"script?v=\"]').length"), 2);
+    await evaluate("document.querySelector('.studio-picker').hidePopover()");
+    // 角色与场景 cuts a new shot list, preset from the latest one.
+    await evaluate("location.hash='mv-studio/script_fixture/refs?v=1'");
+    await until("document.querySelector('.studio-prep-side #board')");
     const checkedSlots = () => evaluate("[...document.querySelectorAll('#board [name=slot]:checked')].map(input => input.value)");
     assert.deepEqual(await checkedSlots(), ['1']);
     const selectScript = version => evaluate(`document.querySelector('#board [name=version]').value='${version}';

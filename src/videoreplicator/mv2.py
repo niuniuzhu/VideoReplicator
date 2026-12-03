@@ -5,6 +5,7 @@ import json
 import re
 import shutil
 import time
+from types import SimpleNamespace
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from decimal import Decimal
 from pathlib import Path
@@ -189,6 +190,64 @@ def move_line(project, script=None, board=None):
     project["current"] = dict(direction=script_direction(project, script), script=script, board=board)
 
 
+class CopyRequest(Name):
+    """Where a copied project starts: the song and its ideas, the current script and its images, or also its shot lists."""
+    upto: Literal["song", "script", "board"] = "song"
+
+
+def copied_project(source, name, numbers=(), boards=False):
+    """A new project sharing the source's song analysis, with the given scripts, their images and
+    (with boards) their shot lists. Shot lists are copied without their videos, which stay in the source."""
+    clone = lambda value: json.loads(json.dumps(value))
+    keep = ("song", "listening", "lyrics", "lyric_ranges", "direction_batches")
+    project = dict(id=uuid4().hex, name=name, updated=now(), stage="待选导演方案" if source["listening"] else "待生成听感",
+                   scripts=[], slots=[], boards=[], **{k: clone(source[k]) for k in keep if k in source})
+    numbers = [n for n in numbers if 1 <= n <= len(source["scripts"])]
+    renumber = {old: new for new, old in enumerate(numbers, 1)}
+    slot_ids = {}
+    for old in numbers:
+        script = clone(source["scripts"][old - 1])
+        direction = script_direction(source, old)
+        script["source"] = renumber.get(script.get("source"))
+        if direction and not script.get("direction_id"):
+            script["direction_id"] = direction
+        project["scripts"].append(script)
+        for slot in source["slots"]:
+            if slot.get("script") == old:
+                copy = dict(clone(slot), script=renumber[old], slot_id=uuid4().hex)
+                if slot.get("slot_id"):
+                    slot_ids[slot["slot_id"]] = copy["slot_id"]
+                project["slots"].append(copy)
+    if boards:
+        for board in source["boards"]:
+            if board["script"] in renumber:
+                copy = dict(clone(board), script=renumber[board["script"]])
+                for ref in copy["refs"]:
+                    if ref.get("slot_id") in slot_ids:
+                        ref["slot_id"] = slot_ids[ref["slot_id"]]
+                project["boards"].append(copy)
+    if numbers:
+        last = len(numbers)
+        own = [n for n, b in enumerate(project["boards"], 1) if b["script"] == last]
+        project["current"] = dict(direction=script_direction(project, last), script=last, board=own[-1] if own else None)
+        project["stage"] = f"已有分镜 V{len(project['boards'])}" if project["boards"] else \
+            f"剧本 V{last} 草稿" if project["scripts"][-1].get("draft") else f"已有剧本 V{last}"
+    return project
+
+
+class ScriptEdit(BaseModel):
+    document: ScriptDocument | None = None
+    text: str | None = Field(default=None, min_length=1, max_length=20000)
+
+
+def changed_sections(old, new):
+    """Sections of a shot list whose script text changed; None when the structure itself changed."""
+    if len(old) != len(new) or any((a.get("start"), a.get("end")) != (b.get("start"), b.get("end")) for a, b in zip(old, new)):
+        return None
+    return [n for n, (a, b) in enumerate(zip(old, new), 1)
+            if (a.get("title"), a.get("narrative")) != (b.get("title"), b.get("narrative"))]
+
+
 class ShotEdit(BaseModel):
     prompt: str = Field(min_length=1, max_length=20000)
     requirements: str = Field(default="", max_length=4000)
@@ -323,6 +382,72 @@ def register(app, config, catalog):
                        song=None, listening="", scripts=[], slots=[], boards=[])
         write_json(project_files.path(pid), project)
         return project
+
+    @router.post("/projects/{pid}/copy")
+    def copy_project(pid: UUID, body: CopyRequest):
+        """Try another idea in a project of its own; the source project is left as it is."""
+        name = body.name.strip()
+        if not name:
+            raise ValueError("请输入项目名称")
+        source = project_files.read(pid)
+        number = (source.get("current") or {}).get("script")
+        project = copied_project(source, name, [number] if body.upto != "song" and number else [], body.upto == "board")
+        write_copy(pid, project)
+        return {k: project[k] for k in ("id", "name", "updated", "stage")}
+
+    def write_copy(pid, project):
+        source = project_files.read(pid)
+        folder = project_files.root / project["id"]
+        folder.mkdir(parents=True)
+        try:
+            for file in ([source["song"]["file"], "audio.pcm"] if source.get("song") else []):
+                if (project_files.path(pid).parent / file).exists():
+                    shutil.copyfile(project_files.path(pid).parent / file, folder / file)
+            write_json(folder / "project.json", project)
+        except Exception:
+            shutil.rmtree(folder, ignore_errors=True)
+            raise
+
+    @router.put("/projects/{pid}/scripts/{version}")
+    def edit_script(pid: UUID, version: int, body: ScriptEdit, expected: str):
+        """Edit the script in place; shot lists cut from it note which sections changed."""
+        def save(p, folder):
+            script = item(p["scripts"], version)
+            if script.get("draft"):
+                raise ValueError("请先将草稿写成剧本")
+            if body.document is not None:
+                validate_edges([r.dependencies or [] for r in body.document.references])
+                text = body.document.as_text()
+                script["document"] = body.document.model_dump()
+            elif body.text is not None:
+                text = body.text
+            else:
+                raise ValueError("剧本内容为空")
+            if not text.strip():
+                raise ValueError("剧本内容为空")
+            if len(text) > 20000:
+                raise ValueError("剧本超过两万字，请缩短后重试")
+            script["text"] = text
+            for board in p["boards"]:
+                if board["script"] != version or board.get("strategy", "planned") != "planned":
+                    continue
+                try:
+                    sections = board_sections(script, p["song"]["duration"])
+                except ValueError:
+                    board["script_changes"] = None
+                    continue
+                changes = changed_sections(board.get("sections", []), sections)
+                if changes is None:
+                    board["script_changes"] = None
+                elif changes:
+                    board["script_changes"] = sorted(set(board.get("script_changes") or []) | set(changes))
+                    for n in changes:
+                        board["sections"][n - 1] = sections[n - 1]
+        return project_files.change(pid, save, expected)
+
+    @router.post("/projects/{pid}/boards/{version}/script-changes/clear")
+    def clear_script_changes(pid: UUID, version: int, expected: str):
+        return project_files.change(pid, lambda p, folder: item(p["boards"], version).pop("script_changes", None), expected)
 
     @router.delete("/projects/{pid}")
     def delete_project(pid: UUID):
@@ -813,7 +938,41 @@ def register(app, config, catalog):
             slot["asset"] = meta
             if not body.upload:
                 slot["description"] = slot_description
-        return project_files.change(pid, choose, expected)
+        project_files.change(pid, choose, expected)
+        sync_shot_images(pid)
+        return adapt_for_display(project_files.read(pid), config.prompts)
+
+    def sync_shot_images(pid):
+        """Give every shot list the current image of each slot it was cut with. Shots that already
+        have videos keep them; a shot with its own image keeps that too."""
+        p = project_files.read(pid)
+        owner = "mv2_" + pid.hex
+        updates = []
+        for v, board in enumerate(p["boards"], 1):
+            for i, ref in enumerate(board["refs"]):
+                slot = ref.get("slot_id") and next((x for x in p["slots"] if x.get("slot_id") == ref["slot_id"]), None)
+                asset = slot and slot.get("asset")
+                if asset and not asset.get("missing") and asset["id"] != (ref.get("asset") or {}).get("id"):
+                    updates.append((v, i, asset))
+        done = []
+        for v, i, asset in updates:
+            try:
+                row, data = asset_bytes(asset["id"])
+                with catalog.store.connect() as db:
+                    snapshot = db.execute("SELECT snapshot FROM mv_versions WHERE record_id=? AND number=?", (owner, v)).fetchone()
+                if snapshot:
+                    current = json.loads(snapshot[0])["images"][i]["url"]
+                    body = SimpleNamespace(data=f"data:{row['mime']};base64," + base64.b64encode(data).decode(),
+                                           name=asset["name"], expected_url=current, expected_shots=None)
+                    mv_records.replace_board_image(catalog.store, owner, v, i + 1, body, config.app.max_model_file_mb)
+                done.append((v, i, asset))
+            except (KeyError, ValueError):
+                continue  # Left as it was; the shot list still says its images changed.
+        if done:
+            def save(p, folder):
+                for v, i, asset in done:
+                    p["boards"][v - 1]["refs"][i]["asset"] = json.loads(json.dumps(asset))
+            project_files.change(pid, save, touch=False)
 
     def board_images(refs):
         images = []

@@ -39,7 +39,7 @@ export function mountMaterials(desk, p, board, v, snapshot, {url}, signal) {
   bin.innerHTML = `<header><h2>素材</h2><span>${refs.length}</span>
       <button type="button" class="icon-button" popovertarget="studio-bin-menu" aria-label="素材操作" title="素材操作"><svg aria-hidden="true"><use href="#i-more"/></svg></button></header>
     <div id="studio-bin-menu" popover class="studio-bin-menu">
-      ${link(url("refs?v=" + board.script), "剧本 V" + board.script + " 参考图 · 生成新版分镜")}${needs ? link(url("refs/needs?v=" + board.script), "按剧本补图 · 剧本 V" + board.script) : ""}</div>
+      ${link(url("refs?v=" + board.script), "角色与场景 · 重新切镜")}${needs ? link(url("refs/needs?v=" + board.script), "按剧本补图") : ""}</div>
     <p class="studio-bin-hint" aria-live="polite"></p>
     <div class="studio-bin-list">${refs.map((ref, i) => `<button type="button" class="studio-bin-item" data-material="${i + 1}" aria-pressed="false" title="图 ${i + 1} · ${esc(ref.name)}">
       <span class="studio-bin-thumb"><img alt="" data-material-image="${i + 1}"><b>${i + 1}</b><em hidden>主</em></span>

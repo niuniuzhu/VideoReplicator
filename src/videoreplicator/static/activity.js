@@ -58,8 +58,18 @@
     };
     look();
   }
+  // Deleted MV projects drop out of the list instead of leaving dead links.
+  async function pruneRecent() {
+    try {
+      const ids = new Set((await (await fetch("/api/mv2/projects")).json()).map(row => row.id));
+      const items = readRecent(), kept = items.filter(item => item.kind !== "mv" || ids.has(item.id));
+      if (kept.length !== items.length) { localStorage.setItem(RECENT, JSON.stringify(kept)); paintRecent(); }
+    } catch { /* Keep the list as it is. */ }
+  }
+  window.addEventListener("hashchange", () => { if (location.hash === "#mv-studio") pruneRecent(); });
   window.addEventListener("hashchange", watchVisit);
   watchVisit();
+  pruneRecent();
 
   /* ───── 任务队列 ───── */
   const foot = sidebar.querySelector(".side-foot");
