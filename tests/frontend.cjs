@@ -609,8 +609,10 @@ async function main() {
         const horizontal = matchMedia('(max-width: 35rem)').matches ? '12px' : '16px';
         const cards = '.panel,.asset-card,.scene-group,.import-panel,.card-body,.state-panel';
         const lists = '.video-grid,.asset-cards,#scene-groups,#storyboard-result,#mv-list,#mv-output,.analysis-overview';
+        // The director desk's shooting view spreads the current shot edge to edge (stage + inspector), not as a card.
+        const desk = '.studio-workspace:not([data-review]) #mv-output > article';
         return [...document.querySelectorAll(cards + ',' + lists)].filter(el => {
-          if (!el.getClientRects().length) return false;
+          if (!el.getClientRects().length || el.matches(desk)) return false;
           const css = getComputedStyle(el);
           if (el.matches(lists)) return css.rowGap !== '12px' || css.columnGap !== '12px';
           return css.paddingTop !== '12px' || css.paddingBottom !== '12px' ||
@@ -2232,6 +2234,22 @@ async function main() {
     await evaluate("document.querySelector('#move-slot select').value='2'; document.querySelector('#move-slot').requestSubmit()");
     await until("document.querySelector('[data-sort-status]')?.textContent === '槽位版本已更新'");
     assert.ok(await evaluate("document.activeElement.matches('[data-number=\"1\"] .v2-grip')"));
+    // Layout snapshots of the director desk's seven-step bar and its shot-list steps, at phone and desktop width.
+    // This part of the run otherwise stays at 375 px.
+    async function studioShots(name, route, ready) {
+      for (const width of [375, 1440]) {
+        await cdp('Emulation.setDeviceMetricsOverride', {width,height:900,deviceScaleFactor:1,mobile:false});
+        await evaluate(`location.hash='mv-studio/script_fixture/${route}'`);
+        await until(ready);
+        await until("[...document.querySelectorAll('#mv2-view img')].every(img => img.complete)");
+        await evaluate("scrollTo({top:0,behavior:'instant'})");
+        await capture(name + '-' + width);
+      }
+      await cdp('Emulation.setDeviceMetricsOverride', {width:375,height:900,deviceScaleFactor:1,mobile:false});
+    }
+    // 拍摄 and 成片 fill in their step status once the shot list's video jobs are read.
+    const progressRead = "document.querySelector('[data-step-link=review] small')?.textContent !== '导出成片'";
+    await studioShots('studio-no-board', 'storyboard', "document.querySelector('.v2-body .studio-empty-step a')?.hash.endsWith('/refs?v=1')");
     // Before the first storyboard, 拍摄 says so and sends to the 参考图 step, where the storyboard form is.
     await evaluate("location.hash='mv-studio/script_fixture/board'");
     await until("document.querySelector('.v2-body .studio-empty-step a')?.hash.endsWith('/refs?v=1')");
@@ -2306,6 +2324,21 @@ async function main() {
     assert.ok(await evaluate("document.querySelector('.studio-step-next').hash.endsWith('/board/1')"));
     // With one shot list there is no 切镜历史, so 重新切镜 is a link of its own.
     assert.ok(await evaluate("!document.querySelector('[data-history=board]') && [...document.querySelectorAll('.studio-step-actions a')].some(a => a.textContent === '重新切镜' && a.hash.endsWith('/refs?v=1'))"));
+    await studioShots('studio-storyboard', 'storyboard/1', `document.querySelectorAll('.studio-storyboard .studio-shot-card').length === ${board.clips.length} && ${progressRead}`);
+    await studioShots('studio-board', 'board/1', `!!document.querySelector('#mv2-video-workspace:not([hidden]) .mv-directory nav button') && !!document.querySelector('.studio-bin') && ${progressRead}`);
+    await studioShots('studio-review', 'review/1', `!!document.querySelector('.studio-delivery-panel .studio-joins') && ${progressRead}`);
+    // A slot image replaced after cutting marks the shot list: 分镜 warns and its step shows the change.
+    {
+      // The shot list keeps the image it was cut with; only the slot's current image changes.
+      const slot = directorProject.slots[0], frozen = directorProject.boards[0].refs, image = slot.asset;
+      slot.slot_id = 'slot_changed';
+      directorProject.boards[0].refs = [{...slot}];
+      slot.asset = {...image, id:'after_change'};
+      await studioShots('studio-storyboard-stale', 'storyboard/1', `!!document.querySelector('.studio-line-note.is-warn') && document.querySelector('[data-step-link=storyboard]').classList.contains('is-warn') && ${progressRead}`);
+      delete slot.slot_id;
+      slot.asset = image;
+      directorProject.boards[0].refs = frozen;
+    }
     // Earlier scripts are in the script's 历史稿; picking one makes it current.
     await evaluate("location.hash='mv-studio/script_fixture/script?v=1'");
     await until("document.querySelector('[data-history=script]')");

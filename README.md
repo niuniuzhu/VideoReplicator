@@ -312,7 +312,7 @@ python -m unittest discover -s tests -v
 
 当前已在 Windows + Python 3.12 上验证；代码采用跨平台路径、进程锁和子进程调用，macOS/Linux 的实机验证尚未执行。中转服务的实际视频/音频支持与模型输出质量，需要填写真实配置后验证。
 
-截至 2026-12-03，Python 套件 111 项通过、1 项真实模型测试按配置跳过，浏览器回归覆盖 112 组布局快照。本轮结构整理的阶段、基线和遗留问题见[全项目审查记录](docs/REFACTORING.md#review-2026-12-03)。
+截至 2026-12-03，Python 套件 111 项通过、1 项真实模型测试按配置跳过，浏览器回归覆盖 122 组布局快照。本轮结构整理的阶段、基线和遗留问题见[全项目审查记录](docs/REFACTORING.md#review-2026-12-03)。
 
 前端回归使用 Node.js 22、本机 Chromium 系浏览器和本地模拟 API。Windows 上默认使用已安装的 Chrome，可用 `CHROME_PATH` 指定可执行文件。布局快照随测试范围演进，生成、对照和截图命令见[维护与复验](docs/REFACTORING.md#current-verification)。
 
