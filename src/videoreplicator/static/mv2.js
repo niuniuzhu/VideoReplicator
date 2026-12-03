@@ -567,8 +567,8 @@ export async function open(hash, loadedProject) {
       }
       return blocked("wand","还没有选方案","剧本按选定的方案来写。","directions","去选方案");
     }
-    const d=line.direction && tree.direction(line.direction);
-    headline({note:script.draft?"草稿 · 写成剧本后才能准备参考图":d?"按方案「"+d.title+"」":"", history:scriptHistory,
+    // The script page names its direction (with a link back) above the sections.
+    headline({note:script.draft?"草稿 · 写成剧本后才能准备参考图":"", history:scriptHistory,
       next:!script.draft && "refs?v="+ver, nextLabel:"下一步：参考图"});
     return renderScript(view, p, ver, {key, needs:false, params, post, go, url, slotRevision, referenceProgress});
   }
