@@ -38,6 +38,7 @@ class ProjectListeningTest(unittest.TestCase):
                 self.assertTrue(release.wait(5))
                 brief = json.loads(content[0]["text"])
                 self.assertEqual((brief["lyrics"], brief["instruction"]), ("向前走", "远景"))
+                self.assertEqual(len(set(brief["creative_angles"])), 3)
                 return schema(song_interpretation="前行", directions=[
                     dict(title=str(i), concept="离开", visual_style="远景", lyric_anchor="出发", music_cue="鼓声") for i in range(3)])
 
@@ -59,6 +60,17 @@ class ProjectListeningTest(unittest.TestCase):
             self.assertEqual(final["name"], "改名")
             self.assertEqual(final["updated"], edit.json()["updated"])
             self.assertEqual(len(final["direction_batches"]), 1)
+
+    def test_previous_concepts_skip_deleted_and_keep_recent(self):
+        from videoreplicator.mv2 import PREVIOUS_CONCEPT_LIMIT, previous_concepts
+        directions = [{"concept": f"旧{i}"} for i in range(20)] + [{"concept": "已删", "deleted": True}]
+        p = {"direction_batches": [{"directions": directions}],
+             "scripts": [{"text": "剧本", "document": {"director": {"concept": "采用"}}}, {"draft": True, "text": ""}]}
+        concepts = previous_concepts(p)
+        self.assertEqual(len(concepts), PREVIOUS_CONCEPT_LIMIT)
+        self.assertNotIn("已删", concepts)
+        self.assertEqual(concepts[-1], "采用")
+        self.assertEqual(concepts[0], f"旧{20 - PREVIOUS_CONCEPT_LIMIT + 1}")
 
     def test_current_line_is_validated_and_follows_new_work(self):
         with tempfile.TemporaryDirectory() as tmp:
