@@ -269,7 +269,7 @@ export function renderScript(view, p, ver, {key, needs, params, post, go, url, s
     if(!ver || p.scripts[ver-1].draft){
       view.innerHTML=`<div class="studio-script-layout"><article class="v2-script-main"><div data-draft-body></div></article></div>`;
       const body=view.querySelector("[data-draft-body]");
-      if(!ver)body.innerHTML=p.lyrics_ready===false?link(url("audio"),"去听歌页识别歌词"):link(url("directions"),"去导演方案选择创意");
+      if(!ver)body.innerHTML=p.lyrics_ready===false?link(url("audio"),"去听歌页识别歌词"):link(url("directions"),"去选方案");
       else renderDraft(body,p,ver,{post,go,url});
       return;
     }
@@ -278,7 +278,7 @@ export function renderScript(view, p, ver, {key, needs, params, post, go, url, s
       ? `<h3>${esc(part.slice(1,-1))}</h3>`
       : (part.trim() ? `<p class="v2-prose">${esc(part.trim())}</p>` : "")).join("");
     const doc = p.scripts[ver-1]?.document;
-    const labels = ["采用的创意","段落剧本","角色与场景清单"];
+    const labels = ["采用的方案","段落剧本","参考图清单"];
     const fieldNames = {title:"标题",concept:"导演构想",visual_style:"美术风格",time_range:"时间范围",narrative:"段落内容",category:"类别",name:"素材名称",description:"槽位描述"};
     const editFields = (record,path) => Object.entries(record).filter(([k])=>Object.hasOwn(fieldNames,k) && (k!=="time_range" || record.time_range) && !(k==="category" && record.subject_type)).map(([k,v])=>
       `<label>${fieldNames[k]}${k==="category" ? `<select name="${path}.${k}">${["角色","场景","道具"].map(c=>`<option ${c===v?"selected":""}>${c}</option>`).join("")}</select>` :
@@ -292,7 +292,7 @@ export function renderScript(view, p, ver, {key, needs, params, post, go, url, s
       return [shotNumber(index), label].filter(Boolean).join(" · ");
     });
     const groups = doc ? [
-      ["创意",doc.director,"director"],
+      ["方案",doc.director,"director"],
       ...doc.sections.map((r,i)=>[[r.time_range,sectionTitles[i]].filter(Boolean).join(" · "),r,"sections."+i]),
       ...doc.references.map((r,i)=>["参考图 · "+r.name,r,"references."+i])
     ] : [];
@@ -337,12 +337,12 @@ export function renderScript(view, p, ver, {key, needs, params, post, go, url, s
     const requestedSection=Number(params.get("section"));
     const hasSection=!needs && Number.isInteger(requestedSection) && requestedSection>0 && requestedSection<=sections.length;
     // Reference images are prepared in the 参考图 step; the script reads alongside its direction.
-    const modes=[["read","段落剧本"],["direction","创意"]];
+    const modes=[["read","段落剧本"],["direction","方案"]];
     const toolbar = needs ? "" : `<div class="script-reading-tools" role="group" aria-label="阅读视图">${modes.map(([mode,label])=>
       `<button type="button" data-reading-mode="${mode}">${label}</button>`).join("")}</div>`;
     const tabs = panels ? toolbar + panels.map((html,i)=>
       `<section id="doc-panel-${i}" aria-label="${labels[i]}" tabindex="-1" hidden>${html}</section>`).join("") : prose;
-    const kicker = doc ? `<span class="muted">${sections.length} 段 · 需要 ${references.length} 张角色与场景图</span>` : "";
+    const kicker = doc ? `<span class="muted">${sections.length} 段 · 需要 ${references.length} 张参考图</span>` : "";
     view.innerHTML = `<div class="studio-script-layout${needs ? " is-needs" : ""}">
       <article class="v2-script-main">${kicker ? `<div class="v2-script-head">${kicker}</div>` : ""}
       <details class="v2-edit" ${panels?"hidden":""}><summary>编辑此版</summary>
@@ -449,8 +449,8 @@ const pendingScriptWrites=new Map();
 function renderDraft(view,p,ver,{post,go,url}){
   const draft=p.scripts[ver-1], direction=draft.adopted_direction;
   if(!direction){
-    view.innerHTML=emptyStep("wand","这稿草稿没有创意","剧本按创意来写。请在创意页选一个创意。",
-      `<a class="primary" href="${esc(url("directions"))}">去创意页</a>`);
+    view.innerHTML=emptyStep("wand","这稿草稿没有方案","剧本按方案来写。请在方案页选一个方案。",
+      `<a class="primary" href="${esc(url("directions"))}">去方案页</a>`);
     return;
   }
   view.innerHTML=`<h3>${esc(direction.title)}</h3><p class="v2-prose">${esc(direction.concept)}</p>

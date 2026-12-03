@@ -1,6 +1,6 @@
 import {img} from "./mv2-forms.js";
 
-// 拍摄 › 镜头表: the shot list as a grid of shots — the reference picture each shot is
+// 分镜: the shot list as a grid of shots — the reference picture each shot is
 // built on, its span of the song, its plan and prompt. A shot opens in 拍摄.
 const STATE = {done: "已有成片", old: "用的旧图 · 可重拍", failed: "生成失败", running: "生成中"};
 
@@ -8,8 +8,8 @@ export function showStoryboard(view, p, tree, n, {url, post}) {
   const board = p.boards[n - 1];
   const prompt = text => (text || "").replace(/<Picture (\d+)>/g, "图 $1").replace(/\s+/g, " ").trim();
   view.innerHTML = `${tree.stale(n) ? `<p class="studio-line-note is-warn"><svg aria-hidden="true"><use href="#i-alert"/></svg>
-      <span>切镜之后，角色图又换过。已拍的镜头不受影响；想让所有镜头用新图，可以重新切镜。</span>
-      <a class="secondary" href="${esc(url("refs?v=" + board.script))}">去重新切镜</a></p>` : ""}
+      <span>切镜之后，参考图又换过。已拍的镜头不受影响；想让所有镜头用新图，可以重新切镜。</span>
+      <a class="secondary" href="${esc(url("refs?v=" + board.script))}">去参考图重新切镜</a></p>` : ""}
     <ol class="studio-storyboard">${board.clips.map((clip, i) => {
       const ref = board.refs[clip.picture - 1];
       const span = clip.end - clip.start;

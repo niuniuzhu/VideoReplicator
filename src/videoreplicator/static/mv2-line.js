@@ -1,10 +1,13 @@
-// A project is one MV with one working copy: 歌曲 → 创意 → 剧本 → 角色与场景 → 拍摄.
+// A project is one MV with one working copy: 歌曲 → 方案 → 剧本 → 参考图 → 分镜 → 拍摄 → 成片.
 // Earlier scripts and shot lists stay in each step's 历史; trying a different
 // idea means copying the project. The working copy is the project's saved line.
-export const STEPS = [["audio", "歌曲"], ["directions", "创意"], ["script", "剧本"], ["refs", "角色与场景"], ["board", "拍摄"]];
-// Address segments and the step they belong to; 镜头表 and 导出 are views of 拍摄.
-export const stepOf = {audio: "audio", directions: "directions", script: "script", refs: "refs", storyboard: "board", board: "board", review: "board"};
+export const STEPS = [["audio", "歌曲"], ["directions", "方案"], ["script", "剧本"], ["refs", "参考图"],
+  ["storyboard", "分镜"], ["board", "拍摄"], ["review", "成片"]];
+// Each address segment is its own step.
+export const stepOf = Object.fromEntries(STEPS.map(([key]) => [key, key]));
 export const stepName = Object.fromEntries(STEPS);
+// The three steps that work on one shot list carry its number in the address.
+export const boardSteps = ["storyboard", "board", "review"];
 
 const valid = (list, n) => Number.isInteger(n) && n >= 1 && n <= list.length;
 const latestScript = (p, list) => list.findLast(n => !p.scripts[n - 1].draft) || list.at(-1) || null;
@@ -15,7 +18,7 @@ export function resolveLine(p, tree, route, arg, params) {
   let direction = saved.direction || null;
   let script = valid(p.scripts, saved.script) ? saved.script : null;
   let board = valid(p.boards, saved.board) ? saved.board : null;
-  const urlBoard = ["storyboard", "board", "review"].includes(route) ? parseInt(arg, 10) : NaN;
+  const urlBoard = boardSteps.includes(route) ? parseInt(arg, 10) : NaN;
   const urlScript = ["script", "refs"].includes(route) ? parseInt(params.get("v"), 10) : NaN;
   if (valid(p.boards, urlBoard)) {
     board = urlBoard;
@@ -55,25 +58,32 @@ export function lineStatus(p, tree, line, progress) {
   const direction = line.direction && tree.direction(line.direction);
   status.directions = direction ? {state: "done", sub: direction.title}
     : {state: status.audio.state === "done" ? "todo" : "locked", sub: (p.direction_batches || []).length ? "未选" : "未生成"};
-  status.script = !direction && !script ? {state: "locked", sub: "先选创意"}
+  status.script = !direction && !script ? {state: "locked", sub: "先选方案"}
     : !script ? {state: "todo", sub: "未写"}
     : script.draft ? {state: "partial", sub: "草稿"} : {state: "done", sub: scriptTitle(script)};
   status.refs = !refs ? {state: "locked", sub: "先写剧本"}
     : refs.missing ? {state: "partial", sub: refs.needed ? refs.ready + " / " + refs.needed : "还没有图"}
     : {state: "done", sub: refs.ready + " 张"};
-  status.board = !refs || !refs.usable ? {state: "locked", sub: "先备角色图"}
+  status.storyboard = !refs || !refs.usable ? {state: "locked", sub: "先备参考图"}
     : !board ? {state: "todo", sub: "未切镜"}
-    : tree.stale(line.board) ? {state: "warn", sub: "角色图有改动"}
+    : tree.stale(line.board) ? {state: "warn", sub: "参考图有改动"}
+    : {state: "done", sub: shots + " 镜"};
+  // 拍摄 and 成片 fill in once the shot list's video jobs have been read.
+  status.board = !board ? {state: "locked", sub: "先切分镜"}
     : !known ? {state: "todo", sub: shots + " 镜"}
     : known.done >= shots ? {state: "done", sub: shots + " 镜都有成片"}
     : {state: known.done ? "partial" : "todo", sub: known.done + " / " + shots + " 镜有成片"};
+  // 成片 previews and exports with stand-ins for missing shots, so it opens as soon as there is a shot list.
+  status.review = !board ? {state: "locked", sub: "先切分镜"}
+    : !known ? {state: "todo", sub: "导出成片"}
+    : {state: "todo", sub: known.done >= shots ? "可导出" : (shots - known.done) + " 镜缺片"};
   return status;
 }
 
 // Where each step opens for the current line.
 export function stepRoute(step, line) {
   if (step === "script" || step === "refs") return line.script ? step + "?v=" + line.script : step;
-  if (["storyboard", "board", "review"].includes(step)) return line.board ? step + "/" + line.board : "board";
+  if (boardSteps.includes(step)) return line.board ? step + "/" + line.board : step;
   return step;
 }
 
@@ -102,8 +112,8 @@ export function historyItems(kind, p, tree, line, url, route) {
   }
   const own = tree.boardsOf(line.script).reverse();
   return `<p>这稿剧本的切镜 · 选一次设为当前</p>` + own.map((n, i) => item("第 " + (own.length - i) + " 次切镜", url(route + "/" + n),
-    p.boards[n - 1].clips.length + " 镜" + (tree.stale(n) ? " · 角色图有改动" : ""), n === line.board)).join("")
-    + `<hr>${item("重新切镜", url("refs?v=" + line.script), "在角色与场景", false, "data-add")}`;
+    p.boards[n - 1].clips.length + " 镜" + (tree.stale(n) ? " · 参考图有改动" : ""), n === line.board)).join("")
+    + `<hr>${item("重新切镜", url("refs?v=" + line.script), "在参考图", false, "data-add")}`;
 }
 
 // Shot progress of a shot list comes from its video jobs.

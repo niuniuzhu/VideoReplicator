@@ -74,9 +74,9 @@ flowchart LR
 | `static/activity.js` | 侧栏的最近打开列表和全局任务队列抽屉，列出运行中的任务与未处理的失败 |
 | `static/catalog.js`、`catalog.css` | 资产浏览、搜索、详情与选图对话框。列表刷新完成后，点击事件使用当前已显示的数据 |
 | `static/mv2.js`、`mv2-script.js`、`mv2-forms.js` | 导演台项目导航、页面装配和歌曲播放，剧本编辑与版本草稿，共用表单控件。`mv2.js` 的 `api()` 与全局 `api()` 有意分开：导演台写操作不触发跨页签刷新广播，校验错误统一显示友好提示 |
-| `static/mv2-line.js`、`mv2-tree.js` | 当前线：歌曲 → 创意 → 剧本 → 角色与场景 → 拍摄五个步骤的路由、版本解析和步骤状态；版本树按方案、剧本、分镜整理项目的全部版本，供各步骤的历史菜单使用 |
-| `static/mv2-directions.js`、`mv2-lyrics.js`、`mv2-wave.js` | 创意页的候选方案生成与阅读、歌词逐行编辑、按音频地址缓存的波形绘制与点击定位（刻度间隔随宽度调整） |
-| `static/mv2-storyboard.js`、`mv2-materials.js`、`mv2-transport.js`、`mv2-delivery.js` | 拍摄页的镜头表网格、当前镜头用到的角色与场景、逐镜播放条（上一镜/下一镜、循环、`[` `]` 快捷键）、审片交付面板的整版导出与接点检查 |
+| `static/mv2-line.js`、`mv2-tree.js` | 当前线：歌曲 → 方案 → 剧本 → 参考图 → 分镜 → 拍摄 → 成片七个步骤的路由、版本解析和步骤状态；分镜、拍摄、成片共用地址中的切镜编号；版本树按方案、剧本、分镜整理项目的全部版本，供各步骤的历史菜单使用 |
+| `static/mv2-directions.js`、`mv2-lyrics.js`、`mv2-wave.js` | 方案页的候选方案生成与阅读、歌词逐行编辑、按音频地址缓存的波形绘制与点击定位（刻度间隔随宽度调整） |
+| `static/mv2-storyboard.js`、`mv2-materials.js`、`mv2-transport.js`、`mv2-delivery.js` | 分镜页的镜头卡片、拍摄页当前镜头用到的参考图、逐镜播放条（上一镜/下一镜、循环、`[` `]` 快捷键）、审片交付面板的整版导出与接点检查 |
 | `static/mv2-refs.js`、`mv2-slot-actions.js`、`mv2-slot-drag.js` | 用图页渲染详情和槽位列表。槽位操作模块处理弹窗、上传、生图草稿、选图、移除与排序保存。指针拖放和键盘排序共用同一个保存与焦点恢复流程 |
 | `static/mv2-board.js`、`mv2-board-form.js`、`mv2-queues.js` | 拍摄与审片负责装配版本工作区。首版页面和新版抽屉共用表单的参考图预选、校验和提交。项目队列模块负责批量状态提示与清理 |
 | `static/storyboard.js`、`assets.js`、`candidate-edit.js` | 故事工作区、选择资产、候选图浏览和编辑 |
