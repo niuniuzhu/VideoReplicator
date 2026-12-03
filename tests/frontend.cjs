@@ -2284,6 +2284,7 @@ async function main() {
     assert.equal(await evaluate("document.querySelector('.studio-step[aria-current]').dataset.stepLink"), 'storyboard');
     // The first cut shows what it needs above the form.
     assert.equal(await evaluate("document.querySelectorAll('.studio-cut > .studio-checks li').length"), 3);
+    assert.ok(await evaluate("document.querySelector('#board [type=submit]').textContent === '切分镜头' && !document.querySelector('#board .board-note')"));
     // 参考图 only prepares images; its next step is 分镜, where the cut happens.
     await evaluate("location.hash='mv-studio/script_fixture/refs?v=1'");
     await until("document.querySelector('.studio-prep-refs .v2-slot-list')");
@@ -2390,6 +2391,8 @@ async function main() {
     await evaluate("location.hash='mv-studio/script_fixture/storyboard/1?cut=1'");
     await until("document.querySelector('.studio-cut #board')");
     assert.equal(await evaluate("document.querySelector('.studio-step[aria-current]').dataset.stepLink"), 'storyboard');
+    // Its button says it makes a new shot list, and the note beside it says where the current one goes.
+    assert.ok(await evaluate("document.querySelector('#board [type=submit]').textContent === '切成新分镜' && document.querySelector('#board footer .board-note').textContent.includes('切镜历史')"));
     assert.ok(await evaluate("[...document.querySelectorAll('.studio-step-actions a')].some(a => a.textContent === '返回分镜' && a.hash.endsWith('/storyboard/1'))"));
     const checkedSlots = () => evaluate("[...document.querySelectorAll('#board [name=slot]:checked')].map(input => input.value)");
     assert.deepEqual(await checkedSlots(), ['1']);

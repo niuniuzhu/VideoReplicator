@@ -290,16 +290,19 @@ function showCut(view, p, page, ver, {previous, own}) {
   const ready=slots.filter(s=>s.asset && !s.asset.missing).length;
   const check=(ok,title,detail,action="")=>`<li class="${ok?"is-ok":"is-missing"}"><svg aria-hidden="true"><use href="#i-${ok?"check":"close"}"/></svg>
     <div><b>${esc(title)}</b><small>${esc(detail)}</small>${action}</div></li>`;
-  const history=own.length?`<p class="studio-prep-history">这稿剧本已经切过 ${own.length} 次镜头。再切一次会成为当前分镜，之前的在「切镜历史」里。</p>`:"";
   view.innerHTML=`<section class="studio-cut" aria-labelledby="cut-title"><header><h2 id="cut-title">切分镜头</h2>
-    <p class="muted">按剧本和选中的参考图，把整首歌切成镜头。切好后在这一页逐镜检查。</p>${history}</header>
+    <p class="muted">按剧本和选中的参考图，把整首歌切成镜头。切好后在这一页逐镜检查。</p></header>
     <ul class="studio-checks" aria-label="切镜前检查">${[
       check(!!p.listening && p.lyrics_ready!==false,"歌曲听感与歌词",p.listening?(lines?lines+" 句歌词":"未识别到歌词"):"尚未分析",
         p.listening && p.lyrics_ready!==false?"":`<a href="${esc(url("audio"))}">去听歌页</a>`),
       check(!!script && !script.draft,"剧本",doc?doc.sections.length+" 段 · 需要 "+references.length+" 张参考图":"按文本剧本生成"),
       check(references.length?!missing:ready>0,"参考图",references.length?(missing?"还缺 "+missing+" 张 · "+ready+" 张可用":"都已就绪 · "+ready+" 张"):(ready?ready+" 张可用":"还没有可用的图"))
     ].join("")}</ul></section>`;
+  // A re-cut says, next to its button, that it adds a shot list rather than editing this one.
+  const again=own.length>0;
   view.querySelector(".studio-cut").append(makeBoardForm(p, page, {sourceScript:ver, previous,
+    submitLabel:again?"切成新分镜":"切分镜头",
+    note:again?"新分镜会成为当前分镜；现有的 "+own.length+" 次切镜留在「切镜历史」里，已拍的视频不受影响。":"",
     onSaved:updated=>go("storyboard/"+updated.boards.length)}));
 }
 function bindProjectName(p, {post, revision}) {
@@ -581,7 +584,15 @@ export async function open(hash, loadedProject) {
     // 参考图 only prepares images; cutting the song into shots happens on 分镜.
     headline({next:boardNumber?"storyboard/"+boardNumber:"storyboard", nextLabel:"下一步：分镜"});
     const nextLink=stepActions.querySelector(".studio-step-next");
-    const syncNext=project=>{nextLink.hidden=!projectTree(project).refs(ver).usable;};
+    // Missing images don't block the cut, but the way on says so and steps back from primary.
+    const syncNext=project=>{
+      const {usable, missing}=projectTree(project).refs(ver);
+      nextLink.hidden=!usable;
+      nextLink.classList.toggle("primary",!missing);
+      nextLink.classList.toggle("secondary",!!missing);
+      nextLink.firstChild.textContent=missing?"下一步：分镜（还缺 "+missing+" 张）":"下一步：分镜";
+      nextLink.title=missing?"剧本要的参考图还没备齐，也可以先用已有的图切镜":"";
+    };
     syncNext(p);
     if(script.source && !refsInfo.usable)view.insertAdjacentHTML("beforebegin",`<p class="studio-line-note"><svg aria-hidden="true"><use href="#i-doc"/></svg>这是重写的新一稿，参考图按这一稿的清单重新准备。之前的稿子和它的图在剧本的「历史稿」里。</p>`);
     view.innerHTML='<section class="studio-prep-refs" aria-label="参考图"></section>';

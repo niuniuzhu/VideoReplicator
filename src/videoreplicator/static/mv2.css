@@ -924,7 +924,6 @@
 .studio-shot-extra { display:grid; gap:2px; padding:var(--space-1); border:1px dashed var(--line); border-radius:var(--radius); color:var(--faint); font-size:var(--text-small) }
 .studio-shot-extra > span:last-child { overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
 /* Flow: storyboards per script version */
-#mv2-view .studio-prep-history { margin:var(--space-3) 0 0; color:var(--muted); padding:var(--space-2) var(--space-3); border-radius:var(--radius-control); background:var(--surface-subtle); font-size:var(--text-small) }
 /* ───── Current line: steps, step head, version picker, 全部版本 ───── */
 #mv2-view .v2-project-title h1 a { color:inherit; text-decoration:none }
 #mv2-view .v2-project-title h1 a:hover { color:var(--brand) }
@@ -1009,6 +1008,8 @@
 #mv2-view .studio-cut .board-settings label:has([name=version]) { display:none }
 #mv2-view .studio-cut #board .board-references .v2-grid { grid-template-columns:repeat(auto-fill,minmax(min(11rem,100%),1fr)) }
 /* However many images there are, the one action stays on screen. */
+/* The re-cut's consequence sits beside its button, where the decision is made. */
+#mv2-view .studio-cut #board .board-note { flex:1 1 auto; min-width:0; color:var(--muted); font-size:var(--text-small); line-height:var(--line-ui) }
 #mv2-view .studio-cut #board footer { position:sticky; bottom:0; z-index:1; display:flex; flex-direction:row; justify-content:flex-end; align-items:center; gap:var(--space-3); margin:0 calc(-1 * var(--space-3)); padding:var(--space-3); border-top:1px solid var(--line); background:var(--app) }
 #mv2-view .studio-shot-card figure img, .studio-shot-blank { display:grid; place-items:center; width:100%; max-height:none; aspect-ratio:16/9; object-fit:cover; border-radius:var(--radius-control); background:var(--media-bg); color:var(--faint); font-size:var(--text-small) }
 .studio-shot-card header { display:flex; align-items:center; gap:var(--space-2); min-width:0; font-weight:600 }
