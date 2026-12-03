@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>拍摄 / 成片分工 · 设计稿</title>
+<!-- The app's own stylesheets, so the shell, steps and buttons look exactly as they ship.
+     Serve the repository root over HTTP and open /docs/redesign/shoot-review.html. -->
+<link rel="stylesheet" href="../../src/videoreplicator/static/tokens.css">
+<link rel="stylesheet" href="../../src/videoreplicator/static/style.css">
+<link rel="stylesheet" href="../../src/videoreplicator/static/mv2.css">
+<link rel="stylesheet" href="shoot-review.css">
+</head>
+<body>
+<div class="app-shell" id="app-shell">
+  <!-- Sidebar and icon sprite are copied from the app's index.html at load time. -->
+  <div class="app-main">
+    <main id="main" tabindex="-1">
+      <section id="mv2-view" class="studio-project" aria-label="MV 导演台"><div id="mv2-content"></div></section>
+    </main>
+  </div>
+</div>
+<aside class="proto-bar" aria-label="设计稿控制">
+  <b>设计稿</b>
+  <label>拍摄进度
+    <select id="scenario">
+      <option value="shooting">拍摄中 · 3 / 7 镜有成片</option>
+      <option value="fresh">刚切完镜 · 还没拍</option>
+      <option value="all">全部成片</option>
+    </select>
+  </label>
+  <label><input type="checkbox" id="marks" checked> 标出改动</label>
+  <button type="button" id="rules" popovertarget="proto-rules">分工说明</button>
+  <button type="button" id="theme">切换浅色 / 深色</button>
+  <span class="proto-note">镜头、参考图、歌词来自「该怎么写我」；成片用参考图示意，进度和版本数为示意。</span>
+</aside>
+<div id="proto-rules" class="proto-rules" popover>
+  <header><h2>拍摄与成片怎么分工</h2><button type="button" class="secondary" popovertarget="proto-rules" popovertargetaction="hide">关闭</button></header>
+  <p class="muted">一句话：<b>拍摄做好每一镜，成片看整首、导出。</b>成片页不改任何镜头，要改就回拍摄。</p>
+  <table>
+    <thead><tr><th scope="col"></th><th scope="col">拍摄</th><th scope="col">成片</th></tr></thead>
+    <tbody>
+      <tr><th scope="row">看什么</th><td>当前这一镜</td><td>整首歌，从头到尾</td></tr>
+      <tr><th scope="row">预览窗</th><td>本镜选中的版本，可循环本镜</td><td>按时间连续播放；缺片处显示导出时的代替画面</td></tr>
+      <tr><th scope="row">点时间线</th><td>换到那一镜</td><td>播放头跳到那一刻</td></tr>
+      <tr><th scope="row">版本</th><td>版本条：生成新版本、选成片用哪版</td><td>只显示各镜用的版本，不能改</td></tr>
+      <tr><th scope="row">右栏</th><td>本镜提示词、参考图、生成</td><td>完成度、待补、接点、导出</td></tr>
+      <tr><th scope="row">生成</th><td>单镜生成、批量生成、生成队列</td><td>没有生成入口（原「制作设置」移回拍摄）</td></tr>
+      <tr><th scope="row">缺片</th><td>时间线状态色</td><td>「待补」清单，一键回拍摄那一镜</td></tr>
+    </tbody>
+  </table>
+</div>
+<script src="shoot-review-data.js"></script>
+<script src="shoot-review.js"></script>
+</body>
+</html>

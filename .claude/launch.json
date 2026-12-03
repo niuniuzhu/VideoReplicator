@@ -4,8 +4,28 @@
     {
       "name": "redesign-prototype",
       "runtimeExecutable": "python",
-      "runtimeArgs": ["-m", "http.server", "8790", "--bind", "127.0.0.1", "--directory", "docs/redesign"],
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "8790",
+        "--bind",
+        "127.0.0.1",
+        "--directory",
+        "docs/redesign"
+      ],
       "port": 8790
+    },
+    {
+      "name": "design-root",
+      "runtimeExecutable": "python",
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "8791",
+        "--bind",
+        "127.0.0.1"
+      ],
+      "port": 8791
     }
   ]
 }

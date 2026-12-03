@@ -6,7 +6,7 @@ import {scriptSlots} from "./mv2-script.js";
 // inspector to that material; choosing a shot swaps them back.
 const typeOf = ref => [ref.subject_type || ref.category, ref.layout].filter(Boolean).join(" · ");
 
-function picturesOf(clip) {
+export function picturesOf(clip) {
   const prompt = clip.revisions?.at(-1) || clip.prompt || "";
   const numbers = new Set([clip.picture, ...[...prompt.matchAll(/<Picture (\d+)>/g)].map(m => Number(m[1]))]);
   for (const n of clip.excluded_images || []) numbers.delete(n);
@@ -28,6 +28,10 @@ export function mountMaterials(desk, p, board, v, snapshot, {url}, signal) {
   // matching mv_clip.clip_inputs and the shared-image replacement on the server.
   const usesOf = n => clips.map((clip, i) => ({clip, i}))
     .filter(({clip}) => !clip.image_overrides?.[n] && !clip.excluded_images?.includes(n));
+  // What the model receives for a shot: every shared image it did not remove,
+  // plus its own extra images — not only the ones its prompt names.
+  const sentOf = clip => refs.filter((_, j) => !clip.excluded_images?.includes(j + 1)).length
+    + picturesOf(clip).filter(n => !refs[n - 1]).length;
 
   desk.querySelector(":scope > .studio-bin")?.remove();
   desk.querySelector(":scope > .studio-material")?.remove();
@@ -38,7 +42,7 @@ export function mountMaterials(desk, p, board, v, snapshot, {url}, signal) {
   bin.innerHTML = `<header><h2>素材</h2><span>${refs.length}</span>
       <button type="button" class="icon-button" popovertarget="studio-bin-menu" aria-label="素材操作" title="素材操作"><svg aria-hidden="true"><use href="#i-more"/></svg></button></header>
     <div id="studio-bin-menu" popover class="studio-bin-menu">
-      ${link(url("refs?v=" + board.script), "参考图 · 重新切镜")}${needs ? link(url("refs/needs?v=" + board.script), "按剧本补图") : ""}</div>
+      ${link(url("refs?v=" + board.script), "参考图 · 重新切镜")}${needs ? link(url("refs?v=" + board.script + "&filter=needs"), "按剧本补图") : ""}</div>
     <p class="studio-bin-hint" aria-live="polite"></p>
     <div class="studio-bin-list">${refs.map((ref, i) => `<button type="button" class="studio-bin-item" data-material="${i + 1}" aria-pressed="false" title="图 ${i + 1} · ${esc(ref.name)}">
       <span class="studio-bin-thumb"><img alt="" data-material-image="${i + 1}"><b>${i + 1}</b><em hidden>主</em></span>
@@ -75,13 +79,15 @@ export function mountMaterials(desk, p, board, v, snapshot, {url}, signal) {
       if (!clip || !panel) return;
       let section = panel.querySelector(".studio-shot-materials");
       const numbers = picturesOf(clip);
-      const signature = numbers.join();
+      const sent = sentOf(clip);
+      const signature = numbers.join() + "/" + sent;
       if (section?.dataset.signature === signature) return;
       section?.remove();
       section = document.createElement("section");
       section.className = "studio-shot-materials";
       section.dataset.signature = signature;
-      section.innerHTML = `<h4>本镜素材 · ${numbers.length}</h4><div>${numbers.map(n => {
+      section.innerHTML = `<h4>提示词点名 · ${numbers.length} 张</h4>
+        <p class="muted">生成时发送 ${sent} 张参考图${sent > numbers.length ? "，没点名的 " + (sent - numbers.length) + " 张也会一起发给模型" : ""}。</p><div>${numbers.map(n => {
         const thumb = `<span class="studio-bin-thumb"><img alt="" data-shot-material="${i}/${n}"><b>${n}</b></span>`;
         if (!refs[n - 1]) return `<span class="studio-shot-extra" title="图 ${n} 是本镜专用参考图，在镜头编辑器中管理">${thumb}<span>本镜专用 · 图 ${n}</span></span>`;
         const own = clip.image_overrides?.[n] ? "本镜专用 · " : "";
@@ -112,7 +118,7 @@ export function mountMaterials(desk, p, board, v, snapshot, {url}, signal) {
     }
     bin.querySelector(".studio-bin-hint").textContent = open
       ? "用在 " + usesOf(open).length + " 个镜头"
-      : clip ? "镜 " + shotNumber(shot) + " 用到 " + used.length + " 张" : "";
+      : clip ? "镜 " + shotNumber(shot) + " 点名 " + used.length + " 张 · 发送 " + sentOf(clip) + " 张" : "";
   }
 
   function showMaterial(n, trigger, focus = true) {
@@ -209,9 +215,38 @@ export function mountMaterials(desk, p, board, v, snapshot, {url}, signal) {
       pre.dataset.linked = pre.textContent;
     }
   }
-  const prompts = new MutationObserver(linkPrompts);
+  // The generate dialog edits the raw prompt, where images are <Picture N>;
+  // a line under it names each one the prompt mentions.
+  const legendObservers = [];
+  function paintLegend(legend, text) {
+    const numbers = [...new Set([...text.matchAll(/<Picture (\d+)>/g)].map(m => Number(m[1])))].sort((a, b) => a - b);
+    legend.hidden = !numbers.length;
+    legend.replaceChildren("图号对照：", ...numbers.flatMap((n, i) => {
+      const item = document.createElement("span");
+      item.textContent = "<Picture " + n + "> " + (refs[n - 1] ? refs[n - 1].name : "本镜专用图 " + n);
+      return i ? ["；", item] : [item];
+    }));
+  }
+  function bindLegends() {
+    for (const dialog of desk.querySelectorAll("#mv-output dialog.mv-regenerate-dialog:not([data-legend])")) {
+      const field = dialog.querySelector("[data-run-prompt]");
+      if (!field) continue;
+      dialog.dataset.legend = "";
+      const legend = document.createElement("p");
+      legend.className = "studio-picture-legend";
+      legend.hidden = true;
+      field.after(legend);
+      const paint = () => paintLegend(legend, field.value);
+      // Rewrites and restored revisions set the text without an input event.
+      for (const name of ["input", "focusin", "click"]) dialog.addEventListener(name, paint, {signal});
+      const observer = new MutationObserver(paint);
+      observer.observe(dialog, {attributes: true, attributeFilter: ["open"]});
+      legendObservers.push(observer);
+    }
+  }
+  const prompts = new MutationObserver(() => { linkPrompts(); bindLegends(); });
   prompts.observe(desk.querySelector("#mv-output"), {subtree: true, childList: true});
-  signal.addEventListener("abort", () => prompts.disconnect());
+  signal.addEventListener("abort", () => { prompts.disconnect(); legendObservers.forEach(o => o.disconnect()); });
 
   desk.addEventListener("click", event => {
     const target = event.target.closest("button[data-material],[data-material-back],[data-material-shot],[data-material-replace],[data-material-version],[data-material-restore],.mv-directory nav button");
@@ -236,6 +271,7 @@ export function mountMaterials(desk, p, board, v, snapshot, {url}, signal) {
   paintImages();
   paintBin();
   linkPrompts();
+  bindLegends();
   return {
     shot(i) { shot = i; if (!open) paintBin(); },
     connect(next) { api = next; material.querySelector("[data-material-replace]")?.removeAttribute("disabled"); },

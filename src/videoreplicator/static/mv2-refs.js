@@ -1,8 +1,9 @@
 import {emptyStep, img, link, nextStepAction, versionSelect} from "./mv2-forms.js";
-import {missingReferenceLabel, scriptSlots} from "./mv2-script.js";
+import {missingReferenceIndices, referenceSlot, renderScript, scriptSlots} from "./mv2-script.js";
 import {bindSlotActions, pickSlot} from "./mv2-slot-actions.js";
+import {picturesOf} from "./mv2-materials.js";
 
-function slotCard(s, number, url, state) {
+function slotCard(s, number, url, state, requirement) {
   const message=!s.asset && state?.name===s.name ? state.message : "";
   const menu = "v2-slot-menu-"+number;
   const caption = `<span class="v2-slot-label"><strong><span data-position>${number}</span> · ${esc(s.name)}</strong>${s.asset?(s.asset.name!==s.name?`<small>${esc(s.asset.name)}</small>`:""):`<small aria-live="polite">${esc(message || "待选图")}</small>`}</span>`;
@@ -21,6 +22,7 @@ function slotCard(s, number, url, state) {
       <button data-op="library">从资产库选</button><button data-op="move">移到指定位置</button>
       ${s.asset ? '<button data-op="remove">移除当前图片</button>' : ""}
       <button data-op="delete" class="danger">删除槽位</button></div>
+    ${requirement>=0?`<button type="button" class="studio-need-detail" data-need-detail="${requirement}">剧本要求</button>`:""}
     <p role="status" hidden></p></article>`;
 }
 
@@ -34,11 +36,13 @@ async function showReferenceDetail(view, p, slot, {back, url, current, boardNumb
     <button class="icon-button" id="copy-ref" title="复制完整提示词" aria-label="复制完整提示词" disabled><svg aria-hidden="true"><use href="#i-copy"/></svg></button>
     <small role="status">正在读取…</small></header><div class="v2-prompt-text"></div></section>` : ""}</div>`;
   view.querySelector("[data-repick]").onclick=pick;
+  // Every shot whose prompt names this image, main reference first in each shot list.
   const uses=p.boards.flatMap((board,i)=>board.refs.flatMap((ref,j)=>{
     if(ref.asset.id!==asset.id)return [];
-    return board.clips.flatMap((clip,k)=>clip.picture===j+1?[link(url("board/"+(i+1)+"/"+(k+1)),"分镜 V"+(i+1)+" · 镜 "+(k+1))]:[]);
+    return board.clips.flatMap((clip,k)=>picturesOf(clip).includes(j+1)
+      ?[link(url("board/"+(i+1)+"/"+(k+1)),"分镜 V"+(i+1)+" · 镜 "+(k+1)+(clip.picture===j+1?" · 主参考":""))]:[]);
   }));
-  view.insertAdjacentHTML("beforeend",`<section class="studio-uses"><h3>生成分镜时用此图作主参考的镜头</h3><div class="v2-tools">${uses.join("")||"暂无引用镜头"}</div></section>`);
+  view.insertAdjacentHTML("beforeend",`<section class="studio-uses"><h3>提示词用到这张图的镜头 · ${uses.length}</h3><div class="v2-tools">${uses.join("")||"还没有镜头用到这张图"}</div></section>`);
   if(sharedIndex>=0){
     const panel=document.createElement("details");
     panel.innerHTML=`<summary>分镜 V${boardNumber} 使用的图</summary>`;
@@ -102,25 +106,39 @@ export async function renderReferences(view, p, page) {
     return showReferenceDetail(view, p, slot, {back, url, current, boardNumber,
       sharedIndex: sharedIndex(slot), pick: () => pickSlot(slot, n, page), readPrompt, showSharedImage});
   }
-  const cards=slots.map((slot,i)=>slotCard(slot,i+1,url,page.referenceState(i+1))).join("");
-  const ready = slots.filter(s=>s.asset && !s.asset.missing).length;
+  const references=p.scripts[ver-1]?.document?.references || [];
+  const cardFor=(slot,i)=>slotCard(slot,i+1,url,page.referenceState(i+1),
+    references.findIndex((r,j)=>referenceSlot(slots,r,j+1).index===i));
+  const cards=slots.map(cardFor).join("");
+  const missing=()=>missingReferenceIndices(slots,references).length;
+  const coverage=()=>references.length ? `剧本参考图已齐 ${references.length-missing()}/${references.length}` :
+    `${slots.filter(s=>s.asset && !s.asset.missing).length} 张可用`;
+  const pending=page.pendingOnly;
   const empty=!ver && !slots.length;
   const heading=empty?emptyStep("image","暂无参考图","参考图用来保持角色、场景和道具的外观一致。可以在这里提前备图，也可以按剧本清单补齐。",
     nextStepAction(p,url)+'<button type="button" class="secondary" id="empty-slot">提前准备参考图</button>'):
-    `<header class="v2-ref-heading studio-bar"><div><div class="v2-ref-version"><h2>${esc(page.title || "参考图")}</h2>${ver?versionSelect("剧本",p.scripts,ver):""}</div><span class="muted">${ready} 张可用 · 已用 ${slots.length}/9 个槽位</span></div><div class="v2-tools">
-    ${p.scripts[ver-1]?.document?.references?.length?`<a class="secondary studio-needs-link" href="${esc(url("refs/needs"))}">${esc(missingReferenceLabel(slots, p.scripts[ver-1].document.references))}</a>`:""}
-    ${slots.length<9?'<button type="button" class="secondary" id="empty-slot"><svg aria-hidden="true"><use href="#i-plus"/></svg>添加空槽位</button>':""}</div></header>`;
+    `<header class="v2-ref-heading studio-bar"><div><div class="v2-ref-version"><h2>${esc(page.title || "参考图")}</h2>${ver?versionSelect("剧本",p.scripts,ver):""}</div><span class="muted">${coverage()} · 已用 ${slots.length}/9 个槽位</span></div><div class="v2-tools">
+    ${references.length || pending?`<label class="studio-pending-filter"><input type="checkbox" data-pending-filter ${pending?"checked":""}>只看待补（<span data-missing-count>${missing()}</span>）</label>`:""}
+    ${references.length?`<button type="button" class="primary" id="generate-all" hidden>生成全部缺图</button><span role="status"></span>`:""}
+    ${!pending && slots.length<9?'<button type="button" class="secondary" id="empty-slot"><svg aria-hidden="true"><use href="#i-plus"/></svg>添加空槽位</button>':""}</div></header>`;
   view.innerHTML=`${heading}
+    <div data-requirements></div>
     <span data-sort-status role="status"></span>
     ${workingBoard?`<div class="v2-tools"><strong>分镜 V${boardNumber} 共用图</strong>${workingBoard.refs.map((r,i)=>link(url("board/"+boardNumber+"/ref/"+(i+1)),r.name)).join("")}</div>`:""}
-    <div class="v2-slot-list">${cards}</div><input type="file" hidden id="ref-file" accept="image/png,image/jpeg,image/webp">
+    <div class="v2-slot-list" ${pending?"hidden":""}>${cards}</div><input type="file" hidden id="ref-file" accept="image/png,image/jpeg,image/webp">
     <dialog id="ref-form" aria-labelledby="ref-dialog-title"><header class="dialog-heading"><h2 id="ref-dialog-title"></h2>
     <button type="button" class="secondary">关闭</button></header><div data-form></div></dialog>`;
   const versionPicker=view.querySelector(".v2-ref-version select");
   if(versionPicker)versionPicker.onchange=()=>{
     sessionStorage.setItem("mv2-script-" + p.id, versionPicker.value);
-    go("refs");
+    go("refs?v="+versionPicker.value+(pending?"&filter=needs":""));
   };
+  const filter=view.querySelector("[data-pending-filter]");
+  if(filter)filter.onchange=()=>go("refs?v="+ver+(filter.checked?"&filter=needs":""));
+  const requirements=view.querySelector("[data-requirements]");
+  const syncNeeds=references.length || pending && !p.scripts[ver-1]?.document
+    ? renderScript(requirements,p,ver,{...page,needs:true,batchButton:view.querySelector("#generate-all")}) : null;
+  if(pending && !references.length && !requirements.textContent)requirements.textContent="本版剧本暂无参考图需求。";
   bindSlotActions(view, p, slots, page);
   page.onReferenceUpdate((version, project) => {
     if (version !== ver || !current()) return;
@@ -131,7 +149,7 @@ export async function renderReferences(view, p, page) {
     }
     const list = view.querySelector(".v2-slot-list");
     slots.forEach((s,i) => {
-      const markup = slotCard(s,i+1,url,page.referenceState(i+1));
+      const markup = cardFor(s,i);
       const card = list.children[i];
       if (!card) list.insertAdjacentHTML("beforeend",markup);
       else if (card.dataset.asset !== (s.asset?.id || "") ||
@@ -139,9 +157,10 @@ export async function renderReferences(view, p, page) {
                  (page.referenceState(i+1)?.message || "待选图"))) card.outerHTML = markup;
     });
     view.querySelector(".v2-ref-heading .muted").textContent =
-      slots.filter(s=>s.asset && !s.asset.missing).length+" 张可用 · 已用 "+slots.length+"/9 个槽位";
-    const needs=view.querySelector(".v2-ref-heading .v2-tools a");
-    if(needs)needs.textContent=missingReferenceLabel(slots,p.scripts[ver-1].document.references);
+      coverage()+" · 已用 "+slots.length+"/9 个槽位";
+    const count=view.querySelector("[data-missing-count]");
+    if(count)count.textContent=missing();
+    syncNeeds?.(project);
     const add=view.querySelector("#empty-slot");
     if(add)add.hidden=slots.length>=9;
   });

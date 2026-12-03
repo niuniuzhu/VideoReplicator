@@ -1,0 +1,266 @@
+/* 拍摄 / 成片分工设计稿. Everything here uses the app's tokens; nothing in it is final CSS,
+   but every value maps onto an existing token so the implementation can lift it as is. */
+body { padding-bottom: 44px }
+
+/* ───── Desktop: the workspace fills the screen, panels scroll on their own ───── */
+@media (min-width: 861px) and (min-height: 600px) {
+  .app-shell { height: calc(100dvh - 44px); min-height: 0 }
+  .app-main { height: calc(100dvh - 44px); overflow: hidden }
+  body #main, body #main > #mv2-view, body #mv2-content { display: flex; flex-direction: column; flex: 1 1 0; min-height: 0 }
+  #mv2-view .sr-body { display: flex; flex-direction: column; flex: 1 1 0; min-height: 0 }
+  .sr-work { flex: 1 1 0; min-height: 0 }
+}
+#mv2-view .sr-body { padding: 0 }
+.sr-work { display: grid; background: var(--app) }
+.sr-work h3, .sr-work h4 { margin: 0; font-size: var(--text-label); font-weight: 600; color: var(--ink) }
+.sr-work .muted { color: var(--muted) }
+.sr-head-tools { display: inline-flex; gap: var(--action-gap) }
+.sr-head-tools svg { width: 14px; height: 14px }
+
+/* 拍摄: bin · stage · inspector, timeline below */
+.sr-shoot { grid-template-columns: 208px minmax(0, 1fr) var(--inspector-width); grid-template-rows: minmax(0, 1fr) auto }
+/* 成片: program monitor · delivery, timeline below */
+.sr-review { grid-template-columns: minmax(0, 1fr) 344px; grid-template-rows: minmax(0, 1fr) auto; grid-template-areas: "program deliver" "timeline deliver" }
+.sr-review .sr-program { grid-area: program } .sr-review .sr-timeline { grid-area: timeline } .sr-review .sr-deliver { grid-area: deliver }
+.sr-shoot .sr-timeline { grid-column: 1 / -1 }
+
+/* ───── Media frame ───── */
+.sr-stage, .sr-program { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--app) }
+.sr-frame { position: relative; display: grid; place-items: center; flex: 1 1 0; min-height: 8rem; overflow: hidden; background: var(--media-bg) }
+.sr-frame > img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain }
+.sr-frame.is-ref > img { opacity: .78 }
+.sr-chip, .sr-slate, .sr-tc, .sr-standin { position: absolute; display: inline-flex; align-items: center; gap: var(--space-2); padding: var(--space-1) var(--space-2); border-radius: var(--radius-control); background: var(--media-overlay-bg); color: var(--media-overlay-ink); font-size: var(--text-small) }
+.sr-chip { top: var(--space-3); left: var(--space-3) }
+.sr-slate { left: var(--space-3); bottom: var(--space-3); font-size: var(--text-label) }
+.sr-slate b { color: var(--brand) ; font-variant-numeric: tabular-nums }
+.sr-tc { right: var(--space-3); bottom: var(--space-3); font-family: var(--font-mono) }
+/* A missing shot shows what the export will put there. */
+.sr-frame.is-gap > img { filter: grayscale(.9) brightness(.5) }
+.sr-frame.is-gap::before { content: ""; position: absolute; inset: 0; background: repeating-linear-gradient(135deg, transparent 0 14px, rgba(255, 255, 255, .05) 14px 28px); pointer-events: none }
+.sr-standin { top: var(--space-3); left: 50%; transform: translateX(-50%); border: 1px solid var(--brand-fill); color: var(--media-overlay-ink); white-space: nowrap }
+.sr-standin svg, .sr-chip svg { width: 14px; height: 14px; color: var(--brand) }
+.sr-standin.is-center { top: 50%; transform: translate(-50%, -50%); padding: var(--space-2) var(--space-4); font-size: var(--text-body) }
+
+/* ───── Transport ───── */
+.sr-transport { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2) var(--space-3); min-height: 48px; padding: var(--space-2) var(--space-4); border-top: 1px solid var(--line); background: var(--bg); font-size: var(--text-label) }
+.sr-transport .icon-button svg { width: 16px; height: 16px }
+.sr-play { display: inline-grid; place-items: center; width: var(--target); height: var(--target); padding: 0; border: 0; border-radius: var(--radius); background: var(--brand-fill); color: var(--on-brand); cursor: pointer }
+.sr-play:hover { background: var(--hover) }
+.sr-play svg { width: 16px; height: 16px }
+.sr-time { font-family: var(--font-mono); font-variant-numeric: tabular-nums; color: var(--ink) }
+.sr-spacer { flex: 1 }
+.sr-loop { margin-left: auto; display: inline-flex; align-items: center; gap: var(--space-1) }
+.sr-loop svg { width: 14px; height: 14px }
+
+/* ───── 拍摄 · takes ───── */
+.sr-takes { display: grid; grid-template-columns: 7.5rem minmax(0, 1fr); align-items: center; gap: var(--space-2) var(--space-3); padding: var(--space-2) var(--space-4); border-top: 1px solid var(--line); background: var(--bg) }
+.sr-takes-head { display: grid; gap: 2px; font-size: var(--text-small) }
+.sr-take-list { display: flex; gap: var(--space-2); overflow-x: auto; scrollbar-width: thin }
+.sr-take { position: relative; display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 0 var(--space-2); flex: none; width: 156px; padding: var(--space-1); border: 1px solid var(--control-line); border-radius: var(--radius); background: var(--card); color: var(--ink); font: inherit; text-align: left; cursor: pointer }
+.sr-take:hover { border-color: var(--faint) }
+.sr-take img { grid-row: 1 / 3; width: 56px; aspect-ratio: 16 / 9; object-fit: cover; border-radius: var(--radius-control); background: var(--media-bg) }
+.sr-take b { font-size: var(--text-label); font-variant-numeric: tabular-nums }
+.sr-take small { color: var(--faint); font-size: var(--text-small) }
+.sr-take.is-chosen { border-color: var(--brand-fill); box-shadow: inset 0 0 0 1px var(--brand-fill); background: var(--tint) }
+.sr-take.is-chosen small { color: var(--brand) }
+.sr-take.is-running { border-style: dashed; cursor: default; grid-template-columns: 56px 1fr }
+.sr-take.is-running .sr-spin { grid-row: 1 / 3; justify-self: center }
+.sr-take.is-running small { color: var(--pending) }
+.sr-spin { width: 16px; height: 16px; border: 2px solid var(--pending-bg); border-top-color: var(--pending); border-radius: 50%; animation: sr-spin 900ms linear infinite }
+@keyframes sr-spin { to { transform: rotate(1turn) } }
+.sr-takes-empty { display: flex; align-items: center; gap: var(--space-2); margin: 0; color: var(--muted); font-size: var(--text-label) }
+.sr-takes-empty.is-failed { color: var(--danger) }
+.sr-takes-empty svg { width: 16px; height: 16px; flex: none }
+
+/* ───── 拍摄 · bin (unchanged, drawn for context) ───── */
+.sr-bin { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--line); background: var(--bg) }
+.sr-bin header { display: grid; gap: 2px; padding: var(--space-3) var(--space-3) var(--space-2) }
+.sr-bin small { font-size: var(--text-small) }
+.sr-bin ul { display: grid; grid-auto-rows: max-content; gap: var(--space-1); margin: 0; padding: 0 var(--space-2) var(--space-3); list-style: none; overflow: auto }
+.sr-bin li { display: grid; grid-template-columns: 56px 1fr; gap: 2px var(--space-2); align-items: center; padding: var(--space-1); border-radius: var(--radius-control); border-left: 2px solid transparent; font-size: var(--text-small) }
+.sr-bin li img { grid-row: 1 / 3; width: 56px; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 2px; background: var(--media-bg) }
+.sr-bin li span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--ink) }
+.sr-bin li span b { margin-right: var(--space-1); color: var(--faint); font-variant-numeric: tabular-nums }
+.sr-bin li small { color: var(--faint) }
+.sr-bin li.is-main { border-left-color: var(--brand-fill); background: var(--tint) }
+.sr-bin li.is-main small { color: var(--brand) }
+.sr-bin li.is-named small { color: var(--muted) }
+
+/* ───── 拍摄 · inspector (unchanged, drawn for context) ───── */
+.sr-inspector { display: flex; flex-direction: column; gap: var(--space-4); min-height: 0; padding: var(--space-3) var(--space-4) var(--space-4); border-left: 1px solid var(--line); background: var(--bg); overflow: auto }
+.sr-inspector header { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-3) }
+.sr-inspector header h3 { font-size: var(--text-section) }
+.sr-inspector header small { font-size: var(--text-small) }
+.sr-inspector header .primary { flex: none }
+.sr-inspector section { display: grid; gap: var(--space-2) }
+.sr-inspector section p { margin: 0; font-size: var(--text-small) }
+.sr-named { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2) }
+.sr-named figure { margin: 0 }
+.sr-named img { width: 100%; aspect-ratio: 16 / 9; object-fit: cover; border-radius: var(--radius-control); background: var(--media-bg) }
+.sr-named figcaption { overflow: hidden; color: var(--muted); font-size: var(--text-small); white-space: nowrap; text-overflow: ellipsis }
+.sr-inspector .sr-prompt { color: var(--ink); font-size: var(--text-label); line-height: var(--line-prose) }
+
+/* ───── 成片 · delivery ───── */
+.sr-deliver { display: flex; flex-direction: column; min-height: 0; border-left: 1px solid var(--line); background: var(--bg); overflow: auto }
+.sr-deliver > section { display: grid; gap: var(--space-2); padding: var(--space-3) var(--space-4); border-bottom: 1px solid var(--line) }
+.sr-deliver h3 { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-2) }
+.sr-deliver h3 small { font-weight: 400; font-size: var(--text-small) }
+.sr-deliver ul { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none }
+.sr-count { display: flex; align-items: baseline; gap: var(--space-2); margin: 0 }
+.sr-count b { font-size: var(--text-story-title); font-weight: 600; line-height: 1; font-variant-numeric: tabular-nums }
+.sr-count span { color: var(--muted); font-size: var(--text-label) }
+.sr-meter { height: 6px; border-radius: 3px; background: var(--surface-subtle); overflow: hidden }
+.sr-meter i { display: block; height: 100%; background: var(--success) }
+.sr-gaps li { display: flex; align-items: center; gap: var(--space-2) }
+.sr-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: baseline; gap: var(--space-2); flex: 1; min-width: 0; padding: 2px var(--space-2); border: 0; border-radius: var(--radius-control); background: none; color: var(--ink); font: inherit; font-size: var(--text-label); text-align: left; cursor: pointer }
+.sr-row:hover { background: var(--hover-bg) }
+.sr-row b { font-variant-numeric: tabular-nums; color: var(--muted); white-space: nowrap }
+.sr-row span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+.sr-row small { color: var(--faint); font-size: var(--text-small); white-space: nowrap }
+.sr-gaps li[data-state=failed] small { color: var(--danger) }
+.sr-gaps li[data-state=running] small { color: var(--pending) }
+.sr-gaps a { flex: none; font-size: var(--text-label); color: var(--brand); text-decoration: none; white-space: nowrap }
+.sr-gaps a:hover { text-decoration: underline }
+.sr-gaps h4 { margin-top: var(--space-1); color: var(--muted); font-weight: 500 }
+.sr-join-rest { margin: 0; color: var(--muted); font-size: var(--text-small) }
+.sr-allgood { display: flex; align-items: center; gap: var(--space-2); margin: 0; color: var(--success); font-size: var(--text-label) }
+.sr-allgood svg { width: 16px; height: 16px; flex: none }
+.sr-joins li { display: grid; grid-template-columns: 8px minmax(0, 1fr) auto auto; align-items: center; gap: var(--space-2); min-height: 30px; font-size: var(--text-label) }
+.sr-joins li > span:nth-child(2) { display: flex; align-items: center; gap: var(--space-2); min-width: 0 }
+.sr-joins b { font-weight: 500; font-variant-numeric: tabular-nums }
+.sr-joins em { padding: 0 var(--space-1); border-radius: var(--radius-control); background: var(--tint); color: var(--brand); font-size: var(--text-small); font-style: normal; white-space: nowrap }
+.sr-joins small { color: var(--faint); font-size: var(--text-small); font-variant-numeric: tabular-nums; white-space: nowrap }
+.sr-joins .secondary { min-height: 24px; padding-block: 0 }
+.sr-dot { width: 8px; height: 8px; border-radius: 1px; background: var(--success); transform: rotate(45deg) }
+/* Export stays in reach however long the lists above get. */
+.sr-export { position: sticky; bottom: 0; margin-top: auto; border-bottom: 0 !important; border-top: 1px solid var(--line); background: var(--bg) }
+.sr-field { display: grid; grid-template-columns: 5em 1fr; align-items: center; gap: var(--space-2); margin: 0; padding: 0; border: 0; font-size: var(--text-label); color: var(--muted) }
+.sr-field legend { float: left; padding: 0; width: 5em }
+.sr-field select { width: 100% }
+.sr-seg { display: grid; grid-template-columns: repeat(3, 1fr); border: 1px solid var(--control-line); border-radius: var(--radius-control); overflow: hidden }
+.sr-seg label { position: relative; display: grid }
+.sr-seg input { position: absolute; opacity: 0; pointer-events: none }
+.sr-seg span { display: grid; place-items: center; min-height: var(--control-height); padding: 0 var(--space-1); color: var(--muted); font-size: var(--text-small); white-space: nowrap; cursor: pointer }
+.sr-seg label + label span { border-left: 1px solid var(--control-line) }
+.sr-seg input:checked + span { background: var(--surface-subtle); color: var(--ink); box-shadow: inset 0 -2px 0 var(--brand-fill) }
+.sr-seg input:focus-visible + span { outline: 2px solid var(--brand); outline-offset: -2px }
+.sr-export-sum { margin: 0; font-size: var(--text-small) }
+.sr-export .primary { display: inline-flex; align-items: center; justify-content: center; gap: var(--space-2); width: 100% }
+.sr-export .primary svg { width: 16px; height: 16px }
+.sr-export-status { display: flex; align-items: center; gap: var(--space-1); min-height: 1lh; margin: 0; color: var(--success); font-size: var(--text-small) }
+.sr-export-status:empty { display: none }
+.sr-export-status svg { width: 14px; height: 14px; flex: none }
+
+/* ───── Timeline ───── */
+.sr-timeline { position: relative; border-top: 1px solid var(--line); background: var(--bg) }
+.sr-timeline header { display: flex; align-items: center; gap: var(--space-4); min-height: 36px; padding: 0 var(--space-4); font-size: var(--text-small) }
+.sr-timeline .sr-filter { display: inline-flex; grid-auto-flow: column; align-items: center; gap: var(--space-2); color: var(--muted) }
+.sr-timeline .sr-filter select { width: auto; min-height: 26px; font-size: var(--text-small) }
+.sr-hint { color: var(--muted) }
+.sr-legend { display: inline-flex; align-items: center; gap: var(--space-1) var(--space-3); margin-left: auto; color: var(--muted) }
+.sr-legend i { width: 10px; height: 10px; margin-right: calc(var(--space-1) - var(--space-3)); border-radius: 2px; background: var(--control-line) }
+.sr-legend i.is-done { background: var(--success) }
+.sr-legend i.is-running { background: var(--pending) }
+.sr-legend i.is-failed { background: var(--danger) }
+.sr-legend i.is-standin { background: repeating-linear-gradient(135deg, var(--control-line) 0 2px, var(--surface-subtle) 2px 4px) }
+.sr-legend i.is-seam { width: 8px; height: 8px; transform: rotate(45deg); background: var(--success) }
+.sr-zoom { display: inline-flex; border: 1px solid var(--control-line); border-radius: var(--radius-control); overflow: hidden }
+.sr-zoom button { min-height: 24px; padding: 0 var(--space-2); border: 0; background: none; color: var(--muted); font-size: var(--text-small) }
+.sr-zoom button.is-on { background: var(--surface-subtle); color: var(--ink) }
+.sr-lanes { --label: 44px; --x: 0; position: relative; display: grid; grid-template-columns: var(--label) minmax(0, 1fr); grid-template-rows: 18px 52px 22px 26px; row-gap: var(--space-1); padding: 0 var(--space-4) var(--space-2) 0 }
+.sr-lane-label { align-self: center; padding-left: var(--space-4); color: var(--faint); font-size: var(--text-small) }
+.sr-area { position: relative; min-width: 0 }
+.sr-ruler span { position: absolute; top: 0; padding-left: 3px; border-left: 1px solid var(--line); color: var(--faint); font-family: var(--font-mono); font-size: 10px; line-height: 18px }
+.sr-clips { border-radius: var(--radius-control); background: var(--surface-subtle) }
+.sr-clip { position: absolute; top: 0; bottom: 0; display: flex; align-items: center; gap: var(--space-2); min-width: 0; padding: 0 var(--space-2) 0 var(--space-1); border: 0; border-top: 3px solid var(--control-line); border-right: 2px solid var(--bg); border-radius: var(--radius-control); background: var(--card); color: var(--ink); font: inherit; text-align: left; overflow: hidden; cursor: pointer; container-type: inline-size }
+.sr-clip img { flex: none; width: 48px; height: 28px; object-fit: cover; border-radius: 2px; background: var(--media-bg) }
+.sr-clip b { flex: none; font-size: var(--text-small); font-variant-numeric: tabular-nums }
+.sr-clip small { min-width: 0; overflow: hidden; color: var(--muted); font-size: var(--text-small); white-space: nowrap; text-overflow: ellipsis }
+@container (max-width: 110px) { .sr-clip small { display: none } }
+@container (max-width: 64px) { .sr-clip img { display: none } }
+.sr-clip.is-done { border-top-color: var(--success) }
+.sr-clip.is-running { border-top-color: var(--pending) }
+.sr-clip.is-failed { border-top-color: var(--danger) }
+.sr-clip:hover { background: var(--hover-bg) }
+.sr-clip.is-current { box-shadow: inset 0 0 0 2px var(--brand-fill); background: var(--tint) }
+/* In 成片 the track reads as picture: real footage plain, stand-ins hatched. */
+[data-mode=play] .sr-clip { border-top-width: 0; cursor: pointer }
+[data-mode=play] .sr-clip:not(.is-done) { background: repeating-linear-gradient(135deg, var(--card) 0 6px, var(--surface-subtle) 6px 12px) }
+[data-mode=play] .sr-clip:not(.is-done) img { filter: grayscale(1) brightness(.6) }
+[data-mode=play] .sr-clip:not(.is-done) small { color: var(--faint) }
+.sr-seam { position: absolute; top: 50%; z-index: 2; width: 12px; height: 12px; padding: 0; border: 2px solid var(--bg); border-radius: 2px; background: var(--control-line); transform: translate(-50%, -50%) rotate(45deg); cursor: pointer }
+.sr-seam::after { content: ""; position: absolute; inset: -8px }
+.sr-seam.is-ok { background: var(--success) }
+.sr-seam.is-cont { outline: 1px solid var(--brand-fill); outline-offset: 1px }
+.sr-lyrics span { position: absolute; top: 0; bottom: 0; padding: 0 var(--space-1); border-left: 1px solid var(--line); overflow: hidden; color: var(--muted); font-size: var(--text-small); line-height: 22px; white-space: nowrap; text-overflow: ellipsis }
+.sr-wave svg { position: absolute; inset: 0; width: 100%; height: 100%; fill: var(--wave); stroke: none }
+.sr-played { position: absolute; inset: 0; width: 100%; clip-path: inset(0 calc(100% - var(--x, 0) * 100%) 0 0) }
+.sr-played svg { fill: var(--wave-played) }
+.sr-playhead { position: absolute; top: 0; bottom: var(--space-2); left: calc(var(--label) + (100% - var(--label) - var(--space-4)) * var(--x)); z-index: 3; width: 1px; background: var(--brand); pointer-events: none }
+.sr-playhead::before { content: ""; position: absolute; top: 0; left: -4px; border: 4px solid transparent; border-top: 6px solid var(--brand) }
+[data-mode=play] .sr-area:not(.sr-ruler) { cursor: text }
+[data-mode=play] .sr-clips .sr-clip { cursor: inherit }
+
+/* ───── Dialog and toast ───── */
+.sr-dialog { width: min(760px, 92vw) }
+.sr-dialog p { margin: var(--space-3) 0 }
+.sr-seam-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 2px; margin-top: var(--space-3); background: var(--media-bg) }
+.sr-seam-pair figure { position: relative; margin: 0 }
+.sr-seam-pair img { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: contain }
+.sr-seam-pair figcaption { position: absolute; left: var(--space-2); bottom: var(--space-2); padding: 2px var(--space-2); border-radius: var(--radius-control); background: var(--media-overlay-bg); color: var(--media-overlay-ink); font-size: var(--text-small) }
+.sr-toast { position: fixed; left: 50%; bottom: 60px; z-index: 60; margin: 0; padding: var(--space-2) var(--space-4); border-radius: var(--radius); background: var(--card); box-shadow: var(--shadow); color: var(--ink); font-size: var(--text-label); opacity: 0; transform: translate(-50%, 8px); transition: opacity var(--motion), transform var(--motion); pointer-events: none }
+.sr-toast.is-on { opacity: 1; transform: translate(-50%, 0) }
+
+/* ───── Prototype controls and change marks ───── */
+.proto-bar { position: fixed; inset: auto 0 0 0; z-index: 50; display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2) var(--space-4); min-height: 44px; padding: var(--space-1) var(--space-4); border-top: 1px solid var(--brand-fill); background: var(--card); font-size: var(--text-small) }
+.proto-bar b { color: var(--brand) }
+.proto-bar label { display: inline-flex; align-items: center; gap: var(--space-2); white-space: nowrap }
+.proto-bar select, .proto-bar button { min-height: 28px; font-size: var(--text-small) }
+.proto-note { color: var(--faint) }
+.proto-rules { width: min(640px, 94vw); padding: var(--space-4) var(--space-6) var(--space-6); border: 0; border-radius: var(--radius-dialog); background: var(--card); box-shadow: var(--shadow); color: var(--ink) }
+.proto-rules::backdrop { background: var(--scrim) }
+.proto-rules header { display: flex; align-items: center; justify-content: space-between }
+.proto-rules h2 { margin: 0; font-size: var(--text-section) }
+.proto-rules table { width: 100%; border-collapse: collapse; font-size: var(--text-label) }
+.proto-rules th, .proto-rules td { padding: var(--space-2) var(--space-3) var(--space-2) 0; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top }
+.proto-rules thead th { color: var(--brand) }
+.proto-rules tbody th { color: var(--muted); font-weight: 500; white-space: nowrap }
+.proto-marks [data-change], .proto-marks [data-keep] { position: relative }
+.proto-marks [data-change] { outline: 1px dashed var(--brand-fill); outline-offset: -1px }
+.proto-marks [data-change]::after, .proto-marks [data-keep]::after { position: absolute; top: var(--space-1); right: var(--space-1); z-index: 6; max-width: 80%; padding: 1px var(--space-2); border-radius: var(--radius-control); font-size: var(--text-small); font-weight: 500; line-height: 1.5; pointer-events: none }
+.proto-marks [data-change]::after { content: attr(data-change); background: var(--brand-fill); color: var(--on-brand) }
+.proto-marks [data-keep]::after { content: attr(data-keep); background: var(--surface-subtle); color: var(--faint); border: 1px solid var(--line) }
+.proto-marks .sr-head-tools::after { top: 50%; right: calc(100% + var(--space-2)); transform: translateY(-50%); white-space: nowrap }
+.proto-marks .sr-program::after { right: auto; left: 50%; transform: translateX(-50%); top: auto; bottom: 56px; white-space: nowrap }
+.proto-marks .sr-timeline::after { top: 6px; right: 220px }
+.proto-marks .sr-deliver, .proto-marks .sr-inspector { padding-top: 28px }
+.proto-marks .sr-bin header { padding-top: 28px }
+
+/* ───── Narrower desktops and tablets ───── */
+@media (max-width: 1360px) {
+  .sr-shoot { grid-template-columns: 168px minmax(0, 1fr) 320px }
+  .sr-review { grid-template-columns: minmax(0, 1fr) 300px }
+  .sr-take { width: 140px }
+  .sr-takes { grid-template-columns: auto minmax(0, 1fr) }
+  .sr-takes-head .muted, .sr-shoot .sr-transport > .muted { display: none }
+}
+@media (max-width: 860px) {
+  .sr-shoot, .sr-review { grid-template-columns: minmax(0, 1fr); grid-template-rows: none }
+  .sr-review { grid-template-areas: "program" "timeline" "deliver" }
+  .sr-frame { flex: none; aspect-ratio: 16 / 9; min-height: 0 }
+  .sr-bin { order: 3; border: 0; border-top: 1px solid var(--line) }
+  .sr-bin ul { grid-auto-flow: column; grid-auto-columns: 150px; overflow-x: auto; padding-bottom: var(--space-2) }
+  .sr-shoot .sr-stage { order: 1 } .sr-inspector { order: 2; border: 0; border-top: 1px solid var(--line) } .sr-shoot .sr-timeline { order: 4 }
+  .sr-deliver { border: 0; border-top: 1px solid var(--line) }
+  .sr-export { position: static }
+  .sr-timeline { overflow-x: auto }
+  .sr-timeline header, .sr-lanes { min-width: 760px }
+  .proto-marks .sr-timeline::after, .proto-marks .sr-program::after { display: none }
+}
+@media (max-width: 720px) {
+  body { padding-bottom: 80px }
+  .proto-note { display: none }
+  .sr-transport { padding-inline: var(--space-3) }
+  .sr-loop { margin-left: 0 }
+  .sr-take-list { padding-bottom: var(--space-1) }
+}

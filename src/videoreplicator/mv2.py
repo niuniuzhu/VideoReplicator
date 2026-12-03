@@ -2,6 +2,7 @@
 import base64
 import io
 import json
+import random
 import re
 import shutil
 import time
@@ -335,6 +336,8 @@ def generate_direction_batch(request, config, folder, job_id):
         "开头的处境、中间的变化和最后的画面。也可以写表演、空间或视觉意象的发展。简述视觉风格。"
         "歌词落点须点明哪个具体动作或画面变化承载全曲的主要表达；只引用一句歌词不足以说明关联。"
         "纯音乐写情绪落点。声画落点须来自给定听感，写清音乐变化时画面发生什么。\n"
+        "creative_angles 是本批随机抽取的切入角度，三个方案各以其中一个作为构思起点，不必在文中点明；"
+        "与用户的创作要求或歌曲明显不合时，以用户要求和歌曲为准。\n"
         "previous_concepts 仅用于识别旧方案的具体事件、关键行动与收束方式。歌曲主题、情绪和用户指定的元素"
         "可以反复出现。同批的三种故事或视觉过程也应明显不同，只替换职业、场地或道具不算新构想。"
         "交稿前逐一检查：若与歌曲的联系只剩一句歌词、一个道具或一次踩点，重构该方案。"
@@ -385,14 +388,37 @@ def song_brief(p, instruction):
             "lyrics": p["lyrics"], "lyric_ranges": p.get("lyric_ranges", []), "instruction": instruction}
 
 
+PREVIOUS_CONCEPT_LIMIT = 12
+
+CREATIVE_ANGLES = (
+    "旁观者视角：故事由一个不在核心关系里的人看到", "倒叙：从结局画面开始，逐步回到起因",
+    "循环结构：结尾回到开头的场景，但意义已经改变", "一镜到底感：在单一连续空间里推进",
+    "表演型：以歌手或舞者的身体表演为主线", "意象型：一个反复出现的物件或自然现象承载情绪变化",
+    "时间跨度：同一个人或地点跨越多年的变化", "双线并行：两条看似无关的线在结尾交汇",
+    "极简空间：只用一个封闭空间和极少人物", "超现实：现实规则在某个时刻被打破",
+    "群像：多个陌生人各自的片段拼成同一种情绪", "反差：画面情绪与歌词表面意思相反，到落点才揭示",
+    "视角对调：后半段换成对方或另一方的立场", "纪实感：像偶然记录下的真实生活片段",
+    "季节或天气变化作为情绪推进的骨架", "舞台与现实交替：表演空间和故事空间互相渗透",
+)
+
+
+def creative_angles():
+    """Random starting points for one batch, so new directions are pushed apart without relying on history alone."""
+    return random.sample(CREATIVE_ANGLES, 3)
+
+
 def previous_concepts(p):
-    """Stories already tried in this project, so a new batch of directions avoids repeating them."""
-    stories = [d["concept"] for batch in p.get("direction_batches", []) for d in batch["directions"]]
+    """Recent stories already tried in this project, so a new batch of directions avoids repeating them.
+
+    Deleted directions are no longer off-limits, and only the most recent concepts are sent so the
+    brief stays short and later batches are not boxed in by every idea ever tried."""
+    stories = [d["concept"] for batch in p.get("direction_batches", []) for d in batch["directions"]
+               if not d.get("deleted")]
     for script in p["scripts"]:
         director = (script.get("document") or {}).get("director") or {}
         if not script.get("draft"):
             stories.append(director.get("concept") or script["text"][:1000])
-    return list(dict.fromkeys(stories))
+    return list(dict.fromkeys(reversed(stories)))[:PREVIOUS_CONCEPT_LIMIT][::-1]
 
 
 def library_direction(p, did):
@@ -921,6 +947,7 @@ def register(app, config, catalog):
                 raise ValueError("只有草稿可以生成候选方案")
             brief = song_brief(p, body.instruction)
             brief["previous_concepts"] = previous_concepts(p)
+            brief["creative_angles"] = creative_angles()
             job = catalog.store.enqueue("mv2_directions", {"project_id": pid.hex, "version": version, "brief": brief})
         return desk.direction_status(pid, job)
 
