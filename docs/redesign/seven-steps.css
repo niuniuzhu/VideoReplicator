@@ -1,0 +1,39 @@
+/* Prototype-only additions on top of the app's stylesheets: the control bar, the
+   「沿用」 placeholders for unchanged areas and a schematic shot track. */
+body { padding-bottom: 44px }
+
+
+.proto-bar { position: fixed; inset: auto 0 0 0; z-index: 50; display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2) var(--space-4); min-height: 44px; padding: var(--space-1) var(--space-4); border-top: 1px solid var(--brand-fill); background: var(--card); font-size: var(--text-small) }
+.proto-bar b { color: var(--brand) }
+.proto-bar label { display: inline-flex; align-items: center; gap: var(--space-2); white-space: nowrap }
+.proto-bar select, .proto-bar button { min-height: 28px; font-size: var(--text-small) }
+.proto-note { color: var(--faint) }
+
+.proto-keep { margin: var(--space-4) var(--main-pad-x) 0; padding: var(--space-3) var(--space-4); border: 1px dashed var(--control-line); border-radius: var(--radius); color: var(--muted); font-size: var(--text-label) }
+.proto-keep b { color: var(--ink); font-weight: 600 }
+.proto-keep p { margin: var(--space-1) 0 0 }
+
+.proto-track { display: flex; gap: 2px; margin: var(--space-3) var(--main-pad-x) var(--space-8); padding: 0; list-style: none }
+.proto-track li { display: grid; flex: var(--w) 1 0; min-width: 0; padding: var(--space-1) var(--space-2); border-radius: var(--radius-control); border-top: 3px solid var(--control-line); background: var(--surface-subtle); font-size: var(--text-small) }
+.proto-track li.is-done { border-top-color: var(--success) }
+.proto-track li.is-fail { border-top-color: var(--danger) }
+.proto-track li.is-run { border-top-color: var(--brand) }
+.proto-track b { font-variant-numeric: tabular-nums }
+.proto-track small { overflow: hidden; color: var(--faint); white-space: nowrap; text-overflow: ellipsis }
+
+.proto-slots { padding-inline: 0 }
+.proto-hint { margin: var(--space-2) 0 0; color: var(--muted); font-size: var(--text-small) }
+.proto-form { display: grid; gap: var(--space-3) }
+.proto-form label { display: grid; gap: var(--space-1); font-size: var(--text-label) }
+.proto-go { display: inline-flex; align-items: center; justify-content: center; gap: var(--space-1); min-height: 36px; text-decoration: none }
+.proto-go svg { width: 16px; height: 16px }
+
+@media (max-width: 720px) {
+  body { padding-bottom: 80px }
+  .proto-note { display: none }
+}
+
+/* ───── Proposed change to mv2.css ─────
+   With seven steps a phone has only just enough room: the current step must keep its
+   label's width instead of shrinking under it. */
+@media (max-width: 720px) { .studio-step[aria-current] { flex: none } }
