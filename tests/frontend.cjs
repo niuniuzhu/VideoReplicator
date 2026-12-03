@@ -609,8 +609,10 @@ async function main() {
         const horizontal = matchMedia('(max-width: 35rem)').matches ? '12px' : '16px';
         const cards = '.panel,.asset-card,.scene-group,.import-panel,.card-body,.state-panel';
         const lists = '.video-grid,.asset-cards,#scene-groups,#storyboard-result,#mv-list,#mv-output,.analysis-overview';
+        // The director desk's shooting view spreads the current shot edge to edge (stage + inspector), not as a card.
+        const desk = '.studio-workspace:not([data-review]) #mv-output > article';
         return [...document.querySelectorAll(cards + ',' + lists)].filter(el => {
-          if (!el.getClientRects().length) return false;
+          if (!el.getClientRects().length || el.matches(desk)) return false;
           const css = getComputedStyle(el);
           if (el.matches(lists)) return css.rowGap !== '12px' || css.columnGap !== '12px';
           return css.paddingTop !== '12px' || css.paddingBottom !== '12px' ||
@@ -2169,15 +2171,23 @@ async function main() {
       }
     }
     await cdp('Emulation.setTouchEmulationEnabled',{enabled:false});
+    // A later step explains what it waits for and links back along the line.
     await evaluate("location.hash='mv-studio/studio_fixture/review'");
-    await until("document.querySelector('.v2-body a')?.textContent==='去上传歌曲'");
-    assert.deepEqual(await evaluate("[...document.querySelectorAll('.v2-steps a')].map(a=>a.dataset.step)"),
-      ["audio","directions","script","board","review"]);
-    await evaluate("document.querySelector('.v2-body a').click()");
+    await until("document.querySelector('.v2-body .studio-empty-step a')?.textContent==='去选方案'");
+    assert.equal(await evaluate("['board','review'].every(step => document.querySelector('[data-step-link='+step+']').className.includes('is-locked'))"), true);
+    await evaluate("document.querySelector('.v2-body .studio-empty-step a').click()");
+    await until("location.hash==='#mv-studio/studio_fixture/directions' && document.querySelector('.v2-body .studio-empty-step a')?.textContent==='去歌曲'");
+    await evaluate("document.querySelector('.v2-body .studio-empty-step a').click()");
     await until("location.hash==='#mv-studio/studio_fixture/audio' && document.querySelector('[data-pick-song]')");
     await evaluate("document.querySelector('.studio-links a').click()");
     await until("location.hash==='#mv-studio' && document.querySelector('.studio-resume')");
-    assert.equal(await evaluate("document.querySelector('.v2-list a').hash"), '#mv-studio/studio_fixture/audio');
+    // A project resumes the step it was left on, shown in the seven-step bar.
+    assert.equal(await evaluate("document.querySelector('.v2-list a').hash"), '#mv-studio/studio_fixture');
+    await evaluate("document.querySelector('.v2-list a').click()");
+    await until("location.hash==='#mv-studio/studio_fixture/audio' && document.querySelector('.studio-step[aria-current]')?.dataset.stepLink==='audio'");
+    assert.deepEqual(await evaluate("[...document.querySelectorAll('.studio-steps .studio-step b')].map(b => b.textContent)"),
+      ['歌曲','方案','剧本','参考图','分镜','拍摄','成片']);
+    assert.equal(await evaluate("document.querySelector('.studio-step-head h2').textContent"), '歌曲');
     assert.equal(await evaluate("document.querySelector('a[href^=\"#mv2\"]')"), null);
     await evaluate("location.hash='mv2/studio_fixture/board'");
     await until("document.querySelector('#mv2-view').hidden && !document.querySelector('#library-view').hidden");
@@ -2211,7 +2221,8 @@ async function main() {
     })()`);
     await until("typeof releasePicker === 'function'");
     await evaluate("document.querySelector('dialog[open][aria-label^=为槽位] [data-close]').click()");
-    await until("location.hash === '#mv-studio/script_fixture/refs' && document.querySelector('.v2-slot-list')");
+    // Closing the picker returns to the 参考图 step of the script.
+    await until("location.hash === '#mv-studio/script_fixture/refs?v=1' && document.querySelector('.studio-prep .v2-slot-list')");
     await evaluate("releasePicker()");
     // An empty slot offers generation and library picking right on its card.
     await until("document.querySelector('.v2-slot-card.is-empty .v2-slot-quick [data-op=generate]')");
@@ -2223,11 +2234,29 @@ async function main() {
     await evaluate("document.querySelector('#move-slot select').value='2'; document.querySelector('#move-slot').requestSubmit()");
     await until("document.querySelector('[data-sort-status]')?.textContent === '槽位版本已更新'");
     assert.ok(await evaluate("document.activeElement.matches('[data-number=\"1\"] .v2-grip')"));
-    // Before the first storyboard, 拍摄 prepares the materials beside the storyboard form.
+    // Layout snapshots of the director desk's seven-step bar and its shot-list steps, at phone and desktop width.
+    // This part of the run otherwise stays at 375 px.
+    async function studioShots(name, route, ready) {
+      for (const width of [375, 1440]) {
+        await cdp('Emulation.setDeviceMetricsOverride', {width,height:900,deviceScaleFactor:1,mobile:false});
+        await evaluate(`location.hash='mv-studio/script_fixture/${route}'`);
+        await until(ready);
+        await until("[...document.querySelectorAll('#mv2-view img')].every(img => img.complete)");
+        await evaluate("scrollTo({top:0,behavior:'instant'})");
+        await capture(name + '-' + width);
+      }
+      await cdp('Emulation.setDeviceMetricsOverride', {width:375,height:900,deviceScaleFactor:1,mobile:false});
+    }
+    // 拍摄 and 成片 fill in their step status once the shot list's video jobs are read.
+    const progressRead = "document.querySelector('[data-step-link=review] small')?.textContent !== '导出成片'";
+    await studioShots('studio-no-board', 'storyboard', "document.querySelector('.v2-body .studio-empty-step a')?.hash.endsWith('/refs?v=1')");
+    // Before the first storyboard, 拍摄 says so and sends to the 参考图 step, where the storyboard form is.
     await evaluate("location.hash='mv-studio/script_fixture/board'");
+    await until("document.querySelector('.v2-body .studio-empty-step a')?.hash.endsWith('/refs?v=1')");
+    await evaluate("document.querySelector('.v2-body .studio-empty-step a').click()");
     await until("document.querySelector('.studio-prep .studio-prep-refs .v2-slot-list') && document.querySelector('.studio-prep-side #board')");
-    assert.equal(await evaluate("document.querySelector('.v2-steps [aria-current=page]').dataset.step"), 'board');
-    assert.equal(await evaluate("document.querySelector('.studio-prep-refs .v2-ref-version h2').textContent"), '准备素材');
+    assert.equal(await evaluate("document.querySelector('.studio-step[aria-current]').dataset.stepLink"), 'refs');
+    assert.equal(await evaluate("document.querySelector('.studio-step-head h2').textContent"), '参考图');
     directorProject.open_batch_versions = [1];
     directorProject.scripts.push({text:'第二版剧本'});
     directorProject.slots.push({...scriptRef, name:'另一角色', script:1, asset:directorProject.slots[0].asset},
@@ -2235,6 +2264,17 @@ async function main() {
     directorProject.boards = [{script:1, refs:[directorProject.slots[0]], clips:board.clips}];
     await evaluate("location.hash='mv-studio/script_fixture/board/1/1'");
     await until("document.querySelector('#mv2-video-workspace:not([hidden]) .mv-directory nav button')");
+    // 拍摄 is the timeline alone, with 成片 as its next step; no version numbers.
+    assert.equal(await evaluate("document.querySelector('.studio-step[aria-current]').dataset.stepLink"), 'board');
+    assert.equal(await evaluate("document.querySelector('.studio-views')"), null);
+    assert.ok(await evaluate("!!document.querySelector('.studio-step-actions [data-batch]') && document.querySelector('.studio-step-next').hash.endsWith('/review/1')"));
+    assert.equal(await evaluate("document.querySelector('.studio-step-next').textContent"), '下一步：成片');
+    assert.equal(await evaluate("/V\\d/.test(document.querySelector('.studio-steps').textContent + document.querySelector('.studio-step-head').textContent)"), false);
+    // Another idea goes to a copy of the project.
+    await evaluate("document.querySelector('[data-copy-project]').click()");
+    await until("document.querySelector('.studio-copy-dialog[open]')");
+    assert.equal(await evaluate("[...document.querySelectorAll('.studio-copy-dialog [name=upto]')].filter(input => input.checkVisibility()).length"), 3);
+    await evaluate("document.querySelector('.studio-copy-dialog [data-cancel]').click()");
     // The material bin opens a material in the stage and inspector, and returns to the shot.
     await until("document.querySelectorAll('.studio-bin [data-material]').length === 1");
     await evaluate("document.querySelector('.studio-bin [data-material]').click()");
@@ -2271,9 +2311,44 @@ async function main() {
     await evaluate("location.hash='mv-studio/script_fixture/review/1/1'");
     await until("document.querySelector('.studio-delivery-panel .studio-joins')");
     assert.equal(await evaluate("document.querySelectorAll('.studio-join').length"), mvVersions[0].clips.length - 1);
+    // 成片 is the last step: the step bar leads back, so its head has no next link.
+    assert.equal(await evaluate("document.querySelector('.studio-step-head h2').textContent"), '成片');
+    assert.equal(await evaluate("document.querySelector('.studio-step-next')"), null);
     await evaluate("location.hash='mv-studio/script_fixture/board/1/1'");
     await until("document.querySelector('#mv2-video-workspace:not([hidden]) .mv-directory nav button') && document.querySelector('.studio-bin')");
-    await evaluate("document.querySelector('[data-board-drawer]').click()");
+    // 分镜 lists the shots as cards; each opens on the timeline, and 拍摄 is the next step.
+    await evaluate("location.hash='mv-studio/script_fixture/storyboard/1'");
+    await until(`document.querySelectorAll('.studio-storyboard .studio-shot-card').length === ${board.clips.length}`);
+    assert.ok(await evaluate("document.querySelector('.studio-shot-card').hash.endsWith('/board/1/1')"));
+    assert.equal(await evaluate("document.querySelector('.studio-step[aria-current]').dataset.stepLink"), 'storyboard');
+    assert.ok(await evaluate("document.querySelector('.studio-step-next').hash.endsWith('/board/1')"));
+    // With one shot list there is no 切镜历史, so 重新切镜 is a link of its own.
+    assert.ok(await evaluate("!document.querySelector('[data-history=board]') && [...document.querySelectorAll('.studio-step-actions a')].some(a => a.textContent === '重新切镜' && a.hash.endsWith('/refs?v=1'))"));
+    await studioShots('studio-storyboard', 'storyboard/1', `document.querySelectorAll('.studio-storyboard .studio-shot-card').length === ${board.clips.length} && ${progressRead}`);
+    await studioShots('studio-board', 'board/1', `!!document.querySelector('#mv2-video-workspace:not([hidden]) .mv-directory nav button') && !!document.querySelector('.studio-bin') && ${progressRead}`);
+    await studioShots('studio-review', 'review/1', `!!document.querySelector('.studio-delivery-panel .studio-joins') && ${progressRead}`);
+    // A slot image replaced after cutting marks the shot list: 分镜 warns and its step shows the change.
+    {
+      // The shot list keeps the image it was cut with; only the slot's current image changes.
+      const slot = directorProject.slots[0], frozen = directorProject.boards[0].refs, image = slot.asset;
+      slot.slot_id = 'slot_changed';
+      directorProject.boards[0].refs = [{...slot}];
+      slot.asset = {...image, id:'after_change'};
+      await studioShots('studio-storyboard-stale', 'storyboard/1', `!!document.querySelector('.studio-line-note.is-warn') && document.querySelector('[data-step-link=storyboard]').classList.contains('is-warn') && ${progressRead}`);
+      delete slot.slot_id;
+      slot.asset = image;
+      directorProject.boards[0].refs = frozen;
+    }
+    // Earlier scripts are in the script's 历史稿; picking one makes it current.
+    await evaluate("location.hash='mv-studio/script_fixture/script?v=1'");
+    await until("document.querySelector('[data-history=script]')");
+    await evaluate("document.querySelector('[data-history=script]').click()");
+    await until("document.querySelector('.studio-picker:popover-open a[aria-current]')?.textContent.trim().startsWith('第 1 稿')");
+    assert.equal(await evaluate("document.querySelectorAll('.studio-picker a[href*=\"script?v=\"]').length"), 2);
+    await evaluate("document.querySelector('.studio-picker').hidePopover()");
+    // 参考图 cuts a new shot list, preset from the latest one.
+    await evaluate("location.hash='mv-studio/script_fixture/refs?v=1'");
+    await until("document.querySelector('.studio-prep-side #board')");
     const checkedSlots = () => evaluate("[...document.querySelectorAll('#board [name=slot]:checked')].map(input => input.value)");
     assert.deepEqual(await checkedSlots(), ['1']);
     const selectScript = version => evaluate(`document.querySelector('#board [name=version]').value='${version}';
@@ -2290,7 +2365,10 @@ async function main() {
     await until("document.querySelector('#board [role=status]')?.textContent === '请重试分镜生成'");
     assert.deepEqual(await checkedSlots(), ['3']);
     await evaluate("document.querySelector('#board').requestSubmit()");
-    await until("!document.querySelector('.studio-board-drawer') && document.activeElement.matches('[data-board-drawer]')");
+    for (let i = 0; boardSubmissions.length < 2 && i < 80; i++) await sleep(50);
+    // The fixture does not store the new storyboard; continue on storyboard V1.
+    await evaluate("location.hash='mv-studio/script_fixture/board/1/1'");
+    await until("document.querySelector('#mv2-video-workspace:not([hidden]) .mv-directory nav button') && document.querySelector('.studio-bin')");
     assert.deepEqual(boardSubmissions, Array(2).fill({script:1, slots:[3], max_shot:15, requirements:'保留构图'}));
     await evaluate("document.querySelectorAll('.mv-directory nav button')[1].click()");
     await until("location.hash.endsWith('/board/1/2')");

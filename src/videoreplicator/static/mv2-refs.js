@@ -93,7 +93,7 @@ export async function renderReferences(view, p, page) {
   const sharedIndex=s=>workingBoard?.refs.findIndex(r=>r.slot_id ? r.slot_id===s.slot_id :
     r.name===s.name && slots.filter(other=>other.name===s.name).length===1 &&
     workingBoard.refs.filter(other=>other.name===s.name).length===1) ?? -1;
-  const back = link(url("refs"), "‹ 返回参考图");
+  const back = link(url("refs"), page.backLabel || "‹ 返回准备素材");
   if(slot && detail==="library"){
     view.innerHTML=back;
     return pickSlot(slot, n, page, () => go("refs"));

@@ -4,7 +4,7 @@ VideoReplicator 是一个通过浏览器操作的本地视频创作工作台，�
 
 ```text
 视频库  本地文件或 HTTP(S) 视频直链 → 分析轮次 → 故事版本 → 资产候选与分镜 → Pika 成片
-MV 导演台 歌曲 → 听感与歌词 → 剧本 → 参考图 → 分镜与时间线拍摄 → H3 单镜或批量成片 → 审片、超分与合并下载
+MV 导演台 歌曲（听感与歌词）→ 方案 → 剧本 → 参考图 → 分镜 → 拍摄（H3 单镜或批量）→ 成片（审片、超分与合并下载）
 ```
 
 两个流程都保留版本、任务进度和脱敏调用记录。命令行负责初始化工作区并启动服务。浏览器使用原生 HTML、CSS 和 JavaScript，后端由 FastAPI、SQLite 和 FFmpeg 提供接口、持久化和媒体处理。[架构与数据归属](docs/ARCHITECTURE-AUDIT.md)
@@ -311,6 +311,8 @@ python -m unittest discover -s tests -v
 维护导演台及资产库时，可先分别运行 `python -m unittest discover -s tests -p test_mv2.py` 和 `python -m unittest discover -s tests -p test_catalog.py`。浏览器用例还验证资产库筛选后点击的是当前结果，以及剧本连续补图时使用的是上一步返回的项目版本。
 
 当前已在 Windows + Python 3.12 上验证；代码采用跨平台路径、进程锁和子进程调用，macOS/Linux 的实机验证尚未执行。中转服务的实际视频/音频支持与模型输出质量，需要填写真实配置后验证。
+
+截至 2026-12-03，Python 套件 111 项通过、1 项真实模型测试按配置跳过，浏览器回归覆盖 122 组布局快照。本轮结构整理的阶段、基线和遗留问题见[全项目审查记录](docs/REFACTORING.md#review-2026-12-03)。
 
 前端回归使用 Node.js 22、本机 Chromium 系浏览器和本地模拟 API。Windows 上默认使用已安装的 Chrome，可用 `CHROME_PATH` 指定可执行文件。布局快照随测试范围演进，生成、对照和截图命令见[维护与复验](docs/REFACTORING.md#current-verification)。
 

@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MV 导演台 · 七步流程设计稿</title>
+<!-- The app's own stylesheets, so the steps and pages look exactly as they will ship.
+     Serve the repository root over HTTP and open /docs/redesign/seven-steps.html. -->
+<link rel="stylesheet" href="../../src/videoreplicator/static/tokens.css">
+<link rel="stylesheet" href="../../src/videoreplicator/static/style.css">
+<link rel="stylesheet" href="../../src/videoreplicator/static/mv2.css">
+<link rel="stylesheet" href="seven-steps.css">
+</head>
+<body>
+<div class="app-shell" id="app-shell">
+  <!-- Sidebar and icon sprite are copied from the app's index.html at load time. -->
+  <div class="app-main">
+    <main id="main" tabindex="-1">
+      <section id="mv2-view" class="studio-project" aria-label="MV 导演台"><div id="mv2-content"></div></section>
+    </main>
+  </div>
+</div>
+<aside class="proto-bar" aria-label="设计稿控制">
+  <b>设计稿</b>
+  <label>项目进度
+    <select id="scenario">
+      <option value="shooting">拍摄中 · 3 / 7 镜有成片</option>
+      <option value="fresh">刚切完镜 · 还没拍</option>
+      <option value="all">全部成片</option>
+      <option value="stale">切镜后参考图又换过</option>
+      <option value="none">参考图备好 · 还没切镜</option>
+    </select>
+  </label>
+  <button type="button" id="theme">切换浅色 / 深色</button>
+  <span class="proto-note">示例数据来自「该怎么写我」，进度为示意。标着「沿用」的区域本次不改。</span>
+</aside>
+<script src="tree-data.js"></script>
+<script src="seven-steps.js"></script>
+</body>
+</html>

@@ -25,8 +25,6 @@ from .service import Service
 from .storage import identifier, process_lock
 from . import media
 from .web_library import register as register_library
-# Keep the existing import path for library request models.
-from .web_library import AnalysisInput, AssetEditInput, Coordinate, RewriteInput, URLInput
 
 
 class UploadedFrame(BaseModel):
@@ -91,6 +89,67 @@ class BoardExportItem(BaseModel, extra="forbid"):
 
 class MVName(BaseModel):
     name: str = Field(min_length=1, max_length=255)
+
+
+def video_job_request(store, current, record_id, version, clip_index, body):
+    """The queued request and frame images for one shot's video, reusing a source take's inputs when asked."""
+    settings = current.model("video")
+    request = {"mv_record_id": record_id, "version": version, "clip_index": clip_index,
+               "base_url": settings["base_url"].rstrip("/"), "resolution": body.resolution,
+               "model": body.model, "ratio": body.ratio, "deflicker": body.deflicker}
+    if body.source_job_id:
+        source = store.job(body.source_job_id)
+        previous = source["request"]
+        if (source["kind"] != "video_generation" or source["status"] != "succeeded" or previous.get("upscale_of")
+                or any(previous.get(k) != request[k] for k in ("mv_record_id", "version", "clip_index"))):
+            raise ValueError("参数来源与当前分镜不匹配")
+        if previous.get("clip_inputs") and not body.use_current_clip_inputs:
+            request["clip_inputs"] = previous["clip_inputs"]
+        request["source_job_id"] = body.source_job_id
+        if previous.get("ending_seconds"):
+            request["ending_seconds"] = previous["ending_seconds"]
+    if body.ending_seconds is not None:
+        request["ending_seconds"] = body.ending_seconds
+    if body.excluded_images is not None:
+        request["excluded_images"] = body.excluded_images
+    if body.prompt is not None:
+        request["prompt_override"] = body.prompt
+    if body.random_seed:
+        request["seed"] = None
+    if body.edit_number is not None:
+        request["edit_number"] = body.edit_number
+    images = []
+    for slot, image in sorted(body.images.items()):
+        mime, data = mv_records_store.uploaded_frame(image.data)
+        images.append((slot, image.name, mime, data, {}))
+    if body.seed is not None:
+        if int(body.seed) >= 2**64:
+            raise ValueError("种子超过无符号 64 位整数范围")
+        request["seed"] = body.seed
+    if body.continue_motion and not (isinstance(body.first_frame, ClipFrame) and body.first_frame.edge == "last_frame"):
+        raise ValueError("延续运镜需要使用来源成片的尾帧作为首帧")
+    for role in ("first_frame", "last_frame"):
+        frame = getattr(body, role)
+        saved = previous.get(role) if body.source_job_id else None
+        if isinstance(frame, ClipFrame) and saved and all(saved.get(k) == v for k, v in frame.model_dump().items()) and (
+                role != "first_frame" or not body.continue_motion or previous.get("video_url")):
+            request[role] = saved
+            if role == "first_frame" and body.continue_motion:
+                request["video_url"] = previous["video_url"]
+            continue
+        if isinstance(frame, ClipFrame):
+            job, data = mv_records_store.extract_frame(store, current.app, record_id, frame.job_id, frame.edge)
+            edge = "首帧" if frame.edge == "first_frame" else "尾帧"
+            name = f"V{job['request']['version']} · 分镜 {job['request']['clip_index'] + 1} · {edge}"
+            images.append((role, name, "image/png", data, frame.model_dump()))
+            if role == "first_frame" and body.continue_motion:
+                path = store.resolve(f"jobs/{job['id']}/result.mp4")
+                motion = media.motion_tail(path, current.app)
+                images.append(("video_url", name + " · 运镜参考", "video/mp4", motion, {"job_id":job["id"]}))
+        elif frame:
+            mime, data = mv_records_store.uploaded_frame(frame.data)
+            images.append((role, frame.name, mime, data, {}))
+    return request, images
 
 
 def register_mv_routes(app, config, service, submission_lock):
@@ -198,63 +257,7 @@ def register_mv_routes(app, config, service, submission_lock):
 
     @app.post("/api/mv/records/{record_id}/versions/{version}/clips/{clip_index}/videos", status_code=202, tags=["MV 制作"])
     def generate_mv_video(record_id: str, version: int, clip_index: int, body: MVVideoOptions):
-        current = Config(config.path)
-        settings = current.model("video")
-        request = {"mv_record_id": record_id, "version": version, "clip_index": clip_index,
-                   "base_url": settings["base_url"].rstrip("/"), "resolution": body.resolution,
-                   "model": body.model, "ratio": body.ratio, "deflicker": body.deflicker}
-        if body.source_job_id:
-            source = service.store.job(body.source_job_id)
-            previous = source["request"]
-            if (source["kind"] != "video_generation" or source["status"] != "succeeded" or previous.get("upscale_of")
-                    or any(previous.get(k) != request[k] for k in ("mv_record_id", "version", "clip_index"))):
-                raise ValueError("参数来源与当前分镜不匹配")
-            if previous.get("clip_inputs") and not body.use_current_clip_inputs:
-                request["clip_inputs"] = previous["clip_inputs"]
-            request["source_job_id"] = body.source_job_id
-            if previous.get("ending_seconds"):
-                request["ending_seconds"] = previous["ending_seconds"]
-        if body.ending_seconds is not None:
-            request["ending_seconds"] = body.ending_seconds
-        if body.excluded_images is not None:
-            request["excluded_images"] = body.excluded_images
-        if body.prompt is not None:
-            request["prompt_override"] = body.prompt
-        if body.random_seed:
-            request["seed"] = None
-        if body.edit_number is not None:
-            request["edit_number"] = body.edit_number
-        images = []
-        for slot, image in sorted(body.images.items()):
-            mime, data = mv_records_store.uploaded_frame(image.data)
-            images.append((slot, image.name, mime, data, {}))
-        if body.seed is not None:
-            if int(body.seed) >= 2**64:
-                raise ValueError("种子超过无符号 64 位整数范围")
-            request["seed"] = body.seed
-        if body.continue_motion and not (isinstance(body.first_frame, ClipFrame) and body.first_frame.edge == "last_frame"):
-            raise ValueError("延续运镜需要使用来源成片的尾帧作为首帧")
-        for role in ("first_frame", "last_frame"):
-            frame = getattr(body, role)
-            saved = previous.get(role) if body.source_job_id else None
-            if isinstance(frame, ClipFrame) and saved and all(saved.get(k) == v for k, v in frame.model_dump().items()) and (
-                    role != "first_frame" or not body.continue_motion or previous.get("video_url")):
-                request[role] = saved
-                if role == "first_frame" and body.continue_motion:
-                    request["video_url"] = previous["video_url"]
-                continue
-            if isinstance(frame, ClipFrame):
-                job, data = mv_records_store.extract_frame(service.store, current.app, record_id, frame.job_id, frame.edge)
-                edge = "首帧" if frame.edge == "first_frame" else "尾帧"
-                name = f"V{job['request']['version']} · 分镜 {job['request']['clip_index'] + 1} · {edge}"
-                images.append((role, name, "image/png", data, frame.model_dump()))
-                if role == "first_frame" and body.continue_motion:
-                    path = service.store.resolve(f"jobs/{job['id']}/result.mp4")
-                    motion = media.motion_tail(path, current.app)
-                    images.append(("video_url", name + " · 运镜参考", "video/mp4", motion, {"job_id":job["id"]}))
-            elif frame:
-                mime, data = mv_records_store.uploaded_frame(frame.data)
-                images.append((role, frame.name, mime, data, {}))
+        request, images = video_job_request(service.store, Config(config.path), record_id, version, clip_index, body)
         return service.store.enqueue("video_generation", request, frame_images=images)
 
     clip_path = "/api/mv/records/{record_id}/versions/{version}/clips/{clip_index}"
@@ -381,30 +384,8 @@ def register_mv_routes(app, config, service, submission_lock):
         return Response(content, media_type=mime,headers={"Cache-Control":"no-store"})
 
 
-def create_app(config_path="config.toml", start_worker=True):
-    config = Config(config_path)
-    service = Service(config)
-
-    @asynccontextmanager
-    async def lifespan(app):
-        service.store.catalog.sync()
-        if start_worker:
-            service.start()
-        yield
-        service.stop()
-
-    def documented_header(x_videoreplicator: str = Header(default="1")):
-        """Expose the local write-request header in the generated API documentation."""
-
-    app = FastAPI(title="VideoReplicator", lifespan=lifespan, dependencies=[Depends(documented_header)],
-                  docs_url=None, redoc_url=None)
-    from .mv2 import register
-    from .catalog import register as register_catalog
-    service.store.catalog = register_catalog(app, service.store, config)
-    register(app, config, service.store.catalog)
-    app.state.service = service
-    app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1", "[::1]", "testserver"])
-
+def register_docs(app):
+    """Swagger UI and ReDoc pages styled to match the app."""
     @app.api_route("/docs", methods=["GET", "HEAD"], name="swagger_ui_html", include_in_schema=False)
     @app.api_route("/redoc", methods=["GET", "HEAD"], name="redoc_html", include_in_schema=False)
     def api_documentation(request: Request):
@@ -422,6 +403,9 @@ def create_app(config_path="config.toml", start_worker=True):
     def swagger_ui_redirect():
         return get_swagger_ui_oauth2_redirect_html()
 
+
+def protect(app, config):
+    """Only same-origin local requests may write; errors become JSON with secrets redacted."""
     @app.middleware("http")
     async def local_only(request, call_next):
         origin = request.headers.get("origin")
@@ -432,7 +416,7 @@ def create_app(config_path="config.toml", start_worker=True):
         response = await call_next(request)
         if trace := getattr(request.state, "call_trace", None):
             response.headers["X-Call-Trace"] = trace
-        if request.url.path == "/" or request.url.path.startswith("/static/"):
+        if request.url.path in ("/", "/mv-workspace") or request.url.path.startswith("/static/"):
             response.headers["Cache-Control"] = "no-cache"
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"
@@ -454,14 +438,9 @@ def create_app(config_path="config.toml", start_worker=True):
     async def validation(request, exc):
         return JSONResponse({"detail": str(exc)}, status_code=422)
 
-    def submission_lock(kind, content):
-        directory = service.store.root / "submission-locks"
-        directory.mkdir(exist_ok=True)
-        return process_lock(directory / (kind + "-" + hashlib.sha256(content).hexdigest() + ".lock"))
 
-    register_mv_routes(app, config, service, submission_lock)
-    register_library(app, config, service)
-
+def register_video_routes(app, config, service, submission_lock):
+    """Download finished clips and join consecutive or whole-board clips into one MP4."""
     def generated_video(job_id):
         job = service.store.job(job_id)
         path = service.store.resolve(f"jobs/{job_id}/result.mp4")
@@ -571,6 +550,42 @@ def create_app(config_path="config.toml", start_worker=True):
             filename = f"board-{request['version']}-clip-{clip}-V{take}-{quality}.mp4"
         return FileResponse(path, media_type="video/mp4", filename=filename,
                             content_disposition_type="inline" if preview else "attachment")
+
+
+def create_app(config_path="config.toml", start_worker=True):
+    config = Config(config_path)
+    service = Service(config)
+
+    @asynccontextmanager
+    async def lifespan(app):
+        service.store.catalog.sync()
+        if start_worker:
+            service.start()
+        yield
+        service.stop()
+
+    def documented_header(x_videoreplicator: str = Header(default="1")):
+        """Expose the local write-request header in the generated API documentation."""
+
+    app = FastAPI(title="VideoReplicator", lifespan=lifespan, dependencies=[Depends(documented_header)],
+                  docs_url=None, redoc_url=None)
+    from .mv2 import register
+    from .catalog import register as register_catalog
+    service.store.catalog = register_catalog(app, service.store, config)
+    register(app, config, service.store.catalog)
+    app.state.service = service
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1", "[::1]", "testserver"])
+    register_docs(app)
+    protect(app, config)
+
+    def submission_lock(kind, content):
+        directory = service.store.root / "submission-locks"
+        directory.mkdir(exist_ok=True)
+        return process_lock(directory / (kind + "-" + hashlib.sha256(content).hexdigest() + ".lock"))
+
+    register_mv_routes(app, config, service, submission_lock)
+    register_library(app, config, service)
+    register_video_routes(app, config, service, submission_lock)
 
     static = Path(__file__).parent / "static"
     app.mount("/static", StaticFiles(directory=static), name="static")

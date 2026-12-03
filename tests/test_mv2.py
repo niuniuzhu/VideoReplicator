@@ -60,6 +60,122 @@ class ProjectListeningTest(unittest.TestCase):
             self.assertEqual(final["updated"], edit.json()["updated"])
             self.assertEqual(len(final["direction_batches"]), 1)
 
+    def test_current_line_is_validated_and_follows_new_work(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app = create_app(initialize(Path(tmp) / "config.toml"), start_worker=False)
+            client = TestClient(app, headers={"X-VideoReplicator": "1"})
+            project = client.post("/api/mv2/projects", json={"name": "当前线"}).json()
+            route = "/api/mv2/projects/" + project["id"]
+            path = Path(tmp) / "data" / "mv2" / project["id"] / "project.json"
+            first, second = "1" * 32, "2" * 32
+            saved = read_json(path)
+            saved.update(song={"duration": 10}, listening="渐强", lyrics="再试一次",
+                         direction_batches=[{"instruction": "", "directions": [{"id": first, "title": "甲"}, {"id": second, "title": "乙"}]}],
+                         scripts=[{"text": "一", "direction_id": first}, {"text": "二", "source": 1}],
+                         boards=[{"script": 2, "refs": [], "clips": []}])
+            write_json(path, saved)
+            line = {"direction": first, "script": 2, "board": 1}
+            response = client.put(route + "/current", json=line)
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.json()["current"], line)
+            # Remembering the line is not an edit: open forms keep their revision.
+            self.assertEqual(read_json(path)["updated"], saved["updated"])
+            self.assertEqual(client.put(route + "/current", json={"direction": first, "script": 1, "board": 1}).status_code, 400)
+            self.assertEqual(client.put(route + "/current", json={"direction": second, "script": 2}).status_code, 400)
+            self.assertEqual(client.put(route + "/current", json={"script": 3}).status_code, 400)
+            self.assertEqual(client.put(route + "/current", json={"direction": second}).json()["current"],
+                             {"direction": second, "script": None, "board": None})
+            drafted = client.post(route + "/script-drafts", params={"expected": saved["updated"]},
+                                  json={"direction_id": first}).json()
+            self.assertEqual(drafted["current"], {"direction": first, "script": 3, "board": None})
+
+    def test_copy_starts_a_project_from_the_song_or_the_current_script(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app = create_app(initialize(Path(tmp) / "config.toml"), start_worker=False)
+            client = TestClient(app, headers={"X-VideoReplicator": "1"})
+            project = client.post("/api/mv2/projects", json={"name": "原项目"}).json()
+            route = "/api/mv2/projects/" + project["id"]
+            folder = Path(tmp) / "data" / "mv2" / project["id"]
+            first = "1" * 32
+            saved = read_json(folder / "project.json")
+            asset = {"id": "a" * 32, "name": "男人"}
+            saved.update(song={"name": "歌.mp3", "file": "song.mp3", "duration": 10}, listening="渐强", lyrics="再试一次",
+                         direction_batches=[{"instruction": "", "directions": [{"id": first, "title": "甲"}]}],
+                         scripts=[{"text": "一", "direction_id": first}, {"text": "二", "source": 1}],
+                         slots=[{"name": "男人", "script": 1, "asset": asset}, {"name": "女人", "script": 2, "asset": asset, "slot_id": "s"}],
+                         boards=[{"script": 2, "refs": [], "clips": []}], current={"direction": first, "script": 2, "board": 1})
+            write_json(folder / "project.json", saved)
+            (folder / "song.mp3").write_bytes(b"mp3")
+            (folder / "audio.pcm").write_bytes(b"pcm")
+            song = client.post(route + "/copy", json={"name": "只要歌", "upto": "song"})
+            self.assertEqual(song.status_code, 200, song.text)
+            copy = client.get("/api/mv2/projects/" + song.json()["id"]).json()
+            self.assertEqual((copy["name"], copy["listening"], copy["scripts"], copy["slots"], copy["boards"]), ("只要歌", "渐强", [], [], []))
+            self.assertEqual(copy["direction_batches"], saved["direction_batches"])
+            self.assertEqual((Path(tmp) / "data" / "mv2" / copy["id"] / "audio.pcm").read_bytes(), b"pcm")
+            script = client.post(route + "/copy", json={"name": "带剧本", "upto": "script"}).json()
+            copy = client.get("/api/mv2/projects/" + script["id"]).json()
+            # The revision becomes the copy's first script, keeping the direction it inherited.
+            self.assertEqual([(s["text"], s["source"], s["direction_id"]) for s in copy["scripts"]], [("二", None, first)])
+            self.assertEqual([(s["name"], s["script"]) for s in copy["slots"]], [("女人", 1)])
+            self.assertNotEqual(copy["slots"][0]["slot_id"], "s")
+            self.assertEqual((copy["boards"], copy["current"]), ([], {"direction": first, "script": 1, "board": None}))
+            self.assertEqual(read_json(folder / "project.json")["scripts"], saved["scripts"])
+
+    def test_working_copy_edits_images_and_copies(self):
+        from image_fixture import png_uri
+        from videoreplicator.mv2 import board_sections
+        with tempfile.TemporaryDirectory() as tmp:
+            app = create_app(initialize(Path(tmp) / "config.toml"), start_worker=False)
+            client = TestClient(app, headers={"X-VideoReplicator": "1"})
+            project = client.post("/api/mv2/projects", json={"name": "工作稿"}).json()
+            route = "/api/mv2/projects/" + project["id"]
+            folder = Path(tmp) / "data" / "mv2" / project["id"]
+            first, second = "1" * 32, "2" * 32
+            doc = {"director": {"title": "甲", "concept": "走", "visual_style": "冷"},
+                   "sections": [{"title": "起", "narrative": "出门"}, {"title": "落", "narrative": "回家"}],
+                   "references": [{"category": "角色", "name": "男人", "description": "短发"}]}
+            saved = read_json(folder / "project.json")
+            saved.update(song={"name": "歌.mp3", "file": "song.mp3", "duration": 10}, listening="渐强", lyrics="再试一次",
+                         direction_batches=[{"instruction": "", "directions": [{"id": first, "title": "甲"}, {"id": second, "title": "乙"}]}],
+                         scripts=[{"text": "一", "document": doc, "direction_id": first}, {"text": "二", "direction_id": second}],
+                         slots=[{"name": "男人", "script": 1, "asset": None, "slot_id": "s1"}])
+            write_json(folder / "project.json", saved)
+            (folder / "song.mp3").write_bytes(b"mp3")
+            old = client.post(route + "/slots/1?version=1", json={"upload": {"name": "旧", "data": png_uri(10)}}).json()["slots"][0]
+            saved = read_json(folder / "project.json")
+            sections = board_sections(saved["scripts"][0], 10)
+            saved["boards"] = [{"script": 1, "refs": [dict(number=1, **old)], "sections": sections, "strategy": "planned", "max_shot": 15,
+                                "clips": [{"start": 0, "end": 5, "picture": 1, "prompt": "<Picture 1> 出门", "section_numbers": [1]},
+                                          {"start": 5, "end": 10, "picture": 1, "prompt": "<Picture 1> 回家", "section_numbers": [2]}]}]
+            saved["current"] = {"direction": first, "script": 1, "board": 1}
+            write_json(folder / "project.json", saved)
+            record = client.post(route + "/boards/1/workspace").json()
+            before = record["snapshot"]["images"][0]["url"]
+            # A new image for the slot reaches the shot list and its workspace.
+            new = client.post(route + "/slots/1?version=1", json={"upload": {"name": "新", "data": png_uri(200)}})
+            self.assertEqual(new.status_code, 200, new.text)
+            asset = new.json()["slots"][0]["asset"]
+            self.assertEqual(new.json()["boards"][0]["refs"][0]["asset"]["id"], asset["id"])
+            snapshot = client.post(route + "/boards/1/workspace").json()["snapshot"]
+            self.assertNotEqual(snapshot["images"][0]["url"], before)
+            self.assertEqual(snapshot["image_history"]["1"][0]["url"], before)
+            # Editing the script in place notes the changed section on its shot list.
+            doc["sections"][1]["narrative"] = "没有回家"
+            edited = client.put(route + "/scripts/1", params={"expected": new.json()["updated"]}, json={"document": doc})
+            self.assertEqual(edited.status_code, 200, edited.text)
+            body = edited.json()
+            self.assertEqual((len(body["scripts"]), body["boards"][0]["script_changes"]), (2, [2]))
+            self.assertEqual(body["boards"][0]["sections"][1]["narrative"], "没有回家")
+            self.assertEqual(body["slots"][0]["asset"]["id"], asset["id"])
+            cleared = client.post(route + "/boards/1/script-changes/clear", params={"expected": body["updated"]}).json()
+            self.assertNotIn("script_changes", cleared["boards"][0])
+            # Copying with the shot list keeps its images tied to the copy's own slots.
+            copy = client.post(route + "/copy", json={"name": "带镜头", "upto": "board"}).json()
+            copied = client.get("/api/mv2/projects/" + copy["id"]).json()
+            self.assertEqual(copied["boards"][0]["refs"][0]["slot_id"], copied["slots"][0]["slot_id"])
+            self.assertEqual(copied["current"], {"direction": first, "script": 1, "board": 1})
+
     def test_library_deletion_keeps_adopted_snapshot_and_history(self):
         with tempfile.TemporaryDirectory() as tmp:
             app = create_app(initialize(Path(tmp) / "config.toml"), start_worker=False)

@@ -1,5 +1,4 @@
-import {img, link, options, selectedImageCaption, versionSelect} from "./mv2-forms.js";
-import {makeBoardForm, openBoardDrawer} from "./mv2-board-form.js";
+import {img, link, selectedImageCaption} from "./mv2-forms.js";
 import {displayBoard, mvElement} from "./mv-results.js";
 import {createMVTasks} from "./mv-tasks.js";
 import {openBatch} from "./mv-batch.js";
@@ -54,9 +53,7 @@ async function showBoardReference(view, board, v, number, page) {
 
 function bindBoardHeader(view, p, board, v, step, page, queueShelf, transport) {
   const {url, go} = page;
-  view.innerHTML=`<header class="v2-tools v2-board-head">${step==="review"?"<h2>审片</h2>":""}${versionSelect("当前分镜",p.boards,v)}<span class="muted">来源剧本 V${board.script}</span>
-    <button type="button" class="secondary" data-board-drawer aria-haspopup="dialog">生成新版分镜</button>
-    <span class="v2-tools" data-board-status role="status" hidden></span>
+  view.innerHTML=`<header class="v2-tools v2-board-head">
     <button type="button" class="secondary" data-batch disabled>批量生成视频</button>
     <details class="studio-board-options"><summary>分镜设置</summary><div class="v2-tools">
     <span class="muted">${board.strategy==="classic"?`按剧本直出 · 单镜 ≤ ${board.max_shot} 秒`:board.sections?`按剧本规划切镜 · 单镜 ≤ ${board.max_shot} 秒`:"先规划切镜"}</span>
@@ -68,19 +65,16 @@ function bindBoardHeader(view, p, board, v, step, page, queueShelf, transport) {
   if(step==="review"){
     const settings=head.querySelector(".studio-board-options");
     settings.querySelector("summary").textContent="制作设置";
-    settings.querySelector(".v2-tools").prepend(head.querySelector("[data-board-drawer]"),head.querySelector("[data-batch]"));
+    settings.querySelector(".v2-tools").prepend(head.querySelector("[data-batch]"));
     settings.append(queueShelf);
+  }else head.querySelector(".studio-board-options").remove();
+  // The shooting tools sit in the step head, before its next step.
+  if(page.stepActions){
+    page.stepActions.prepend(...head.children);
+    head.remove();
   }
-  const trigger=head.querySelector("[data-board-drawer]");
-  const message=head.querySelector("[data-board-status]");
-  trigger.onclick = () => openBoardDrawer(view, p, page, board, v, trigger, updated => {
-    const number = updated.boards.length;
-    p.updated = updated.updated;
-    head.querySelector("select").innerHTML = options(updated.boards, v);
-    message.innerHTML = `分镜 V${number} 已生成 ${link(url(step + "/" + number), "查看 V" + number)}`;
-    message.hidden = false;
-  });
-  view.querySelector("select").onchange=e=>go(step+"/"+e.target.value);
+  return page.stepActions || view;
+
 }
 
 export async function renderBoard(view, p, page, {step, v, ver, referenceNumber, initialShot,
@@ -88,18 +82,12 @@ export async function renderBoard(view, p, page, {step, v, ver, referenceNumber,
   const {url, current, go, post, reload} = page;
   videoHost.toggleAttribute("data-review", step === "review");
   const board = p.boards[v - 1];
-  if (!board) {
-    view.innerHTML="<h2>准备分镜</h2>";
-    if(step==="review"){view.innerHTML="<h2>审片</h2><p>建立分镜并生成视频后，即可选版、连看和下载。</p>"+link(url("board"),"前往拍摄");return;}
-    if(!ver){view.innerHTML+='<p class="muted">生成分镜需要剧本。</p>'+link(url("script"),"前往剧本");return;}
-    view.querySelector("h2").insertAdjacentHTML("afterend",`<p class="board-audio-summary">${esc(p.song.name)} · ${time(p.song.duration)}${p.listening?" · 已带入听感":""}</p>`);
-    view.append(makeBoardForm(p, page, {sourceScript:ver, onSaved:updated => go("board/" + updated.boards.length)}));
-    return;
-  }
+  // A storyboard number that no longer exists falls back to the shooting entry.
+  if (!board) return go(step);
   if (board.refs[referenceNumber - 1]) {
     return showBoardReference(view, board, v, referenceNumber, page);
   }
-  bindBoardHeader(view, p, board, v, step, page, queueShelf, transport);
+  const tools=bindBoardHeader(view, p, board, v, step, page, queueShelf, transport);
   const status=view.querySelector(":scope > p[role=status]");
   try {
     const record=await post("boards/"+v+"/workspace",{});
@@ -113,7 +101,7 @@ export async function renderBoard(view, p, page, {step, v, ver, referenceNumber,
     displayBoard({...record.snapshot,script_version:board.script,record_id:record.id,number:v}, {
       tasks:videoTasks,currentOwner:()=>videoOwner,nameBusy:()=>false,
       refreshRecords:async()=>{},syncImages:()=>{}, projectTitle:p.name,
-      onVersionMissing:()=>go("board/new"),
+      onVersionMissing:()=>go("board"),
       initialShot,
       studio:{
         isCurrent: current, review:step==="review", refs:board.refs,
@@ -137,9 +125,9 @@ export async function renderBoard(view, p, page, {step, v, ver, referenceNumber,
       shotBar=mountShotTransport(result.querySelector(".mv-desk"), record.snapshot.clips, mounted.signal);
       shotBar.shot(shot);
     }
-    const batch=view.querySelector("[data-batch]");
+    const batch=tools.querySelector("[data-batch]");
     batch.disabled=false;
-    batch.onclick=()=>openBatch(record.id,v,batch,data=>showQueue(v,data));
+    batch.onclick=()=>openBatch(record.id,v,record.snapshot.clips,batch,data=>showQueue(v,data));
     if(queueRequested)batch.click();
     status.remove();
   } catch(error) {

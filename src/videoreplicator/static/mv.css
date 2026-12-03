@@ -251,8 +251,7 @@
   color: var(--on-assist);
 }
 .mv-song { width: calc(2 * var(--target)); max-width: 100%; }
-.mv-track-heading, .mv-track-controls { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
-.mv-track-heading { justify-content: space-between; }
+.mv-track-controls { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
 #mv-track-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-label); }
 #mv-audio-change { flex: none; color: var(--brand); }
 .mv-track-controls { padding: var(--space-1); border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--surface-subtle); }
@@ -444,13 +443,6 @@
 :is(#mv-jumps,.mv-take-picker select) > button { min-width: 0; flex: 1 1 auto; }
 :is(#mv-jumps,.mv-take-picker select) selectedcontent { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #mv-shot-nav button { flex: none; min-width: var(--target); }
-#mv-back-to-shots {
-  position: fixed;
-  inset-inline-end: max(16px, calc((100vw - var(--page-width)) / 2));
-  inset-block-end: max(16px, env(safe-area-inset-bottom));
-  z-index: 6;
-  box-shadow: var(--shadow);
-}
 #mv-output .clip-heading {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
@@ -528,11 +520,6 @@
   font-size: var(--text-body);
   font-weight: 600;
 }
-#mv-output .clip-output-settings {
-  display: flex; flex-wrap: wrap; align-items: center;
-  gap: var(--space-2) var(--space-4); font-size: var(--text-label);
-}
-#mv-output .clip-output-settings .mv-output-options[open] { flex-basis: 100%; }
 .mv-output-options > summary {
   width: fit-content;
   max-width: 100%;
@@ -585,22 +572,20 @@
 @media (pointer: fine) {
   .mv-metadata [data-seed-value] .icon-button { width: 24px; height: 24px; min-height: 0; padding: 0; }
 }
-#mv-output :is(.clip-output-row,.clip-output-settings) label:not(.edit-local) {
+#mv-output .clip-output-row label:not(.edit-local) {
   display: grid;
   gap: var(--space-1);
   min-width: 0;
   margin: 0;
   color: var(--muted);
 }
-#mv-output :is(.clip-output-row,.clip-output-settings) select {
+#mv-output .clip-output-row select {
   width: 100%;
   min-width: 0;
   text-overflow: ellipsis;
 }
-#mv-output .clip-output-settings > [data-frames] { grid-column: 1 / -1; margin: 0; min-width: 0; }
 @container mv-shot (max-width: 30rem) {
 
-  #mv-output .clip-output-settings > label { justify-self: start; }
   #mv-output .clip-heading { grid-template-columns: minmax(0, 1fr); gap: var(--space-1); }
   #mv-output .mv-shot-status { justify-self: start; }
   #mv-output .clip-heading .clip-meta { grid-row: auto; }
@@ -635,7 +620,6 @@
   #mv-shot-nav button { padding-inline: var(--space-2); }
   #mv-shot-nav button span { display: none; }
   #mv-generate { width: 100%; }
-  #mv-back-to-shots { inset-inline-end: 12px; inset-block-end: max(12px, env(safe-area-inset-bottom)); }
 }
 
 .mv-frame-slots, .mv-frame-history { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
@@ -800,7 +784,7 @@
 }
 .mv-result-info { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-4); }
 #mv-output .mv-result-info details { margin: 0; }
-#mv-output .mv-prompt-disclosure > summary, .mv-result-info summary { min-height: var(--control-height); padding-block: var(--space-1); align-content: center; font-size: var(--text-label); color: var(--muted); }
+.mv-result-info summary { min-height: var(--control-height); padding-block: var(--space-1); align-content: center; font-size: var(--text-label); color: var(--muted); }
 .mv-result-info > details[open], .mv-result-info .mv-frame-history:has(details[open]) { flex-basis: 100%; }
 #mv-output [data-single-version] { font-weight: 600; font-variant-numeric: tabular-nums; }
 #mv-output .clip-output-row [data-results] label.mv-take-picker { display: flex; align-items: center; gap: var(--space-2); }
@@ -811,7 +795,6 @@
   #mv-output .clip-output-row > [data-results]:not([hidden]) { gap: var(--space-1) var(--space-2); }
   #mv-output [data-results] .mv-history-actions { flex-basis: 100%; }
 
-  #mv-output .clip-output-settings summary { min-height: var(--target); align-content: center; }
   #mv-output .clip-output-row [data-results] label.mv-take-picker { flex: 1 1 0; display: grid; gap: var(--space-1); }
   #mv-output [data-results] .mv-take-picker select { width: 100%; }
 }

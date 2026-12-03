@@ -165,7 +165,7 @@ export function displayBoard(board, options) {
   const initialHash = location.hash;
   const isCurrentRoute = studio?.isCurrent ?? (() => location.hash === initialHash);
   closeActiveSequence();
-  get("batch").onclick = () => openBatch(board.record_id, board.number);
+  get("batch").onclick = () => openBatch(board.record_id, board.number, board.clips);
   get("calls-link").href = callsHref("mv_record_id", board.record_id);
   get("listening").hidden = !board.music_listening;
   renderListening(get("listening-text"), board.music_listening?.text || "");

@@ -1,6 +1,6 @@
 # VideoReplicator 架构与数据归属
 
-2026-11-29 · 依据当前工作区源码和接口契约整理。安装、配置和界面操作见 [README](../README.md)。
+2026-12-03 · 依据当前工作区源码和接口契约整理。安装、配置和界面操作见 [README](../README.md)。
 
 ## 运行结构
 
@@ -60,8 +60,8 @@ flowchart LR
 | 模块 | 主要职责 |
 | --- | --- |
 | `cli.py`、`__main__.py`、`config.py`、`defaults/` | CLI、应用初始化、TOML、环境变量和提示词 |
-| `web.py`、`web_library.py` | 前者装配 FastAPI、同源保护、MV 制作和成片导出。后者注册视频库、分析、故事、调用记录及任务接口 |
-| `mv2.py`、`mv2_projects.py` | 导演台中的听感、剧本、参考图和分镜操作。项目文件模块负责排他锁、版本校验、旧槽位归属和旧参考图兼容 |
+| `web.py`、`web_library.py` | 前者由 `create_app` 依次装配资产库、导演台、文档页（`register_docs`）、本地同源保护与异常转换（`protect`）、旧版 MV 制作接口和视频下载/合并导出（`register_video_routes`）；单镜视频任务的请求组装在 `video_job_request`。后者注册视频库、分析、故事、调用记录及任务接口 |
+| `mv2.py`、`mv2_projects.py`、`mv2_dependencies.py` | `mv2.py` 的 `register` 只保留路由。剧本规划、听感与歌词、方案去重等纯逻辑是模块级函数；需要项目文件和资产库的操作（项目视图、生图与资产入库、镜头图片同步、拍摄快照、旧资产提示词回溯）集中在 `Desk` 类。测试按 `videoreplicator.mv2.ModelClient` 等名字替换模型调用，因此这些调用留在 `mv2.py`。项目文件模块负责排他锁（`Projects.locked`）、版本校验、旧槽位归属和旧参考图兼容；依赖模块校验参考图之间的输入关系并补全依赖计划 |
 | `catalog.py` | 资产去重、内容校验、来源关联、缺失检测与历史导入。导入旧 MV 媒体时，首次遇到待导入记录才读取快照中的图片名称 |
 | `service.py`、`storage.py` | worker、导入/分析/故事/资产编排、事务、历史迁移、任务领取、回滚和日志读取入口 |
 | `schema.py`、`partition.py`、`transcripts.py` | 模型结果结构、普通分镜时间轴校验与完整镜头分组、ASR 文本与时间归一化 |
@@ -70,9 +70,13 @@ flowchart LR
 | `mv_records.py`、`mv_batch.py`、`music_listening.py` | MV 版本、素材和操作记录，批量队列推进，按原曲哈希缓存并版本化听感 |
 | `video_generation.py`、`media.py` | Pika、H3、ReCaVSR 请求及远端任务推进，FFmpeg/ffprobe 封面、音轨、首尾帧、接点和 MP4 导出 |
 | `call_log.py`、`call_index.py`、`_win_file_versions.py` | 脱敏日志及摘要、全局增量索引、Windows 文件版本读取 |
-| `static/index.html`、`ui.js`、`app.js`、`theme.js` | HTML 先装载公共 DOM、转义、时间和文件读取函数，再装载依赖这些函数的视图。应用入口负责路由、请求和轮询，主题脚本在首屏绘制前执行 |
+| `static/index.html`、`ui.js`、`app.js`、`theme.js` | HTML 先装载公共 DOM、转义、时间和文件读取函数，再装载依赖这些函数的视图。`ui.js` 的 `pad2`、`shotNumber`、`clock` 是全站共用的两位数与 mm:ss 格式。应用入口负责路由、请求和轮询，主题脚本在首屏绘制前执行。静态资源统一返回 `no-cache`，页面不再手工维护 `?v=` 版本号 |
+| `static/activity.js` | 侧栏的最近打开列表和全局任务队列抽屉，列出运行中的任务与未处理的失败 |
 | `static/catalog.js`、`catalog.css` | 资产浏览、搜索、详情与选图对话框。列表刷新完成后，点击事件使用当前已显示的数据 |
-| `static/mv2.js`、`mv2-script.js`、`mv2-forms.js` | 导演台项目导航、页面装配和歌曲播放，剧本编辑与版本草稿，共用表单控件 |
+| `static/mv2.js`、`mv2-script.js`、`mv2-forms.js` | 导演台项目导航、页面装配和歌曲播放，剧本编辑与版本草稿，共用表单控件。`mv2.js` 的 `api()` 与全局 `api()` 有意分开：导演台写操作不触发跨页签刷新广播，校验错误统一显示友好提示 |
+| `static/mv2-line.js`、`mv2-tree.js` | 当前线：歌曲 → 方案 → 剧本 → 参考图 → 分镜 → 拍摄 → 成片七个步骤的路由、版本解析和步骤状态；分镜、拍摄、成片共用地址中的切镜编号；版本树按方案、剧本、分镜整理项目的全部版本，供各步骤的历史菜单使用 |
+| `static/mv2-directions.js`、`mv2-lyrics.js`、`mv2-wave.js` | 方案页的候选方案生成与阅读、歌词逐行编辑、按音频地址缓存的波形绘制与点击定位（刻度间隔随宽度调整） |
+| `static/mv2-storyboard.js`、`mv2-materials.js`、`mv2-transport.js`、`mv2-delivery.js` | 分镜页的镜头卡片、拍摄页当前镜头用到的参考图、逐镜播放条（上一镜/下一镜、循环、`[` `]` 快捷键）、审片交付面板的整版导出与接点检查 |
 | `static/mv2-refs.js`、`mv2-slot-actions.js`、`mv2-slot-drag.js` | 用图页渲染详情和槽位列表。槽位操作模块处理弹窗、上传、生图草稿、选图、移除与排序保存。指针拖放和键盘排序共用同一个保存与焦点恢复流程 |
 | `static/mv2-board.js`、`mv2-board-form.js`、`mv2-queues.js` | 拍摄与审片负责装配版本工作区。首版页面和新版抽屉共用表单的参考图预选、校验和提交。项目队列模块负责批量状态提示与清理 |
 | `static/storyboard.js`、`assets.js`、`candidate-edit.js` | 故事工作区、选择资产、候选图浏览和编辑 |

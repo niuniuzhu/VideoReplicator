@@ -1,11 +1,14 @@
 import {renderDirections} from "./mv2-directions.js";
 import {renderLyrics} from "./mv2-lyrics.js";
-import {bind, emptyStep, link, nextStepAction, submit} from "./mv2-forms.js";
-import {missingReferenceIndices, renderScript, scriptSlots} from "./mv2-script.js";
+import {bind, emptyStep, submit} from "./mv2-forms.js";
+import {missingReferenceIndices, renderScript, scriptSlots, startScriptWrite} from "./mv2-script.js";
 import {mountWave} from "./mv2-wave.js";
 import {leaveBoard, renderBoard, showSharedImage} from "./mv2-board.js";
 import {renderReferences} from "./mv2-refs.js";
 import {makeBoardForm} from "./mv2-board-form.js";
+import {projectTree} from "./mv2-tree.js";
+import {boardSteps, historyItems, lineStatus, readProgress, resolveLine, sameLine, scriptTitle, stepName, stepOf, stepRoute, stepsHtml, STEPS} from "./mv2-line.js";
+import {showStoryboard} from "./mv2-storyboard.js";
 import {mountQueues} from "./mv2-queues.js";
 
 const root = document.querySelector("#mv2-content");
@@ -13,10 +16,6 @@ const transport = document.querySelector("#studio-track");
 const track = transport.querySelector("audio");
 const playButton = transport.querySelector("[data-track-play]");
 const seekBar = transport.querySelector("[data-track-seek]");
-const clock = seconds => {
-  const s = Math.max(0, seconds || 0);
-  return String(Math.floor(s / 60)).padStart(2, "0") + ":" + String(Math.floor(s % 60)).padStart(2, "0");
-};
 // The project transport drives every time-linked view (waveform, lyrics, cues).
 function syncTransport() {
   const duration = Number.isFinite(track.duration) ? track.duration : 0;
@@ -71,10 +70,8 @@ document.addEventListener("mv2-leave-workspace", () => {
   }
   leaveProjectPage();
 });
-// Reference materials (refs/…) live inside 拍摄: the bin beside the timeline,
-// or the preparation board before the first storyboard exists.
-const steps = {audio:"听歌", directions:"导演方案", script:"剧本", board:"拍摄", review:"审片"};
-const stepLabels = {...steps, refs:"拍摄"};
+// Seven fixed steps work on the project's one working copy (see mv2-line.js).
+const steps = Object.fromEntries(Object.entries(stepOf).map(([route, step]) => [route, stepName[step]]));
 async function api(path,body,method = body === undefined ? "GET" : "POST") {
   const response = await fetch("/api/mv2/" + path, method === "GET" ? {} : {
     method, headers:{"Content-Type":"application/json","X-VideoReplicator":"1"}, body:JSON.stringify(body)
@@ -97,14 +94,14 @@ async function showProjectList(current) {
   const rows=await api("projects");
   if (!current()) return;
   const createForm = `<form id="create"><label>项目名称<input required name="name" maxlength="255"></label>${submit("创建项目")}</form>`;
-  const labels = Object.values(steps);
+  const labels = ["歌曲","方案","剧本","拍摄"];
   root.innerHTML=`<header class="studio-page-head"><h1>MV 导演台</h1><span class="muted">${rows.length} 个项目</span>${rows.length?`<button class="primary" id="new-project" aria-expanded="false"><svg aria-hidden="true"><use href="#i-plus"/></svg>新建项目</button>`:""}</header><div id="project-form" class="studio-create" ${rows.length?"hidden":""}>${createForm}</div>
   ${rows.length?`<div class="studio-list-head" aria-hidden="true"><span>项目</span><span>进度</span><span>更新</span><span></span><span></span></div>`:""}<div class="v2-list">${rows.map(p=>{
-    const resume=localStorage.getItem("mv2-step-"+p.id)||(p.stage.includes("分镜")?"board":p.stage.includes("导演方案") || p.stage.includes("待写")?"directions":p.stage.includes("剧本")?"script":"audio");
+    const resume=localStorage.getItem("mv2-step-"+p.id)||"";
     const [last,version,shot]=resume.split("?")[0].split("/");
-    const position=[stepLabels[last],["board","review"].includes(last) && Number(version) && "分镜 V"+version,Number(shot) && "镜 "+shot].filter(Boolean).join(" · ");
+    const position=[steps[last],Number(shot) && "镜 "+shot].filter(Boolean).join(" · ");
     const progress=stageProgress(p.stage);
-    return `<article><a href="#mv-studio/${esc(p.id)}/${esc(resume)}"><span class="studio-list-name"><strong>${esc(p.name)}</strong><span>${esc(p.stage)}</span></span><span class="studio-progress" title="${esc(labels.slice(0,progress).join(" · ")||"尚未开始")}">${labels.map((label,i)=>`<i class="${i<progress?"done":i===progress?"current":""}"></i>`).join("")}</span><time>${esc(new Date(p.updated).toLocaleString("zh-CN",{hour12:false}))}</time><span class="studio-resume">继续${esc(position)} ›</span></a><button type="button" class="icon-button danger" data-delete-project="${esc(p.id)}" aria-label="删除项目 ${esc(p.name)}" title="删除项目"><svg aria-hidden="true"><use href="#i-trash"/></svg></button></article>`;
+    return `<article><a href="#mv-studio/${esc(p.id)}"><span class="studio-list-name"><strong>${esc(p.name)}</strong><span>${esc(p.stage)}</span></span><span class="studio-progress" title="${esc(labels.slice(0,progress).join(" · ")||"尚未开始")}">${labels.map((label,i)=>`<i class="${i<progress?"done":i===progress?"current":""}"></i>`).join("")}</span><time>${esc(new Date(p.updated).toLocaleString("zh-CN",{hour12:false}))}</time><span class="studio-resume">${position?"上次 · "+esc(position):"打开"} ›</span></a><button type="button" class="icon-button danger" data-delete-project="${esc(p.id)}" aria-label="删除项目 ${esc(p.name)}" title="删除项目"><svg aria-hidden="true"><use href="#i-trash"/></svg></button></article>`;
   }).join("")||'<p class="muted studio-empty">还没有 MV 项目。先创建一个项目，再上传歌曲开始。</p>'}</div>`;
   const toggle=root.querySelector("#new-project");
   if(toggle)toggle.onclick=()=>{const panel=root.querySelector("#project-form");panel.hidden=!panel.hidden;toggle.setAttribute("aria-expanded",String(!panel.hidden));if(!panel.hidden)panel.querySelector("input").focus();};
@@ -178,7 +175,7 @@ function showAudio(view, p, {post, go, url, readProject, current}) {
   view.innerHTML=`<div class="studio-audio">
     <header class="studio-audio-hero">
       <div class="studio-song-title"><h2>${esc(p.song.name)}</h2><div class="studio-song-facts" data-facts></div><p class="studio-song-summary" data-summary hidden></p></div>
-      <div class="studio-song-actions">${pending?`<form id="listen">${submit(label)}</form>`:nextStepAction(p,url)}</div>
+      ${pending?`<div class="studio-song-actions"><form id="listen">${submit(label)}</form></div>`:""}
       <div class="studio-wave" data-wave></div>
     </header>
     <section class="studio-structure" aria-label="段落、听感与歌词"></section></div>`;
@@ -211,7 +208,7 @@ function showAudio(view, p, {post, go, url, readProject, current}) {
     board=fresh;
     board.innerHTML=`<div class="structure-head" aria-hidden="true"><span>段落</span><span>听感</span><span>歌词${hasLyrics?"":" · 尚未识别"}</span></div>`+rows.map((s,i)=>`
       <article class="structure-row" data-start="${s.start}" data-end="${s.end}">
-        <div class="structure-time"><b>${s.whole?"全曲":String(i+1).padStart(2,"0")}</b>
+        <div class="structure-time"><b>${s.whole?"全曲":shotNumber(i)}</b>
           <button type="button" class="text-button" data-time="${s.start}" aria-label="从 ${clock(s.start)} 播放这一段">${clock(s.start)}–${clock(s.end)}</button>
           <small>${Math.round(s.end-s.start)} 秒</small></div>
         <div class="structure-listening">${s.whole?`<p class="muted">${project.listening?"":"生成听感后，这里按段落说明音乐的走向。"}</p>`:`${s.title?`<h3>${esc(s.title)}</h3>`:""}<p>${timeLinks(s.text).replace(/\n/g,"<br>")}</p>`}
@@ -278,13 +275,16 @@ function showAudio(view, p, {post, go, url, readProject, current}) {
     },
   });
 }
-// 拍摄 before the first storyboard: the script's reference materials on the
-// left, the storyboard form (which materials to use, shot length) on the right.
-function showBoardPreparation(view, p, page, ver) {
+// 参考图: the script's materials on the left, the storyboard form
+// (which materials to use, shot length) on the right.
+function showBoardPreparation(view, p, page, ver, boardsOf) {
   const {url, go} = page;
+  const own=boardsOf(ver);
+  const history=own.length?`<p>这稿剧本已经切过 ${own.length} 次镜头。再切一次会成为当前分镜，之前的在分镜的「切镜历史」里。</p>`:"";
   view.innerHTML=`<div class="studio-prep"><section class="studio-prep-refs" aria-label="准备素材"></section>
-    <aside class="studio-prep-side" aria-labelledby="prep-board-title"><header><h2 id="prep-board-title">生成分镜</h2>
-    <p class="muted">素材备齐后，按剧本把整首歌切成镜头。生成以后，素材会放在拍摄页左侧的素材栏里。</p></header>
+    <aside class="studio-prep-side" aria-labelledby="prep-board-title"><header><h2 id="prep-board-title">切分镜头</h2>
+    <p class="muted">按剧本和选中的参考图，把整首歌切成镜头，然后在「分镜」里检查每一镜。</p>
+    ${history?`<div class="studio-prep-history">${history}</div>`:""}</header>
     <ul class="studio-checks" aria-label="生成前检查"></ul></aside></div>`;
   const side=view.querySelector(".studio-prep-side");
   const check=(ok,title,detail,action="")=>`<li class="${ok?"is-ok":"is-missing"}"><svg aria-hidden="true"><use href="#i-${ok?"check":"close"}"/></svg>
@@ -298,25 +298,25 @@ function showBoardPreparation(view, p, page, ver) {
     side.querySelector(".studio-checks").innerHTML=[
       check(!!project.listening && project.lyrics_ready!==false,"歌曲听感与歌词",project.listening?(lines?lines+" 句歌词":"未识别到歌词"):"尚未分析",
         project.listening && project.lyrics_ready!==false?"":`<a href="${esc(url("audio"))}">去听歌页</a>`),
-      check(!!script && !script.draft,"剧本 V"+ver,doc?doc.sections.length+" 段 · 需要 "+references.length+" 张素材":"按文本剧本生成"),
-      check(references.length?!missing:ready>0,"素材",references.length?(missing?"还缺 "+missing+" 张":"都已就绪 · "+ready+" 张可用"):(ready?ready+" 张可用":"还没有可用的图"),
-        missing?`<a href="${esc(url("refs/needs?v="+ver))}">按剧本补图</a>`:"")
+      check(!!script && !script.draft,"剧本",doc?doc.sections.length+" 段 · 需要 "+references.length+" 张素材":"按文本剧本生成"),
+      check(references.length?!missing:ready>0,"参考图",references.length?(missing?"还缺 "+missing+" 张":"都已就绪 · "+ready+" 张可用"):(ready?ready+" 张可用":"还没有可用的图"),
+        missing?`<a href="${esc(url("refs/needs?v="+ver))}">按剧本逐张补图</a>`:"")
     ].join("");
   }
   let form;
   const mountForm=project=>{
     paintChecks(project);
     if(form?.hasAttribute("aria-busy"))return;
-    const next=makeBoardForm(project, page, {sourceScript:ver, onSaved:updated=>go("board/"+updated.boards.length)});
+    const next=makeBoardForm(project, page, {sourceScript:ver, previous:project.boards[own.at(-1)-1],
+      onSaved:updated=>go("storyboard/"+updated.boards.length)});
     if(form)form.replaceWith(next); else side.append(next);
     form=next;
   };
   mountForm(p);
   return renderReferences(view.querySelector(".studio-prep-refs"), p, {
-    ...page, title:"准备素材", n:0,
-    // Slot changes come back to this page instead of the standalone slot list.
-    go: s => go(s==="refs" ? "board" : s),
-    url: s => url(s==="refs" ? "board" : s),
+    ...page, title:"参考图", n:0,
+    go: s => go(s==="refs" ? "refs?v="+ver : s),
+    url: s => url(s==="refs" ? "refs?v="+ver : s),
     onReferenceUpdate: fn => page.onReferenceUpdate((version, project) => {
       fn(version, project);
       if(project && version===ver)mountForm(project);
@@ -356,11 +356,34 @@ function bindProjectName(p, {post, revision}) {
         const updated=await post("name"+revision(),{name});
         p.name=updated.name;
         p.updated = updated.updated;
-        title.querySelector("h1").textContent=p.name;
+        title.querySelector("h1 a").textContent=p.name;
       } finally {cancel.disabled=false;nameField.readOnly=false;}
     }
     closeRename();
   });
+}
+
+// Another idea gets a project of its own: the copy starts from the song and its
+// ideas, or also carries the current script and its images.
+function copyDialog(p, line) {
+  const dialog = document.createElement("dialog");
+  dialog.className = "studio-copy-dialog";
+  dialog.setAttribute("aria-labelledby", "copy-project-title");
+  const script = line.script && p.scripts[line.script - 1];
+  dialog.innerHTML = `<form method="dialog"><h2 id="copy-project-title">复制为新项目</h2>
+    <p class="muted">在新项目里试另一种想法，这个项目保持原样。</p>
+    <label>新项目名称<input name="name" required maxlength="255"></label>
+    <fieldset><legend>新项目从哪里开始</legend>
+      <label><input type="radio" name="upto" value="song" checked><span><b>歌曲和方案</b><small>带上听感、歌词和已生成的方案，从选方案开始</small></span></label>
+      <label ${script ? "" : "hidden"}><input type="radio" name="upto" value="script"><span><b>当前剧本和参考图</b><small>${script ? "带上「" + esc(scriptTitle(script)) + "」和它的参考图，从改剧本开始" : ""}</small></span></label>
+      <label ${line.board ? "" : "hidden"}><input type="radio" name="upto" value="board"><span><b>剧本、参考图和分镜</b><small>再带上切好的镜头，从分镜开始。已生成的视频留在这个项目里</small></span></label>
+    </fieldset>
+    <div class="v2-tools"><button type="submit" class="primary" value="copy">复制并打开</button><button type="button" class="secondary" data-cancel>取消</button></div>
+    <p role="status"></p></form>`;
+  return dialog;
+}
+async function copyProject(p, name, upto) {
+  return api("projects/" + p.id + "/copy", {name, upto});
 }
 
 export async function open(hash, loadedProject) {
@@ -369,14 +392,14 @@ export async function open(hash, loadedProject) {
   const render = generation;
   if(transport.parentElement!==root.parentElement)root.parentElement.append(transport);
   const current = () => generation === render && location.hash.slice(1) === hash;
-  const [route, query] = hash.split("?");
-  const [,id,rawStep,arg,detail] = route.split("/");
+  const [path0, query] = hash.split("?");
+  const [,id,rawStep,arg,detail] = path0.split("/");
   root.parentElement.classList.toggle("studio-project",!!id);
   const path="projects/"+id;
   root.innerHTML='<p role="status">正在读取…</p>';
   if (!id) return showProjectList(current);
   let syncReferences, arrivingProject;
-  if((rawStep==="refs" && arg!=="needs") || rawStep==="board"){
+  if(rawStep==="refs" && arg!=="needs" || rawStep==="board"){
     receiveReferences=(owner,version,project)=>{
       if(owner!==id || !current())return;
       if(syncReferences)syncReferences(version,project);
@@ -387,44 +410,49 @@ export async function open(hash, loadedProject) {
   if(arrivingProject && arrivingProject.updated>p.updated)p=arrivingProject;
   if (!current()) return;
   const revision = () => "?expected=" + encodeURIComponent(p.updated);
-  const step=rawStep==="refs" || Object.hasOwn(steps,rawStep)?rawStep:"audio";
-  const url=s=>"#mv-studio/"+p.id+"/"+s+(s.startsWith("refs/") && ver && !s.includes("?")?"?v="+ver:"");
-  const go=async s=>{if(!current())return;if(location.hash===url(s))await open(hash);else location.hash=url(s);};
-  const key="mv2-script-"+p.id;
   const params=new URLSearchParams(query);
-  let ver = Math.min(p.scripts.length,Math.max(1,parseInt(params.get("v"),10)||Number(sessionStorage.getItem(key))||p.scripts.length));
-  const lastComplete=p.scripts.findLastIndex(script=>!script.draft)+1;
-  if(step!=="script" && p.scripts[ver-1]?.draft && lastComplete)ver=lastComplete;
+  const tree=projectTree(p);
+  // route: the address segment, which is also the step.
+  const route=Object.hasOwn(stepOf,rawStep)?rawStep:rawStep?"audio":"";
+  const step=stepOf[route];
+  const line=resolveLine(p,tree,route,arg,params);
+  let ver=line.script || 0;
+  const url=s=>"#mv-studio/"+p.id+(s?"/"+s:"")+(s.startsWith("refs/") && ver && !s.includes("?")?"?v="+ver:"");
+  const go=async s=>{if(!current())return;if(location.hash===url(s))await open(hash);else location.hash=url(s);};
+  // Opening the project resumes where it was left, or the first unfinished step.
+  if(!route){
+    const saved=localStorage.getItem("mv2-step-"+id)||"";
+    const [last,number]=saved.split("?")[0].split("/");
+    const status=lineStatus(p,tree,line,new Map());
+    const first=STEPS.find(([key])=>["todo","partial","warn"].includes(status[key].state))?.[0] || "audio";
+    location.replace(url(boardSteps.includes(last) && Number(number)===line.board ? saved
+      : Object.hasOwn(stepOf,last) && status[stepOf[last]].state!=="locked" ? stepRoute(last,line) : stepRoute(first,line)));
+    return;
+  }
+  if(!sameLine(line,p.current)){
+    p.current=line;
+    api(path+"/current",line,"PUT").catch(()=>{});
+  }
+  const key="mv2-script-"+p.id;
   const owner=ver || 1;
-  if(params.has("v") && ver)sessionStorage.setItem(key,ver);
-  const boardKey="mv2-board-"+id;
-  const viewingBoard=step==="board" || step==="review";
-  const boardNumber=Math.max(1,Math.min(p.boards.length,
-    (viewingBoard && parseInt(arg,10)) || Number(sessionStorage.getItem(boardKey)) || p.boards.length));
-  if(viewingBoard && p.boards.length)sessionStorage.setItem(boardKey,boardNumber);
-  const navPath=k=>(p.boards.length && (k==="board" || k==="review"))?k+"/"+boardNumber:k;
+  const boardNumber=line.board || 0;
+  const board=boardNumber && p.boards[boardNumber-1];
   const slotRevision=()=>revision()+"&version="+owner;
-  localStorage.setItem("mv2-step-"+id,hash.split("/").slice(2).join("/")||"audio");
-  const done={
-    audio:!!p.listening,
-    directions:p.direction_batches?.some(b=>b.directions.some(d=>!d.deleted)),
-    script:lastComplete>0,
-    board:p.boards.length>0,
-    review:false,
-  };
+  localStorage.setItem("mv2-step-"+id,hash.split("/").slice(2).join("/"));
+  const progress=new Map();
+  const status=lineStatus(p,tree,line,progress);
   root.innerHTML=`<header class="studio-head">
     <nav class="studio-links" aria-label="位置"><a href="#mv-studio">MV 导演台</a><span aria-hidden="true">/</span></nav>
-    <div class="v2-project-title"><h1>${esc(p.name)}</h1><button type="button" class="icon-button" data-rename title="修改项目名称" aria-label="修改项目名称"><svg aria-hidden="true"><use href="#i-edit"/></svg></button></div>
+    <div class="v2-project-title"><h1><a href="${url("")}" title="回到当前步骤">${esc(p.name)}</a></h1><button type="button" class="icon-button" data-rename title="修改项目名称" aria-label="修改项目名称"><svg aria-hidden="true"><use href="#i-edit"/></svg></button></div>
     <form id="rename-project" hidden><input name="name" aria-label="项目名称" required maxlength="255">${submit("保存")}<button type="button" class="secondary" data-cancel>取消</button><span role="status"></span></form>
-    <nav class="tab-strip v2-steps" aria-label="项目导航">${Object.entries(steps).map(([k,label],i)=>{
-      const here=k===step || (k==="board" && step==="refs");
-      const finished=done[k] && !here;
-      return `<a href="${url(navPath(k))}" data-step="${k}" class="${finished?"done":""}" ${here?'aria-current="page"':""}><span class="studio-step-n" aria-hidden="true">${finished?'<svg><use href="#i-check"/></svg>':i+1}</span><span class="studio-step-label">${label}</span>${finished?'<span class="sr-only">（已完成）</span>':""}</a>`;
-    }).join("")}</nav>
-    <div class="studio-head-tools"></div>
-  </header><section class="v2-body" data-step="${step}"></section>`;
+    <div class="studio-head-tools"><button type="button" class="secondary" data-copy-project><svg aria-hidden="true"><use href="#i-copy"/></svg>复制为新项目</button></div>
+  </header>
+  <nav class="studio-steps" aria-label="制作步骤">${stepsHtml(status,step,line,url)}</nav>
+  <header class="studio-step-head"><div class="studio-step-title"><h2>${stepName[step]}</h2></div><div class="studio-step-actions"></div></header>
+  <section class="v2-body" data-step="${route}"></section>
+  <div class="studio-picker" popover></div>`;
   const head=root.querySelector(".studio-head");
-  head.querySelector(".studio-head-tools").append(transport);
+  head.querySelector(".studio-head-tools").prepend(transport);
   transport.hidden=!p.song;
   if(!transport.hidden){
     const src="/api/mv2/"+path+"/audio";
@@ -435,40 +463,112 @@ export async function open(hash, loadedProject) {
     syncTransport();
   }
   const view=root.querySelector(".v2-body");
+  const stepHead=root.querySelector(".studio-step-head");
+  const stepTitle=stepHead.querySelector(".studio-step-title");
+  const stepActions=stepHead.querySelector(".studio-step-actions");
+  // The step head: one line of context beside the title, 历史 when there are
+  // earlier versions, secondary actions and the one next step on the right.
+  function headline({note, history, also, next, nextLabel, secondary}){
+    if(note)stepTitle.insertAdjacentHTML("beforeend",`<span class="studio-step-note">${esc(note)}</span>`);
+    if(history)stepActions.insertAdjacentHTML("beforeend",`<button type="button" class="secondary studio-history-button" data-history="${history[0]}" aria-haspopup="true"><svg aria-hidden="true"><use href="#i-clock"/></svg>${esc(history[1])}</button>`);
+    if(also)stepActions.insertAdjacentHTML("beforeend",`<a class="secondary" href="${esc(url(also[0]))}">${esc(also[1])}</a>`);
+    if(next)stepActions.insertAdjacentHTML("beforeend",`<a class="${secondary?"secondary":"primary"} studio-step-next" href="${esc(url(next))}">${esc(nextLabel)}<svg aria-hidden="true"><use href="#i-next"/></svg></a>`);
+  }
+  const pickerMenu=root.querySelector(".studio-picker");
+  stepHead.addEventListener("click",event=>{
+    const button=event.target.closest("[data-history]");
+    if(!button)return;
+    pickerMenu.innerHTML=historyItems(button.dataset.history,p,tree,line,url,route);
+    const rect=button.getBoundingClientRect();
+    pickerMenu.style.left=Math.max(8,Math.min(innerWidth-344,rect.right-336))+"px";
+    pickerMenu.style.top=rect.bottom+4+"px";
+    pickerMenu.showPopover();
+  });
+  pickerMenu.addEventListener("click",event=>{
+    const link=event.target.closest("a");
+    if(!link)return;
+    if(link.dataset.direction)sessionStorage.setItem("mv2-direction-reader-"+p.id,link.dataset.direction);
+    pickerMenu.hidePopover();
+  });
+  // 复制为新项目
+  const dialog=copyDialog(p,line);
+  root.append(dialog);
+  const copyForm=dialog.querySelector("form");
+  head.querySelector("[data-copy-project]").onclick=()=>{
+    copyForm.elements.name.value=p.name+" · 副本";
+    copyForm.querySelector("[role=status]").textContent="";
+    dialog.showModal();
+  };
+  dialog.querySelector("[data-cancel]").onclick=()=>dialog.close();
+  copyForm.onsubmit=async event=>{
+    event.preventDefault();
+    const button=copyForm.querySelector("[type=submit]");
+    if(button.disabled)return;
+    button.disabled=true;
+    copyForm.querySelector("[role=status]").textContent="正在复制…";
+    try{
+      const upto=copyForm.elements.upto.value;
+      const copy=await copyProject(p,copyForm.elements.name.value.trim(),upto);
+      dialog.close();
+      location.hash="mv-studio/"+copy.id+"/"+({script:"script",board:"storyboard"}[upto] || "directions");
+    }catch(error){copyForm.querySelector("[role=status]").textContent=error.message;}
+    finally{button.disabled=false;}
+  };
   const post=(suffix,body,method)=>api(path+"/"+suffix,body,method);
   const page = {url, go, current, post, revision, reload: project => open(hash, project)};
-  queues = mountQueues(head, p, viewingBoard ? boardNumber : null, page);
+  queues = mountQueues(head, p, boardSteps.includes(step) ? boardNumber : null, page);
   bindProjectName(p, page);
+  // Shot progress fills in the 拍摄 and 成片 steps once the video jobs are read.
+  let onProgress=()=>{};
+  if(boardNumber)readProgress(p.id,boardNumber).then(known=>{
+    if(!current())return;
+    progress.set(boardNumber,known);
+    root.querySelector(".studio-steps").innerHTML=stepsHtml(lineStatus(p,tree,line,progress),step,line,url);
+    onProgress(known);
+  }).catch(()=>{});
+
+  const script=ver && p.scripts[ver-1];
+  const blocked=(icon,title,text,target,label)=>{view.innerHTML=emptyStep(icon,title,text,target?`<a class="primary" href="${esc(url(target))}">${esc(label)}</a>`:"");};
+  const scriptHistory=p.scripts.length>1 && ["script","历史稿 · "+p.scripts.length];
+
   if (step === "audio") {
+    if(status.audio.state==="done")headline({note:"听感和歌词是方案与剧本的依据", next:"directions", nextLabel:"下一步：方案"});
+    else headline({note:p.song?"生成听感和歌词后，才能出方案":"上传歌曲开始"});
     showAudio(view, p, {post, go, url, current, readProject:()=>api(path)});
     return;
   }
-  const needs = step === "refs" && arg === "needs";
-  const directionsPage=step==="directions" || (step==="script" && arg==="new");
-  const noDirections=!p.direction_batches?.some(batch=>batch.directions.some(d=>!d.deleted));
   const beforeAnalysis=!p.song || !p.listening || p.lyrics_ready===false;
-  if(directionsPage){
-    if(noDirections && beforeAnalysis){
-      view.innerHTML=emptyStep("wand","暂无导演方案","根据歌曲的听感和歌词生成不同的视觉构想，再选一个写成剧本。",nextStepAction(p,url));
-      return;
+  if(step==="directions"){
+    const d=line.direction && tree.direction(line.direction);
+    headline({note:d?"当前剧本按「"+d.title+"」来写":"选一个方案写成剧本",
+      next:line.script && stepRoute("script",line), nextLabel:"下一步：剧本"});
+    const noDirections=!p.direction_batches?.some(batch=>batch.directions.some(d=>!d.deleted));
+    if(noDirections && beforeAnalysis)return blocked("wand","先分析歌曲","方案根据歌曲的听感和歌词来构思。","audio","去歌曲");
+    // One project, one idea: once a script is written, another idea goes to a new project.
+    const writeElsewhere=script && !script.draft ? async direction=>{
+      const copy=await copyProject(p,p.name+" · "+direction.title,"song");
+      await api("projects/"+copy.id+"/script-drafts?expected="+encodeURIComponent(copy.updated),{direction_id:direction.id});
+      startScriptWrite.add(copy.id+"/1");
+      location.hash="mv-studio/"+copy.id+"/script?v=1";
+    } : null;
+    return renderDirections(view,p,{...page,line,writeElsewhere});
+  }
+  if(step==="script"){
+    if(!script){
+      const d=line.direction && tree.direction(line.direction);
+      if(d){
+        headline({note:"方案「"+d.title+"」", history:scriptHistory});
+        sessionStorage.setItem("mv2-direction-reader-"+p.id,d.id);
+        return blocked("doc","这个方案还没有剧本",d.concept || "","directions","去方案页写成剧本");
+      }
+      return blocked("wand","还没有选方案","剧本按选定的方案来写。","directions","去选方案");
     }
-    return renderDirections(view,p,page,Number(params.get("draft")));
+    const d=line.direction && tree.direction(line.direction);
+    headline({note:script.draft?"草稿 · 写成剧本后才能准备参考图":d?"按方案「"+d.title+"」":"", history:scriptHistory,
+      next:!script.draft && "refs?v="+ver, nextLabel:"下一步：参考图"});
+    return renderScript(view, p, ver, {key, needs:false, params, post, go, url, slotRevision, referenceProgress});
   }
-  if((step==="script" || needs) && !ver){
-    view.innerHTML=emptyStep("edit","暂无剧本","选定导演方案后，可以把它写成完整剧本，并查看分段内容和参考图清单。",nextStepAction(p,url));
-    return;
-  }
-  if((step==="board" || step==="review") && !p.boards.length && (!lastComplete || step==="review")){
-    let action=nextStepAction(p,url);
-    if(lastComplete)action=`<a class="primary" href="${esc(url("board"))}">去拍摄</a>`;
-    view.innerHTML=step==="review"
-      ?emptyStep("play","暂无视频可审","分镜生成视频后，可以在这里比较版本、连续播放并下载。",action)
-      :emptyStep("film","暂无分镜","拍摄时会根据选定的剧本和参考图安排镜头，再逐镜生成视频。",action);
-    return;
-  }
-  if (step === "script" || needs) {
-    return renderScript(view, p, ver, {key, needs, params, post, go, url, slotRevision, referenceProgress});
-  }
+  const refsInfo=script && !script.draft ? tree.refs(ver) : null;
   const referencePage = {
     ...page, ver, onReferenceUpdate: fn => { syncReferences=fn; },
     referenceState: number => referenceStates.get([id,ver,number].join("/")),
@@ -476,29 +576,96 @@ export async function open(hash, loadedProject) {
     showSharedImage: (version, number, panel) => showSharedImage(version, number, panel, page),
     readPrompt: id => api("assets/" + id + "/prompt"), readProject: () => api(path)
   };
-  if (step === "board" && !p.boards.length) return showBoardPreparation(view, p, referencePage, ver);
-  if (step === "refs") {
-    return renderReferences(view, p, {
-      ...page, ver, onReferenceUpdate: fn => { syncReferences=fn; },
-      referenceState: number => referenceStates.get([id,ver,number].join("/")),
-      n: Number(arg), detail, boardNumber, slotRevision,
-      showSharedImage: (version, number, panel) => showSharedImage(version, number, panel, page),
-      readPrompt: id => api("assets/" + id + "/prompt"), readProject: () => api(path)
-    });
+  if(step==="refs"){
+    if(!refsInfo)return blocked("doc","先完成剧本","参考图的清单来自剧本。剧本写成后，这里会列出需要的人物、场景和道具。",stepRoute("script",line),"去剧本");
+    if(arg==="needs"){
+      headline({note:"按剧本清单逐张补图"});
+      return renderScript(view, p, ver, {key, needs:true, params, post, go, url, slotRevision, referenceProgress});
+    }
+    if(arg){
+      // Slot pages return to the list they were opened from.
+      const fromNeeds=params.get("from")==="script";
+      const home=fromNeeds?"refs/needs?v="+ver:"refs?v="+ver;
+      return renderReferences(view, p, {
+        ...referencePage, n: Number(arg), detail,
+        go: s => go(s==="refs" ? home : s),
+        url: s => url(s==="refs" ? home : s),
+        backLabel: fromNeeds ? "‹ 返回按剧本补图" : "‹ 返回参考图"
+      });
+    }
+    headline({note:refsInfo.needed?refsInfo.ready+" / "+refsInfo.needed+" 张"+(refsInfo.missing?" · 还缺 "+refsInfo.missing+" 张":" · 都已就绪"):refsInfo.usable+" 张",
+      next:boardNumber && "storyboard/"+boardNumber, nextLabel:"去分镜", secondary:true});
+    if(script.source && !refsInfo.usable)view.insertAdjacentHTML("beforebegin",`<p class="studio-line-note"><svg aria-hidden="true"><use href="#i-doc"/></svg>这是重写的新一稿，参考图按这一稿的清单重新准备。之前的稿子和它的图在剧本的「历史稿」里。</p>`);
+    return showBoardPreparation(view, p, referencePage, ver, tree.boardsOf);
   }
-
+  // 分镜, 拍摄 and 成片 all work on the current shot list.
+  if(!board){
+    if(!refsInfo)return blocked("doc","先完成剧本","分镜按剧本和参考图来切。",stepRoute(line.script?"script":"directions",line),line.script?"去剧本":"去选方案");
+    if(!refsInfo.usable)return blocked("image","先准备参考图","至少有一张参考图，才能切分镜头。","refs?v="+ver,"去参考图");
+    return blocked("film","还没有切分镜头",route==="storyboard" ? "在「参考图」里选好要用的图，按剧本把整首歌切成镜头。"
+      : stepName[step]+"要先有分镜。在「参考图」里选好要用的图，按剧本把整首歌切成镜头。","refs?v="+ver,"去参考图切镜");
+  }
+  const own=tree.boardsOf(board.script);
+  if(route!=="review" && Object.hasOwn(board,"script_changes")){
+    const changes=board.script_changes;
+    const shots=changes ? board.clips.flatMap((clip,i)=>(clip.section_numbers || [clip.section]).some(n=>changes.includes(n))?[i+1]:[]) : [];
+    const note=document.createElement("p");
+    note.className="studio-line-note is-warn";
+    note.innerHTML=changes
+      ? `<svg aria-hidden="true"><use href="#i-alert"/></svg><span>切镜之后剧本改过第 ${changes.join("、")} 段，影响镜头 ${shots.map(n=>pad2(n)).join("、") || "（无）"}。可以只按新剧本重写这几镜的描述，已生成的视频不会删除。</span>
+        ${shots.length?'<button type="button" class="primary" data-rewrite-shots>重写这几镜</button>':""}<button type="button" class="secondary" data-keep-shots>保持不变</button>`
+      : `<svg aria-hidden="true"><use href="#i-alert"/></svg><span>剧本的段落或时间改过，这次切镜对不上新剧本了。可以重新切镜，旧的分镜会留在切镜历史里。</span>
+        <a class="primary" href="${esc(url("refs?v="+board.script))}">重新切镜</a><button type="button" class="secondary" data-keep-shots>保持不变</button>`;
+    stepHead.after(note);
+    const status=document.createElement("span");
+    status.setAttribute("role","status");
+    note.querySelector("span").append(" ",status);
+    note.querySelector("[data-keep-shots]").onclick=async()=>{
+      await post("boards/"+boardNumber+"/script-changes/clear"+revision(),{});
+      if(current())await open(hash);
+    };
+    const rewrite=note.querySelector("[data-rewrite-shots]");
+    if(rewrite)rewrite.onclick=async()=>{
+      for(const button of note.querySelectorAll("button"))button.disabled=true;
+      try{
+        for(const [k,n] of shots.entries()){
+          status.textContent="正在重写镜 "+pad2(n)+"（"+(k+1)+"/"+shots.length+"）…";
+          const {prompt}=await post("boards/"+boardNumber+"/shots/"+n+"/rewrite",{prompt:board.clips[n-1].prompt,requirements:"剧本对应段落已修改：按新的段落内容改写本镜，保持时长、图片编号和前后镜头的衔接。"});
+          const saved=await post("boards/"+boardNumber+"/shots/"+n+"/edit"+revision(),{prompt});
+          p.updated=saved.updated;
+        }
+        await post("boards/"+boardNumber+"/script-changes/clear"+revision(),{});
+        if(current())await open(hash);
+      }catch(error){
+        status.textContent=error.message;
+        for(const button of note.querySelectorAll("button"))button.disabled=false;
+      }
+    };
+  }
+  const boardHistory=own.length>1 && ["board","切镜历史 · "+own.length];
+  const shotsNote=board.clips.length+" 镜 · 单镜 ≤ "+board.max_shot+" 秒";
+  if(route==="review")headline({note:board.clips.length+" 镜"});
+  else if(route==="board")headline({note:shotsNote, next:"review/"+boardNumber, nextLabel:"下一步：成片"});
+  // 重新切镜 sits at the end of 切镜历史; with no history yet it gets its own link.
+  else headline({note:shotsNote, history:boardHistory, also:!boardHistory && ["refs?v="+board.script,"重新切镜"],
+    next:"board/"+boardNumber, nextLabel:"下一步：拍摄"});
+  if(route==="storyboard"){
+    const storyboard=showStoryboard(view, p, tree, boardNumber, page);
+    onProgress=known=>storyboard.progress(known);
+    return;
+  }
   function selectShot(v, i) {
     if(i<0 || !current())return;
-    const next=step+"/"+v+"/"+(i+1);
+    const next=route+"/"+v+"/"+(i+1);
     hash=url(next).slice(1)+(query?"?"+query:"");
     history.replaceState(history.state,"","#"+hash);
-    for(const k of ["board","review"])root.querySelector(`[data-step="${k}"]`).href=url(k+"/"+v+"/"+(i+1));
+    root.querySelector('[data-step-link="board"]').href=url("board/"+v+"/"+(i+1));
     localStorage.setItem("mv2-step-"+id,next);
   }
-  return renderBoard(view, p, page, {
-    step, v: arg ? Number(arg) : boardNumber, ver,
-    referenceNumber: detail === "ref" ? Number(route.split("/")[5]) : undefined,
-    initialShot: detail ? Number(detail) - 1 : undefined, queueRequested: params.get("queue") === "1",
+  return renderBoard(view, p, {...page, stepActions}, {
+    step: route, v: boardNumber, ver,
+    referenceNumber: detail === "ref" ? Number(path0.split("/")[5]) : undefined,
+    initialShot: detail && detail !== "ref" ? Number(detail) - 1 : undefined, queueRequested: params.get("queue") === "1",
     queueShelf: queues.element, showQueue: queues.show, transport, onSelect: selectShot
   });
 }

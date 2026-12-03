@@ -1,8 +1,6 @@
 // 审片 delivery panel: export the whole board in shot order (choosing upscaled
 // or original takes, and how to fill shots without footage) and check every
 // junction between neighbouring shots.
-const pad = i => String(i + 1).padStart(2, "0");
-
 function takeOf(card, clip) {
   if (card?.dataset.hasVideo !== "true") return null;
   const history = card.querySelector("[data-history]");
@@ -66,9 +64,9 @@ export function mountDelivery(desk, p, v, snapshot, {url}, signal) {
     joins.innerHTML = clips.slice(0, -1).map((clip, i) => {
       const a = list[i], b = list[i + 1];
       const [state, text] = a && b ? ["ok", "两镜都有成片"] : !a && !b ? ["missing", "两镜都缺片"]
-        : ["half", "镜 " + pad(a ? i + 1 : i) + " 缺片"];
+        : ["half", "镜 " + shotNumber(a ? i + 1 : i) + " 缺片"];
       return `<div class="studio-join" data-state="${state}"><span class="studio-join-dot" aria-hidden="true"></span>
-        <button type="button" class="text-button" data-join-shot="${i + 1}" title="选中镜 ${pad(i + 1)}"><b>${pad(i)} → ${pad(i + 1)}</b><small>${text} · ${time(clip.end)}</small></button>
+        <button type="button" class="text-button" data-join-shot="${i + 1}" title="选中镜 ${shotNumber(i + 1)}"><b>${shotNumber(i)} → ${shotNumber(i + 1)}</b><small>${text} · ${time(clip.end)}</small></button>
         ${a && b ? `<button type="button" class="secondary" data-join-preview="${i}">预览</button>`
           : `<a href="${url("board/" + v + "/" + ((a ? i + 1 : i) + 1))}">去拍摄</a>`}</div>`;
     }).join("");
@@ -105,7 +103,7 @@ export function mountDelivery(desk, p, v, snapshot, {url}, signal) {
   async function previewJoin(i) {
     const list = takes();
     if (!list[i] || !list[i + 1]) return;
-    dialog.querySelector("h2").textContent = "接点预览 · 镜 " + pad(i) + " → " + pad(i + 1);
+    dialog.querySelector("h2").textContent = "接点预览 · 镜 " + shotNumber(i) + " → " + shotNumber(i + 1);
     const message = dialog.querySelector("[role=status]");
     message.textContent = "正在准备接点视频…";
     player.hidden = true;

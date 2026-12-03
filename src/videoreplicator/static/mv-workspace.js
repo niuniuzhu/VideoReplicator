@@ -1,7 +1,6 @@
 import {BARS, peakPath, readPeaks} from "./mv2-wave.js";
 
 const get = id => document.getElementById("mv-" + id);
-const clock = seconds => String(Math.floor(seconds / 60)).padStart(2, "0") + ":" + String(Math.floor(seconds % 60)).padStart(2, "0");
 const marks = {
   ready:'<path fill="currentColor" stroke="none" d="M6 3l14 9-14 9z"/>',
   idle:'<circle cx="12" cy="12" r="8"/>', queued:'<use href="#i-clock"/>',
@@ -341,7 +340,7 @@ export function createWorkspace(board, cards, studio) {
           row.removeAttribute("data-reference");
         }
       };
-      row.firstElementChild.textContent = String(index + 1).padStart(2,"0");
+      row.firstElementChild.textContent = shotNumber(index);
       const clip = board.clips[index];
       const opening = clip.plan?.opening || clip.plan?.action || clip.plan?.reason || clip.prompt || "";
       const description = opening.trim().split(/[，。；;\n]/u, 1)[0] || "参考图 " + clip.picture;
@@ -389,10 +388,10 @@ export function createWorkspace(board, cards, studio) {
         const sourceNumbers=sectionNumbers.filter(n=>board.sections?.[n-1]);
         const sectionUrl=n=>studio.scriptUrl+"&section="+n;
         const audition=card.querySelector("[data-audition]");
-        audition.className="secondary";
-        audition.textContent="试听本镜原曲";
-        actions.prepend(audition);
         if(studio.review){
+          audition.className="secondary";
+          audition.textContent="试听本镜原曲";
+          actions.prepend(audition);
           const shoot=document.createElement("a");
           shoot.href=studio.shotUrl(index);
           shoot.textContent="去拍摄第 "+(index+1)+" 镜 ›";
@@ -408,15 +407,16 @@ export function createWorkspace(board, cards, studio) {
           subline.className="studio-shot-time";
           const duration=heading.querySelector(".mv-shot-duration");
           duration.prepend(formatClipTime(clip.start)+" – "+formatClipTime(clip.end)+" · ");
-          audition.textContent="试听本镜";
-          subline.append(duration,audition);
+          if (clip.plan?.entry) duration.append(" · " + clip.plan.entry);
+          audition.remove();
+          subline.append(duration);
           heading.append(subline);
           heading.querySelector(".mv-shot-actions").append(card.querySelector("[data-generate]"));
 
           const source=card.querySelector(":scope > details.mv-metadata:not([data-task-details])");
-          const notes=document.createElement("section");
+          const notes=document.createElement("details");
           notes.className="studio-inspector";
-          notes.innerHTML=`<h4>规划备注</h4>
+          notes.innerHTML=`<summary>规划备注</summary>
             ${clip.plan?.continuity?`<p><strong>衔接要求</strong><br>${esc(clip.plan.continuity)}</p>`:""}
             <p data-original-ref hidden>原始主参考 · <a href="${esc(studio.refUrl(clip.picture))}">${esc(studio.refs[clip.picture-1]?.name || "参考图 "+clip.picture)}</a></p>`;
           if(source){

@@ -4,7 +4,7 @@ function formatClipTime(value) {
   const seconds = Math.floor(centiseconds / 100) % 60;
   const fraction = centiseconds % 100;
   const suffix = fraction ? "." + String(fraction).padStart(2, "0").replace(/0$/, "") : "";
-  return String(minutes).padStart(2, "0") + ":" + String(seconds).padStart(2, "0") + suffix;
+  return pad2(minutes) + ":" + pad2(seconds) + suffix;
 }
 const mediaVolumeKey = "vr-media-volume";
 let mediaVolume = {level:1, muted:false};
@@ -631,7 +631,7 @@ function showClipSequence(ids, initial, title = "分镜", histories = [], storag
   download.addEventListener("click", async () => {
     const selected = mediaRange(start, end);
     const link = document.createElement("a");
-    const number = i => String(i + 1).padStart(2, "0");
+    const number = shotNumber;
     link.download = title + "_片段" + number(start) + (end > start ? "-" + number(end) : "") + ".mp4";
     if (selected.length === 1) {
       link.href = url(start).split("?")[0];

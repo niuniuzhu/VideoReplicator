@@ -48,18 +48,28 @@
     let tries = 0;
     const look = () => {
       if (token !== watching || tries++ > 30) return;
-      const heading = mv ? document.querySelector("#mv2-view .v2-project-title h1") : document.getElementById("detail-title");
+      const heading = mv ? document.querySelector("#mv2-view .v2-project-title h1 a") : document.getElementById("detail-title");
       const name = heading?.textContent.trim();
       // The previous page's title can linger until the new page renders.
-      const ready = name && (mv ? !!document.querySelector("#mv2-view .v2-steps a")?.hash.includes(mv[1])
+      const ready = name && (mv ? !!document.querySelector("#mv2-view .v2-project-title h1 a")?.hash.includes(mv[1])
         : !document.getElementById("detail-view").hidden && name !== "视频分析");
       if (ready) remember(mv ? "mv" : "video", mv ? mv[1] : decodeURIComponent(video[1]), name);
       else setTimeout(look, 300);
     };
     look();
   }
+  // Deleted MV projects drop out of the list instead of leaving dead links.
+  async function pruneRecent() {
+    try {
+      const ids = new Set((await (await fetch("/api/mv2/projects")).json()).map(row => row.id));
+      const items = readRecent(), kept = items.filter(item => item.kind !== "mv" || ids.has(item.id));
+      if (kept.length !== items.length) { localStorage.setItem(RECENT, JSON.stringify(kept)); paintRecent(); }
+    } catch { /* Keep the list as it is. */ }
+  }
+  window.addEventListener("hashchange", () => { if (location.hash === "#mv-studio") pruneRecent(); });
   window.addEventListener("hashchange", watchVisit);
   watchVisit();
+  pruneRecent();
 
   /* ───── 任务队列 ───── */
   const foot = sidebar.querySelector(".side-foot");
@@ -86,8 +96,7 @@
   const KINDS = {video_generation: "视频生成", analyze: "视频分析", import: "导入视频", asset: "资产生图",
     rewrite: "改写故事", story: "生成故事", mv2_directions: "导演方案"};
   let data = {active: [], failed: [], counts: {active: 0, failed: 0}}, projects = null, projectsRead = 0, timer;
-  const pad = n => String(n).padStart(2, "0");
-  const clock = iso => { const d = new Date(iso); return isNaN(d) ? "" : pad(d.getHours()) + ":" + pad(d.getMinutes()); };
+  const clock = iso => { const d = new Date(iso); return isNaN(d) ? "" : pad2(d.getHours()) + ":" + pad2(d.getMinutes()); };
 
   async function projectNames() {
     if (projects && Date.now() - projectsRead < 60000) return projects;
@@ -102,7 +111,7 @@
     const t = job.target || {}, kind = t.upscale_of ? "超分" : KINDS[job.kind] || job.kind;
     const mv2 = t.mv_record_id?.startsWith("mv2_") ? t.mv_record_id.slice(4) : null;
     const pid = mv2 || t.project_id;
-    const shot = Number.isInteger(t.clip_index) ? "镜 " + pad(t.clip_index + 1) : "";
+    const shot = Number.isInteger(t.clip_index) ? "镜 " + shotNumber(t.clip_index) : "";
     let title = kind, href = callsHref("job_id", job.id);
     if (pid) {
       const name = projects?.[pid] || "MV 项目";

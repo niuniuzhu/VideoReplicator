@@ -4,7 +4,6 @@ import {scriptSlots} from "./mv2-script.js";
 // The shooting page's material bin: the board version's shared reference images
 // (Picture 1…N) beside the timeline. Choosing one swaps the viewer and the
 // inspector to that material; choosing a shot swaps them back.
-const pad = i => String(i + 1).padStart(2, "0");
 const typeOf = ref => [ref.subject_type || ref.category, ref.layout].filter(Boolean).join(" · ");
 
 function picturesOf(clip) {
@@ -39,8 +38,7 @@ export function mountMaterials(desk, p, board, v, snapshot, {url}, signal) {
   bin.innerHTML = `<header><h2>素材</h2><span>${refs.length}</span>
       <button type="button" class="icon-button" popovertarget="studio-bin-menu" aria-label="素材操作" title="素材操作"><svg aria-hidden="true"><use href="#i-more"/></svg></button></header>
     <div id="studio-bin-menu" popover class="studio-bin-menu">
-      ${link(url("refs?v=" + board.script), "管理素材槽位")}${needs ? link(url("refs/needs?v=" + board.script), "按剧本补图 · 剧本 V" + board.script) : ""}
-      <button type="button" data-material-new-board>用最新素材生成新版分镜</button></div>
+      ${link(url("refs?v=" + board.script), "参考图 · 重新切镜")}${needs ? link(url("refs/needs?v=" + board.script), "按剧本补图") : ""}</div>
     <p class="studio-bin-hint" aria-live="polite"></p>
     <div class="studio-bin-list">${refs.map((ref, i) => `<button type="button" class="studio-bin-item" data-material="${i + 1}" aria-pressed="false" title="图 ${i + 1} · ${esc(ref.name)}">
       <span class="studio-bin-thumb"><img alt="" data-material-image="${i + 1}"><b>${i + 1}</b><em hidden>主</em></span>
@@ -114,7 +112,7 @@ export function mountMaterials(desk, p, board, v, snapshot, {url}, signal) {
     }
     bin.querySelector(".studio-bin-hint").textContent = open
       ? "用在 " + usesOf(open).length + " 个镜头"
-      : clip ? "镜 " + pad(shot) + " 用到 " + used.length + " 张" : "";
+      : clip ? "镜 " + shotNumber(shot) + " 用到 " + used.length + " 张" : "";
   }
 
   function showMaterial(n, trigger, focus = true) {
@@ -124,7 +122,7 @@ export function mountMaterials(desk, p, board, v, snapshot, {url}, signal) {
     const slot = slotOf(ref);
     material.innerHTML = `<div class="studio-stage"><img data-stage-image data-material-image="${n}" alt="${esc(ref.name)}"></div>
       <div class="studio-shot-panel">
-        <button type="button" class="text-button studio-material-back" data-material-back><svg aria-hidden="true"><use href="#i-back"/></svg>返回镜 ${pad(shot)}</button>
+        <button type="button" class="text-button studio-material-back" data-material-back><svg aria-hidden="true"><use href="#i-back"/></svg>返回镜 ${shotNumber(shot)}</button>
         <header><h3>${esc(ref.name)}</h3><p class="muted">图 ${n} · ${esc(typeOf(ref) || "参考图")}${ref.aspect_ratio ? " · " + esc(ref.aspect_ratio) : ""}</p></header>
         <div class="v2-tools"><button type="button" class="secondary" data-material-replace ${api ? "" : "disabled"}><svg aria-hidden="true"><use href="#i-refresh"/></svg>替换本版共用图</button>
           ${link(url((slot >= 0 ? "refs/" + (slot + 1) : "refs") + "?v=" + board.script), slot >= 0 ? "到槽位 " + (slot + 1) + " 重新生成 ›" : "管理素材槽位 ›")}</div>
@@ -134,7 +132,7 @@ export function mountMaterials(desk, p, board, v, snapshot, {url}, signal) {
           <div class="v2-tools" data-material-restore-bar hidden><button type="button" class="secondary" data-material-restore>恢复这张为本版共用图</button><span role="status"></span></div></section>` : ""}
         <section><h4>用到这张的镜头 · ${uses.length}</h4><p class="muted">这些镜头生成时都会带上这张共用图，替换后需要重新生成视频；已换成本镜专用图或移除此图的镜头不受影响。</p>
           <div class="studio-material-uses">${uses.map(({clip, i}) => `<button type="button" data-material-shot="${i}">
-            <img alt="" data-shot-material="${i}/${clip.picture}"><span><b>镜 ${pad(i)}</b> ${esc(desk.querySelectorAll(".mv-directory nav button")[i]?.dataset.description || "")}
+            <img alt="" data-shot-material="${i}/${clip.picture}"><span><b>镜 ${shotNumber(i)}</b> ${esc(desk.querySelectorAll(".mv-directory nav button")[i]?.dataset.description || "")}
             <small>${time(clip.start)} – ${time(clip.end)}</small></span>${clip.picture === n ? '<span class="badge">主参考</span>' : ""}</button>`).join("") || '<p class="muted">本版没有镜头用到这张图。</p>'}</div></section>
         ${prompt ? `<section><h4>生图提示词</h4><p class="v2-prose">${esc(prompt)}</p>${framing ? `<details><summary>构图要求</summary><p class="v2-prose">${esc(framing)}</p></details>` : ""}</section>` : ""}
       </div>`;
@@ -216,14 +214,14 @@ export function mountMaterials(desk, p, board, v, snapshot, {url}, signal) {
   signal.addEventListener("abort", () => prompts.disconnect());
 
   desk.addEventListener("click", event => {
-    const target = event.target.closest("button[data-material],[data-material-back],[data-material-shot],[data-material-replace],[data-material-version],[data-material-restore],[data-material-new-board],.mv-directory nav button");
+    const target = event.target.closest("button[data-material],[data-material-back],[data-material-shot],[data-material-replace],[data-material-version],[data-material-restore],.mv-directory nav button");
     if (!target || !desk.contains(target)) return;
     if (target.matches(".mv-directory nav button")) closeMaterial(false);
     else if (target.hasAttribute("data-material-back")) closeMaterial(true);
     else if (target.hasAttribute("data-material-replace")) api?.replaceShared(open, target);
     else if (target.dataset.materialVersion) viewVersion(target);
     else if (target.hasAttribute("data-material-restore")) restore(target);
-    else if (target.hasAttribute("data-material-new-board")) { menu.hidePopover(); document.querySelector("[data-board-drawer]")?.click(); }
+
     else if (target.dataset.materialShot) {
       closeMaterial(false);
       desk.querySelectorAll(".mv-directory nav button")[Number(target.dataset.materialShot)]?.click();

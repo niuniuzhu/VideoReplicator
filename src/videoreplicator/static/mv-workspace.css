@@ -56,8 +56,7 @@
 #mv-output > article[hidden],
 #mv-output article:not([data-has-video=true]) :is(.mv-view-modes,.mv-preview-version),
 #mv-output article[data-sequencing] :is(.mv-preview-version,.mv-history-actions,.mv-result-info),
-.mv-directory nav button[hidden],
-.mv-workspace-page #mv-back-to-shots, .mv-workspace-page #mv-output [data-video-preview],
+.mv-directory nav button[hidden], .mv-workspace-page #mv-output [data-video-preview],
 .mv-workspace-page #mv-output article:not([data-has-video=true]) .mv-desk-player,
 .mv-workspace-page #mv-output article[data-sequencing] .mv-desk-player,
 .mv-workspace-page #mv-output article[data-has-video=true]:not(:has(.studio-inline-prompt,[data-prompt-disclosure][aria-expanded=true])) .mv-desk-excerpt { display:none; }

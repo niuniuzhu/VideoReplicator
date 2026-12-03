@@ -25,6 +25,16 @@ const esc = (v) =>
 const time = (v) =>
   `${Math.floor(v / 60)}:${String(Math.floor(v % 60)).padStart(2, "0")}`;
 
+// Two-digit numbers: pad2 for a count that already starts at 1, shotNumber for a 0-based shot index.
+const pad2 = (n) => String(n).padStart(2, "0");
+const shotNumber = (index) => pad2(index + 1);
+
+// mm:ss song position; missing or negative times show as 00:00.
+const clock = (seconds) => {
+  const s = Math.max(0, seconds || 0);
+  return pad2(Math.floor(s / 60)) + ":" + pad2(Math.floor(s % 60));
+};
+
 function readFileDataURL(file, errorMessage = "文件读取失败") {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
