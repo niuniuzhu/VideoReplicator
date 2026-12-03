@@ -1,5 +1,5 @@
 import {readBatchProgress} from "./mv-batch.js";
-// Queue badges belong to the project page, including when review moves them into settings.
+// Queue badges belong to the project page, under its head on every step.
 export function mountQueues(nav, project, displayedVersion, {url, current}) {
   const element = document.createElement("div");
   element.className = "studio-queues v2-tools";

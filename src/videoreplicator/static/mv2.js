@@ -58,10 +58,12 @@ function leaveProjectPage() {
   leaveBoard();
 }
 
+// One sound at a time: a take playing pauses the song and the song pauses takes.
+// The 成片 monitor's muted takes follow the song, so they are left alone.
 document.addEventListener("play", event => {
-  if (transport.hidden) return;
+  if (transport.hidden || event.target.matches?.("[data-follows-track]")) return;
   if (event.target !== track && event.target instanceof HTMLMediaElement) track.pause();
-  if (event.target === track) document.querySelectorAll("#mv2-video-workspace video").forEach(video=>video.pause());
+  if (event.target === track) document.querySelectorAll("#mv2-video-workspace video:not([data-follows-track])").forEach(video=>video.pause());
 }, true);
 document.addEventListener("mv2-leave-workspace", () => {
   if (!location.hash.startsWith("#mv-studio/"+transport.dataset.project+"/")) {
@@ -685,6 +687,6 @@ export async function open(hash, loadedProject) {
     step: route, v: boardNumber, ver,
     referenceNumber: detail === "ref" ? Number(path0.split("/")[5]) : undefined,
     initialShot: detail && detail !== "ref" ? Number(detail) - 1 : undefined, queueRequested: params.get("queue") === "1",
-    queueShelf: queues.element, showQueue: queues.show, transport, onSelect: selectShot
+    showQueue: queues.show, onSelect: selectShot
   });
 }

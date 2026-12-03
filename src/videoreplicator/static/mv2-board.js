@@ -5,6 +5,8 @@ import {openBatch} from "./mv-batch.js";
 import {mountMaterials} from "./mv2-materials.js";
 import {mountShotTransport} from "./mv2-transport.js";
 import {mountDelivery} from "./mv2-delivery.js";
+import {mountProgram} from "./mv2-program.js";
+import {mountTakeStrips} from "./mv2-takes.js";
 
 let videoOwner = null;
 const videoTasks = createMVTasks(() => videoOwner, async () => {});
@@ -21,6 +23,7 @@ function removeMaterials() {
   desk?.querySelector(":scope > .studio-bin")?.remove();
   desk?.querySelector(":scope > .studio-material")?.remove();
   desk?.querySelector(":scope > .studio-delivery-panel")?.remove();
+  desk?.querySelector(":scope > .studio-program")?.remove();
   if (desk) delete desk.dataset.material;
 }
 
@@ -51,7 +54,7 @@ async function showBoardReference(view, board, v, number, page) {
   await showSharedImage(v, number, panel, page);
 }
 
-function bindBoardHeader(view, p, board, v, step, page, queueShelf, transport) {
+function bindBoardHeader(view, p, board, v, step, page) {
   const {url, go} = page;
   view.innerHTML=`<header class="v2-tools v2-board-head">
     <button type="button" class="secondary" data-batch disabled>批量生成视频</button>
@@ -62,12 +65,9 @@ function bindBoardHeader(view, p, board, v, step, page, queueShelf, transport) {
     <div class="v2-grid">${board.refs.map((r,j)=>`<figure><a href="${url("board/"+v+"/ref/"+(j+1))}">${img(r.asset)}</a><figcaption>参考图 ${j+1} · ${esc(r.name)}</figcaption></figure>`).join("")}</div></details></div></details></header>
     <p role="status">正在读取分镜工作区…</p>`;
   const head=view.querySelector(".v2-board-head");
-  if(step==="review"){
-    const settings=head.querySelector(".studio-board-options");
-    settings.querySelector("summary").textContent="制作设置";
-    settings.querySelector(".v2-tools").prepend(head.querySelector("[data-batch]"));
-    settings.append(queueShelf);
-  }else head.querySelector(".studio-board-options").remove();
+  // 成片 changes no shot: generation, batch and its queue belong to 拍摄.
+  if(step==="review")head.replaceChildren();
+  else head.querySelector(".studio-board-options").remove();
   // The shooting tools sit in the step head, before its next step.
   if(page.stepActions){
     page.stepActions.prepend(...head.children);
@@ -77,8 +77,26 @@ function bindBoardHeader(view, p, board, v, step, page, queueShelf, transport) {
 
 }
 
+// While shots are missing, generating stays the primary action; 下一步：成片 turns
+// primary once every shot has footage.
+function emphasizeNext(desk, actions, signal) {
+  const next = actions?.querySelector(".studio-step-next");
+  const output = desk.querySelector("#mv-output");
+  if (!next || !output) return;
+  const paint = () => {
+    const cards = output.querySelectorAll(":scope > article");
+    const done = cards.length && [...cards].every(card => card.dataset.hasVideo === "true");
+    next.classList.toggle("primary", !!done);
+    next.classList.toggle("secondary", !done);
+  };
+  const observer = new MutationObserver(paint);
+  observer.observe(output, {subtree: true, attributes: true, attributeFilter: ["data-has-video"]});
+  signal.addEventListener("abort", () => observer.disconnect());
+  paint();
+}
+
 export async function renderBoard(view, p, page, {step, v, ver, referenceNumber, initialShot,
-  queueRequested, queueShelf, showQueue, transport, onSelect}) {
+  queueRequested, showQueue, onSelect}) {
   const {url, current, go, post, reload} = page;
   videoHost.toggleAttribute("data-review", step === "review");
   const board = p.boards[v - 1];
@@ -87,7 +105,7 @@ export async function renderBoard(view, p, page, {step, v, ver, referenceNumber,
   if (board.refs[referenceNumber - 1]) {
     return showBoardReference(view, board, v, referenceNumber, page);
   }
-  const tools=bindBoardHeader(view, p, board, v, step, page, queueShelf, transport);
+  const tools=bindBoardHeader(view, p, board, v, step, page);
   const status=view.querySelector(":scope > p[role=status]");
   try {
     const record=await post("boards/"+v+"/workspace",{});
@@ -97,7 +115,7 @@ export async function renderBoard(view, p, page, {step, v, ver, referenceNumber,
     videoHost.hidden=result.hidden=false;
     videoTasks.reset();
     removeMaterials();
-    let materials, materialApi, shotBar, delivery, shot = initialShot ?? 0;
+    let materials, materialApi, shotBar, delivery, program, shot = initialShot ?? 0;
     displayBoard({...record.snapshot,script_version:board.script,record_id:record.id,number:v}, {
       tasks:videoTasks,currentOwner:()=>videoOwner,nameBusy:()=>false,
       refreshRecords:async()=>{},syncImages:()=>{}, projectTitle:p.name,
@@ -107,28 +125,35 @@ export async function renderBoard(view, p, page, {step, v, ver, referenceNumber,
         isCurrent: current, review:step==="review", refs:board.refs,
         shotUrl:i=>url("board/"+v+"/"+(i+1)),
         refUrl:n=>url("board/"+v+"/ref/"+n),
-        scriptUrl:url("script?v="+board.script),
         lyrics:p.lyric_ranges || [],
         songUrl:p.song ? "/api/mv2/projects/"+p.id+"/audio" : "",
         duration:p.song?.duration || 0,
         onSelect: i => { shot = i; materials?.shot(i); shotBar?.shot(i); onSelect(v, i); },
         connect: api => { materialApi = api; materials?.connect(api); },
-        onSnapshot: snapshot => { materials?.snapshot(snapshot); delivery?.snapshot(snapshot); }
+        onSnapshot: snapshot => { materials?.snapshot(snapshot); delivery?.snapshot(snapshot); program?.snapshot(snapshot); }
       }
     });
     mounted=new AbortController();
-    if(step==="review")delivery=mountDelivery(result.querySelector(".mv-desk"), p, v, record.snapshot, page, mounted.signal);
-    else{
-      materials=mountMaterials(result.querySelector(".mv-desk"), p, board, v, record.snapshot, page, mounted.signal);
+    const desk=result.querySelector(".mv-desk");
+    if(step==="review"){
+      delivery=mountDelivery(desk, p, v, record.snapshot, page, mounted.signal, () => program?.refresh());
+      program=mountProgram(desk, {clips:record.snapshot.clips, total:Math.max(p.song?.duration || 0, record.snapshot.clips.at(-1)?.end || 0),
+        hasSong:!!p.song, initialShot, onShot:i => onSelect(v, i)}, delivery, mounted.signal);
+    }else{
+      materials=mountMaterials(desk, p, board, v, record.snapshot, page, mounted.signal);
       materials.shot(shot);
       if(materialApi)materials.connect(materialApi);
-      shotBar=mountShotTransport(result.querySelector(".mv-desk"), record.snapshot.clips, mounted.signal);
+      shotBar=mountShotTransport(desk, record.snapshot.clips, mounted.signal);
       shotBar.shot(shot);
+      mountTakeStrips(desk, {recordId:record.id, clips:record.snapshot.clips, images:record.snapshot.images}, mounted.signal);
+      emphasizeNext(desk, page.stepActions, mounted.signal);
     }
     const batch=tools.querySelector("[data-batch]");
-    batch.disabled=false;
-    batch.onclick=()=>openBatch(record.id,v,record.snapshot.clips,batch,data=>showQueue(v,data));
-    if(queueRequested)batch.click();
+    if(batch){
+      batch.disabled=false;
+      batch.onclick=()=>openBatch(record.id,v,record.snapshot.clips,batch,data=>showQueue(v,data));
+      if(queueRequested)batch.click();
+    }
     status.remove();
   } catch(error) {
     if(!current())return;

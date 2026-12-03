@@ -2349,10 +2349,13 @@ async function main() {
     assert.equal(await evaluate("document.querySelector('.activity-row a').hash"), '#mv-studio/script_fixture/board/1/1');
     await evaluate("document.querySelector('#activity-drawer [data-close]').click()");
     jobActivity = {active:[], failed:[], counts:{active:0, failed:0}};
-    // 审片 shows whole-board export settings and a junction for every neighbouring pair.
+    // 成片 plays the whole cut in a program monitor; the delivery column exports, and the
+    // timeline marks every junction. It has no generation entry: that stays in 拍摄.
     await evaluate("location.hash='mv-studio/script_fixture/review/1/1'");
-    await until("document.querySelector('.studio-delivery-panel .studio-joins')");
-    assert.equal(await evaluate("document.querySelectorAll('.studio-join').length"), mvVersions[0].clips.length - 1);
+    await until("document.querySelector('.studio-delivery-panel .studio-joins') && document.querySelector('.studio-program')?.checkVisibility()");
+    assert.equal(await evaluate("document.querySelectorAll('.studio-tl-seam').length"), mvVersions[0].clips.length - 1);
+    assert.equal(await evaluate("document.querySelector('[data-batch], .studio-board-options')"), null);
+    assert.equal(await evaluate("getComputedStyle(document.querySelector('#mv-output')).display"), 'none');
     // 成片 is the last step: the step bar leads back, so its head has no next link.
     assert.equal(await evaluate("document.querySelector('.studio-step-head h2').textContent"), '成片');
     assert.equal(await evaluate("document.querySelector('.studio-step-next')"), null);
@@ -2424,8 +2427,11 @@ async function main() {
     assert.ok(videoReads() > priorReads, 'An in-place shot change must keep the board subscribed');
 
     await evaluate("location.hash='mv-studio/script_fixture/review/1'");
-    await until(`document.querySelector('.studio-delivery [role=status]')?.textContent.includes('0 / ${board.clips.length} 镜有成片')`);
-    await until("document.querySelector('.studio-board-options .studio-queues [data-queue]')");
+    await until(`document.querySelector('.studio-delivery-panel [data-ready]')?.textContent === '0' && document.querySelector('.studio-delivery-panel [data-of]').textContent === '/ ${board.clips.length} 镜有成片'`);
+    assert.equal(await evaluate("document.querySelectorAll('.studio-gaps a').length"), board.clips.length);
+    assert.ok(await evaluate("document.querySelector('.studio-gaps a').hash.endsWith('/board/1/1')"));
+    // The queue badge stays under the head, as on every step.
+    await until("document.querySelector('.studio-queues [data-queue]')");
     const directorCard = '#mv2-video-workspace article[data-clip-index="1"]';
     const inCard = selector => `document.querySelector(${JSON.stringify(directorCard + ' ' + selector)})`;
     const submitted = path => requests.filter(r => r.method === 'POST' && r.path === path).length;
@@ -2472,10 +2478,12 @@ async function main() {
       await uploadEndFrame("尾帧.png");
       await until(`${inCard(lastSlot + '[data-frame-caption]')}?.textContent === '尾帧.png'`);
     }
-    for (const step of ['board','review']) {
+    // Recovering an interrupted query is a 拍摄 job (成片 only lists the shot); run it once
+    // through 生成视频 and once through the recovery retry.
+    for (const step of ['board', 'retry']) {
       directorVideos = [{id:'director-A',status:'interrupted',created_at:created,request:{clip_index:1}}, ...finished];
-      await evaluate(`location.hash='mv-studio/script_fixture/${step}/1/2'`);
-      await until(`document.querySelector('#mv2-video-workspace${step === 'review' ? '[data-review]' : ':not([data-review])'}:not([hidden])')
+      await evaluate(`location.hash='mv-studio/script_fixture/board/1/2'`);
+      await until(`document.querySelector('#mv2-video-workspace:not([data-review]):not([hidden])')
         && ${inCard('[data-history]')}?.options.length === 2 && ${inCard('[data-recovery-toggle]')}?.checkVisibility()`);
       await evaluate(`${inCard('[data-history]')}.value='mvvideo0'; ${inCard('[data-history]')}.dispatchEvent(new Event('change'))`);
       assert.ok(await evaluate(`${inCard('.mv-desk-player video')}.src.includes('/mvvideo0/video')`));
@@ -2628,7 +2636,7 @@ async function main() {
       for (let i=0; !heldOperation.body && i<60; i++) await sleep(50);
       assert.equal(heldOperation.body?.requirements, '切镜前改写');
       await evaluate(`${inCard('.mv-review-actions [data-dismiss]')}.click(); location.hash='mv-studio/script_fixture/review/1/1'`);
-      await until("document.querySelector('#mv2-video-workspace[data-review]:not([hidden]) article[data-clip-index=\"0\"]')?.checkVisibility()");
+      await until("document.querySelector('#mv2-video-workspace[data-review]:not([hidden]) .studio-program')?.checkVisibility()");
     } finally { finishOld(); }
     await until(`Object.keys(localStorage).some(k => k.startsWith('mv-prompt:mv2_script_fixture:1:1:') && localStorage[k]===${JSON.stringify(lateText)})`);
     assert.ok(!await evaluate(`document.querySelector('article[data-clip-index="0"] [data-run-prompt]').value.includes(${JSON.stringify(lateText)})`));

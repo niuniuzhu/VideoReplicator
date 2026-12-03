@@ -61,6 +61,8 @@ function markSelected(card, select, adopt, board, clip) {
   const text = oldSlots.length ? "使用替换前的图 " + oldSlots.join("、") : "";
   if (note.textContent !== text) note.textContent = text;
   for (const option of select.options) {
+    if (option.hasAttribute("data-adopted") !== (option.value === clip.selected_video))
+      option.toggleAttribute("data-adopted", option.value === clip.selected_video);
     const text = option.dataset.label + (option.value === clip.selected_video ? " · ✓ 已选用" : "") +
       (select.length > 1 ? option.dataset.created : "");
     if (option.text !== text) option.text = text;
@@ -73,7 +75,11 @@ function markSelected(card, select, adopt, board, clip) {
   adopt.textContent = chosen ? "取消选用" : "选用";
   if (select.value) {
     adopt.textContent += " V" + (select.length - select.selectedIndex);
-    adopt.className = chosen ? "secondary" : "primary";
+    // In the director's 拍摄, adopting is urgent only when the take on screen is not the
+    // one the cut uses (the adopted take, else the latest).
+    const used = Array.from(select.options).some(option => option.value === clip.selected_video) ? clip.selected_video : select.options[0]?.value;
+    const settled = chosen || (select.value === used && !!card.closest("#mv2-video-workspace"));
+    adopt.className = settled ? "secondary" : "primary";
     if (select.length === 1 && single.textContent !== select.options[0].text) single.textContent = select.options[0].text;
     const adopted = card.querySelector(".mv-desk-adopted");
     const selectedIndex = Array.from(select.options).findIndex(option => option.value === clip.selected_video);
