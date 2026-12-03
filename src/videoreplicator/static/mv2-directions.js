@@ -57,10 +57,13 @@ export function renderDirections(view,p,{post,go,url,reload,current,line,writeEl
         view.querySelector(".direction-index header span").textContent=entries.length;
         if(!reader.querySelector("[data-direction]")){reader.innerHTML='<div class="direction-sheet"><h2>请选择方案</h2></div>';delete reader.dataset.batch;}
       }
-      if(localStorage.getItem(seenKey)===task.id){taskBox.hidden=true;return;}
-      message.textContent=batch.directions.length+" 个新方案已就绪";
-      action.textContent="查看";
-      action.onclick=()=>select(batch.directions[0].id);
+      // A finished batch opens in the reader once, so new directions need no extra click.
+      taskBox.hidden=true;
+      if(localStorage.getItem(seenKey)!==task.id){
+        localStorage.setItem(seenKey,task.id);
+        select(batch.directions[0].id);
+      }
+      return;
     }else{
       message.textContent=task.error || "生成任务已中断，可重试。";
       action.textContent="重试";
@@ -142,10 +145,6 @@ export function renderDirections(view,p,{post,go,url,reload,current,line,writeEl
   }
   function select(id){
     const {batch,direction:d}=entries.find(e=>e.direction.id===id) || entries[0];
-    if(batch.job_id && batch===batches[0] && !action.hidden && action.textContent==="查看"){
-      localStorage.setItem(seenKey,batch.job_id);
-      taskBox.hidden=true;
-    }
     sessionStorage.setItem(key,d.id);
     picker.value=d.id;
     view.querySelectorAll("[data-choice]").forEach(b=>b.setAttribute("aria-current",String(b.dataset.choice===d.id)));
