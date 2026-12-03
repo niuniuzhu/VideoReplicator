@@ -13,7 +13,7 @@ from typing import Literal
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from PIL import Image, UnidentifiedImageError
 from pydantic import BaseModel, Field
 
@@ -26,7 +26,7 @@ from .mv2_projects import (COMPOSITIONS, ProjectBusy, Projects, adapt_for_displa
                            composition_type, item, load, requested_slot_version, slot_indices)
 from .mv_clip import sync_vocal_revision, validate_prompt
 from .mv_records import uploaded_frame
-from .storage import now, process_lock, read_json, write_json
+from .storage import now, read_json, write_json
 
 
 class Name(BaseModel):
@@ -358,14 +358,401 @@ def generate_direction_batch(request, config, folder, job_id):
     return {"id": directions[0]["id"]}
 
 
+
+
+def workspace_owner(pid):
+    """The MV record in SQLite that holds a project's shooting and review workspace."""
+    return "mv2_" + pid.hex
+
+
+def project_name(name):
+    name = name.strip()
+    if not name:
+        raise ValueError("请输入项目名称")
+    return name
+
+
+def data_url(mime, data):
+    return f"data:{mime};base64," + base64.b64encode(data).decode()
+
+
+def song_brief(p, instruction):
+    if not p["listening"]:
+        raise ValueError("请先生成听感")
+    if "lyrics" not in p:
+        raise ValueError("请先到听歌页识别歌词")
+    return {"duration_seconds": p["song"]["duration"], "music_listening": p["listening"],
+            "lyrics": p["lyrics"], "lyric_ranges": p.get("lyric_ranges", []), "instruction": instruction}
+
+
+def previous_concepts(p):
+    """Stories already tried in this project, so a new batch of directions avoids repeating them."""
+    stories = [d["concept"] for batch in p.get("direction_batches", []) for d in batch["directions"]]
+    for script in p["scripts"]:
+        director = (script.get("document") or {}).get("director") or {}
+        if not script.get("draft"):
+            stories.append(director.get("concept") or script["text"][:1000])
+    return list(dict.fromkeys(stories))
+
+
+def library_direction(p, did):
+    for batch in p.get("direction_batches", []):
+        for direction in batch["directions"]:
+            if direction["id"] == did.hex and not direction.get("deleted"):
+                return batch, direction
+    raise ValueError("导演方案已移除或不存在")
+
+
+def document_text(document):
+    validate_edges([r.dependencies or [] for r in document.references])
+    text = document.as_text()
+    if len(text) > 20000:
+        raise ValueError("剧本超过两万字，请缩短后重试")
+    return text
+
+
+def mark_script_changes(p, version, script):
+    """Shot lists cut from an edited script take the new section text and note which sections changed."""
+    for board in p["boards"]:
+        if board["script"] != version or board.get("strategy", "planned") != "planned":
+            continue
+        try:
+            sections = board_sections(script, p["song"]["duration"])
+        except ValueError:
+            board["script_changes"] = None
+            continue
+        changes = changed_sections(board.get("sections", []), sections)
+        if changes is None:
+            board["script_changes"] = None
+        elif changes:
+            board["script_changes"] = sorted(set(board.get("script_changes") or []) | set(changes))
+            for n in changes:
+                board["sections"][n - 1] = sections[n - 1]
+
+
+def plan_script(config, folder, p, body, version):
+    """Have the writer model plan a script from the song, optionally following a chosen direction.
+    Returns the document with the direction batch and direction it followed (or None)."""
+    brief = song_brief(p, body.instruction)
+    settings = dict(config.model("rewrite"), system_prompt="\n\n".join(
+        (config.prompts["mv-script"], config.prompts["mv-ref-description"], PLAN_RULE)))
+    batch = direction = None
+    if body.direction_id:
+        draft = item(p["scripts"], version) if version else {}
+        if draft.get("adopted_direction"):
+            if draft["direction_id"] != body.direction_id.hex:
+                raise ValueError("请选择当前草稿已采用的方案")
+            selected = draft, draft["adopted_direction"]
+        else:
+            selected = next(((batch, d) for batch in p.get("direction_batches", [])
+                             if batch.get("version") == version
+                             for d in batch["directions"] if d["id"] == body.direction_id.hex and not d.get("deleted")), None)
+        if selected is None:
+            raise ValueError("此导演方案不属于当前剧本版本")
+        batch, direction = selected
+        brief.update(instruction=batch["instruction"], selected_direction=direction)
+        settings["system_prompt"] += "\n按 selected_direction 展开正文和参考素材，保留其标题、核心行动、结局、视觉风格与声画落点。"
+        if batch.get("song_interpretation"):
+            brief["song_interpretation"] = batch["song_interpretation"]
+            settings["system_prompt"] += "以本轮全曲解读为依据，在正文中用具体行动或视觉变化兑现所选方案的歌词或情绪落点。"
+    client = ModelClient(config, "rewrite", folder, settings=settings)
+    content = [{"type": "text", "text": json.dumps(brief, ensure_ascii=False)}]
+    plan = client.chat_result("mv-script", content, PlannedScript)
+    document = ScriptDocument(director=plan.director, sections=[ScriptSection(**s.model_dump()) for s in plan.sections],
+                              references=[r.resolve(config.prompts) for r in plan.references])
+    return document, batch, direction
+
+
+def analyze_song(config, files, pid, p, folder):
+    """Fill in the missing listening notes and lyrics in parallel, saving each as soon as it arrives."""
+    if not p["song"]:
+        raise ValueError("请先上传音频")
+
+    def listening():
+        song = p["song"]
+        settings = config.model("gemini")
+        if not settings["api_key"]:
+            raise ValueError("请配置 Gemini 听感模型后重试")
+        result = request_analysis(config, settings, (folder / song["file"]).read_bytes(), song["duration"], folder)
+        return {"listening": result["text"]}
+
+    def lyrics():
+        lines, ranges = song_lyrics(config, (folder / "audio.pcm").read_bytes(), folder, folder)
+        return {"lyrics": "\n".join(lines), "lyric_ranges": ranges}
+
+    errors = []
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        tasks = {}
+        if not p["listening"]:
+            tasks[pool.submit(listening)] = "听感分析"
+        if "lyrics" not in p:
+            tasks[pool.submit(lyrics)] = "歌词识别"
+        for task in as_completed(tasks):
+            try:
+                result = task.result()
+            except (ValueError, RuntimeError, OSError) as exc:
+                errors.append(f"{tasks[task]}失败：{exc}")
+                continue
+            p.update(result, updated=now())
+            if p["listening"] and "lyrics" in p and not p["scripts"]:
+                p["stage"] = "待写剧本"
+            # Keep each completed result even if its sibling fails or the service stops.
+            write_json(files.path(pid), p)
+    if errors:
+        raise ValueError("；".join(errors))
+
+
+class Desk:
+    """What the director-desk routes share: config, project files and the asset catalog."""
+
+    def __init__(self, config, catalog):
+        self.config = config
+        self.catalog = catalog
+        self.files = Projects(config)
+        self.assets = self.files.root / "assets"
+
+    def asset_bytes(self, aid):
+        with self.catalog.store.connect() as db:
+            return self.catalog.bytes(db, aid)
+
+    def selected_asset(self, aid):
+        row, _ = self.asset_bytes(aid.hex)
+        path = self.assets / (aid.hex + ".json")
+        return load(path) if path.exists() else dict(id=row["id"], name=row["name"], mime=row["mime"], source="资产库")
+
+    def direction_status(self, pid, job=None):
+        store = self.catalog.store
+        if job is None:
+            with store.connect() as db:
+                row = db.execute("""SELECT id FROM jobs WHERE kind='mv2_directions'
+                    AND json_extract(request,'$.project_id')=? ORDER BY rowid DESC LIMIT 1""", (pid.hex,)).fetchone()
+            if not row:
+                return None
+            job = store.job(row[0])
+        return {"id": job["id"], "status": job["status"], "error": job["error"],
+                "instruction": job["request"]["brief"]["instruction"], "first_direction": job["result_id"]}
+
+    def write_copy(self, pid, project):
+        """Write a copied project next to the source, with the source's audio files."""
+        source = self.files.read(pid)
+        folder = self.files.root / project["id"]
+        folder.mkdir(parents=True)
+        try:
+            for file in ([source["song"]["file"], "audio.pcm"] if source.get("song") else []):
+                if (self.files.path(pid).parent / file).exists():
+                    shutil.copyfile(self.files.path(pid).parent / file, folder / file)
+            write_json(folder / "project.json", project)
+        except Exception:
+            shutil.rmtree(folder, ignore_errors=True)
+            raise
+
+    def project_view(self, pid):
+        """The project as the desk shows it: latest shot prompts from the workspace and missing assets marked."""
+        p = adapt_for_display(self.files.read(pid), self.config.prompts)
+        owner = workspace_owner(pid)
+        checked = {}
+        with self.catalog.store.connect() as db:
+            p["open_batch_versions"] = [row[0] for row in db.execute(
+                "SELECT version FROM mv_batches WHERE owner=? AND state IN ('running','failed') ORDER BY version",
+                (owner,))]
+            for row in db.execute("SELECT number,snapshot FROM mv_versions WHERE record_id=?", (owner,)):
+                if 1 <= row["number"] <= len(p["boards"]):
+                    saved = json.loads(row["snapshot"])
+                    for clip, current in zip(p["boards"][row["number"]-1]["clips"], saved["clips"]):
+                        if current.get("revisions"):
+                            clip["prompt"] = current["revisions"][-1]
+                            if current.get("plan"):
+                                clip["plan"] = current["plan"]
+            for slot in [*p["slots"], *(r for b in p["boards"] for r in b["refs"])]:
+                asset = slot.get("asset")
+                if not asset:
+                    continue
+                aid = asset["id"]
+                if aid not in checked:
+                    try:
+                        self.catalog.bytes(db, aid)
+                        checked[aid] = True
+                    except (KeyError, ValueError):
+                        checked[aid] = False
+                if not checked[aid]:
+                    asset["missing"] = True
+        return p
+
+    def asset_prompt(self, aid):
+        self.asset_bytes(aid.hex)
+        meta = load(self.assets / (aid.hex + ".json"))
+        if meta["source"] != "生成":
+            raise KeyError("上传图片没有生图提示词")
+        snapshot = self.assets / (aid.hex + ".prompt.txt")
+        if snapshot.is_file():
+            return {"prompt": snapshot.read_bytes().decode("utf-8")}
+
+        # Early assets predate prompt snapshots. Generation and asset creation
+        # were serialized by the origin project's lock.
+        folder = self.files.path(UUID(meta["project"])).parent
+        calls = (read_json(path) for path in (folder / "calls").glob("*.json"))
+        latest = max((call for call in calls if call.get("tag") == "mv-reference"
+                      and call["started_at"] <= meta["created"]),
+                     key=lambda call: call["started_at"], default=None)
+        if latest and latest["status"] == "succeeded":
+            prompt = (latest["request"].get("json") or latest["request"]["data"])["prompt"]
+            size = (self.assets / aid.hex).stat().st_size
+            marker = f"[image omitted; {(size + 2) // 3 * 4} characters]"
+            images = (latest.get("response") or {}).get("data") or []
+            if (meta["instruction"] in prompt and images
+                    and images[0].get("b64_json") == marker):
+                return {"prompt": prompt}
+        raise KeyError("未找到这张图片对应的原始生图记录")
+
+    def generate_slot_image(self, p, folder, slot, owner, body):
+        """Generate a slot's reference picture, feeding in the pictures it depends on.
+        Returns the slot's new description, the prompt sent, the PNG and its input pictures."""
+        config = self.config
+        if not body.instruction.strip():
+            raise ValueError("请填写生图提示词")
+        if body.script:
+            item(p["scripts"], body.script)
+        slot_description, prompt = reference_prompt(config, folder, slot, body.script, body.instruction)
+        script = item(p["scripts"], owner) if p["scripts"] else {}
+        refs = (script.get("document") or {}).get("references", [])
+        if reference_number(slot, refs) and len(refs) > 1:
+            plan_existing(config, folder, script)
+        inputs = dependency_assets(script, [p["slots"][i] for i in slot_indices(p, owner)], slot)
+        settings = None
+        files = []
+        if inputs:
+            settings = config.model("image")
+            settings["endpoint"] = settings.get("edit_endpoint", "images/edits")
+            for index, source in enumerate(inputs, 1):
+                row, pixels = self.asset_bytes(source["asset_id"])
+                if len(pixels) > config.app.max_model_file_mb * 1024**2:
+                    raise ValueError("参考图超过模型文件大小上限")
+                ext = row["mime"].split("/")[-1]
+                files.append(("image[]", (source["asset_id"] + "." + ext, pixels, row["mime"])))
+                prompt += f"\n输入图{index}「{source['name']}」：{source['use']}"
+        client = ModelClient(config, "image", folder, settings=settings)
+        parameters = dict(client.settings.get("parameters", {}))
+        if slot.get("aspect_ratio"):
+            parameters.pop("aspect_ratio", None)
+            parameters.pop("resolution", None)
+            parameters["size"] = IMAGE_SIZES[slot["aspect_ratio"]]
+        payload = {**parameters, "model": client.settings["model"], "prompt": prompt, "n": 1}
+        raw = client.request("mv-reference", **({"data": payload, "files": files} if files else {"json": payload}))
+        return slot_description, prompt, base64.b64decode(raw["data"][0]["b64_json"], validate=True), inputs
+
+    def add_slot_asset(self, p, name, mime, data, meta):
+        """Store an uploaded or generated slot picture in the catalog; returns its metadata."""
+        aid = uuid4().hex
+        meta = dict(id=aid, name=name, width=meta.pop("width"), height=meta.pop("height"), mime=mime,
+                    created=now(), project=p["id"], **meta)
+        generated = meta["source"] == "生成"
+        self.assets.mkdir(parents=True, exist_ok=True)
+        with self.catalog.store.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            target = self.assets / aid
+            self.catalog.add(db, aid, p["id"], meta["source"], name, mime, data, meta["created"],
+                             self.catalog.store.relative(target), aid)
+            # Source IDs retain their original generation metadata. All aliases
+            # serve the same catalogue bytes, including older duplicate uploads.
+            if generated:
+                (self.assets / (aid + ".prompt.txt")).write_bytes(meta["instruction"].encode("utf-8"))
+            write_json(self.assets / (aid + ".json"), meta)
+        return meta
+
+    def sync_shot_images(self, pid):
+        """Give every shot list the current image of each slot it was cut with. Shots that already
+        have videos keep them; a shot with its own image keeps that too."""
+        p = self.files.read(pid)
+        owner = workspace_owner(pid)
+        updates = []
+        for v, board in enumerate(p["boards"], 1):
+            for i, ref in enumerate(board["refs"]):
+                slot = ref.get("slot_id") and next((x for x in p["slots"] if x.get("slot_id") == ref["slot_id"]), None)
+                asset = slot and slot.get("asset")
+                if asset and not asset.get("missing") and asset["id"] != (ref.get("asset") or {}).get("id"):
+                    updates.append((v, i, asset))
+        done = []
+        for v, i, asset in updates:
+            try:
+                row, data = self.asset_bytes(asset["id"])
+                with self.catalog.store.connect() as db:
+                    snapshot = db.execute("SELECT snapshot FROM mv_versions WHERE record_id=? AND number=?", (owner, v)).fetchone()
+                if snapshot:
+                    current = json.loads(snapshot[0])["images"][i]["url"]
+                    body = SimpleNamespace(data=data_url(row["mime"], data),
+                                           name=asset["name"], expected_url=current, expected_shots=None)
+                    mv_records.replace_board_image(self.catalog.store, owner, v, i + 1, body, self.config.app.max_model_file_mb)
+                done.append((v, i, asset))
+            except (KeyError, ValueError):
+                continue  # Left as it was; the shot list still says its images changed.
+        if done:
+            def save(p, folder):
+                for v, i, asset in done:
+                    p["boards"][v - 1]["refs"][i]["asset"] = json.loads(json.dumps(asset))
+            self.files.change(pid, save, touch=False)
+
+    def board_images(self, refs):
+        images = []
+        for ref in refs:
+            try:
+                row, data = self.asset_bytes(ref["asset"]["id"])
+            except (KeyError, ValueError) as exc:
+                raise ValueError(f"槽位 {ref['number']} · {ref['name']}：缺失资产，请重新选图") from exc
+            images.append(data_url(row["mime"], data))
+        return images
+
+    def open_workspace(self, pid, version):
+        """Create the shooting workspace snapshot of a shot list the first time it is opened."""
+        owner = workspace_owner(pid)
+        store = self.catalog.store
+        with store.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            exists = db.execute("SELECT 1 FROM mv_versions WHERE record_id=? AND number=?", (owner, version)).fetchone()
+            if not exists:
+                project = self.files.read(pid)
+                board = item(project["boards"], version)
+                song = project["song"]
+                stamp = now()
+                db.execute("""INSERT INTO mv_records(id,name,created_at,last_version) VALUES(?,?,?,?)
+                              ON CONFLICT(id) DO UPDATE SET last_version=MAX(last_version,excluded.last_version)""",
+                           (owner, project["name"], stamp, version))
+
+                def media_entry(name, mime, data):
+                    key = store.save_mv_media(db, owner, mime, data, name)
+                    return {"name": name, "url": f"/api/mv/records/{owner}/media/{key}"}
+
+                audio = self.files.path(pid).parent / song["file"]
+                mime = {".mp3": "audio/mpeg", ".flac": "audio/flac", ".wav": "audio/wav"}[audio.suffix]
+                track = media_entry(song["name"], mime, audio.read_bytes())
+                images = []
+                for ref in board["refs"]:
+                    asset = ref["asset"]
+                    try:
+                        row, data = self.catalog.bytes(db, asset["id"])
+                    except (KeyError, ValueError) as exc:
+                        if "缺失资产" not in str(exc):
+                            raise
+                        images.append({"name": asset["name"], "url": f"/api/mv/records/{owner}/media/{asset['id']}"})
+                    else:
+                        images.append(media_entry(asset["name"], row["mime"], data))
+                snapshot = dict(song=track, images=images, clips=board["clips"], duration=song["duration"],
+                                strategy=board.get("strategy", "planned"), max_shot=board.get("max_shot", 15),
+                                seed="", listening_version=0, writer_model=board.get("writer_model"),
+                                sections=board.get("sections", []), script_version=board["script"],
+                                instruction=project["scripts"][board["script"]-1]["text"],
+                                requirements=board.get("requirements", ""), listening=board.get("listening", project["listening"]),
+                                prompt="\n".join(c["prompt"] for c in board["clips"]))
+                db.execute("INSERT INTO mv_versions VALUES (?,?,?,?)",
+                           (owner, version, stamp, json.dumps(snapshot, ensure_ascii=False)))
+        return mv_records.get_record(store, owner, version)
+
+
 def register(app, config, catalog):
     router = APIRouter(prefix="/api/mv2", tags=["MV 制作 v2"])
-    project_files = Projects(config)
-    assets = project_files.root / "assets"
+    desk = Desk(config, catalog)
+    project_files = desk.files
 
-    def asset_bytes(aid):
-        with catalog.store.connect() as db:
-            return catalog.bytes(db, aid)
+    # Projects
 
     @router.get("/projects")
     def projects():
@@ -375,10 +762,8 @@ def register(app, config, catalog):
 
     @router.post("/projects")
     def create(body: Name):
-        if not body.name.strip():
-            raise ValueError("请输入项目名称")
         pid = uuid4()
-        project = dict(id=pid.hex, name=body.name.strip(), updated=now(), stage="待上传音频",
+        project = dict(id=pid.hex, name=project_name(body.name), updated=now(), stage="待上传音频",
                        song=None, listening="", scripts=[], slots=[], boards=[])
         write_json(project_files.path(pid), project)
         return project
@@ -386,27 +771,12 @@ def register(app, config, catalog):
     @router.post("/projects/{pid}/copy")
     def copy_project(pid: UUID, body: CopyRequest):
         """Try another idea in a project of its own; the source project is left as it is."""
-        name = body.name.strip()
-        if not name:
-            raise ValueError("请输入项目名称")
+        name = project_name(body.name)
         source = project_files.read(pid)
         number = (source.get("current") or {}).get("script")
         project = copied_project(source, name, [number] if body.upto != "song" and number else [], body.upto == "board")
-        write_copy(pid, project)
+        desk.write_copy(pid, project)
         return {k: project[k] for k in ("id", "name", "updated", "stage")}
-
-    def write_copy(pid, project):
-        source = project_files.read(pid)
-        folder = project_files.root / project["id"]
-        folder.mkdir(parents=True)
-        try:
-            for file in ([source["song"]["file"], "audio.pcm"] if source.get("song") else []):
-                if (project_files.path(pid).parent / file).exists():
-                    shutil.copyfile(project_files.path(pid).parent / file, folder / file)
-            write_json(folder / "project.json", project)
-        except Exception:
-            shutil.rmtree(folder, ignore_errors=True)
-            raise
 
     @router.put("/projects/{pid}/scripts/{version}")
     def edit_script(pid: UUID, version: int, body: ScriptEdit, expected: str):
@@ -416,8 +786,7 @@ def register(app, config, catalog):
             if script.get("draft"):
                 raise ValueError("请先将草稿写成剧本")
             if body.document is not None:
-                validate_edges([r.dependencies or [] for r in body.document.references])
-                text = body.document.as_text()
+                text = document_text(body.document)
                 script["document"] = body.document.model_dump()
             elif body.text is not None:
                 text = body.text
@@ -425,24 +794,8 @@ def register(app, config, catalog):
                 raise ValueError("剧本内容为空")
             if not text.strip():
                 raise ValueError("剧本内容为空")
-            if len(text) > 20000:
-                raise ValueError("剧本超过两万字，请缩短后重试")
             script["text"] = text
-            for board in p["boards"]:
-                if board["script"] != version or board.get("strategy", "planned") != "planned":
-                    continue
-                try:
-                    sections = board_sections(script, p["song"]["duration"])
-                except ValueError:
-                    board["script_changes"] = None
-                    continue
-                changes = changed_sections(board.get("sections", []), sections)
-                if changes is None:
-                    board["script_changes"] = None
-                elif changes:
-                    board["script_changes"] = sorted(set(board.get("script_changes") or []) | set(changes))
-                    for n in changes:
-                        board["sections"][n - 1] = sections[n - 1]
+            mark_script_changes(p, version, script)
         return project_files.change(pid, save, expected)
 
     @router.post("/projects/{pid}/boards/{version}/script-changes/clear")
@@ -455,11 +808,9 @@ def register(app, config, catalog):
         path = project_files.path(pid)
         if not path.exists():
             raise KeyError("项目不存在")
-        owner = "mv2_" + pid.hex
-        with process_lock(path.with_suffix(".lock")) as acquired:
-            if not acquired:
-                raise ValueError("项目正在处理另一个操作，请稍后重试")
-            task = direction_status(pid)
+        owner = workspace_owner(pid)
+        with project_files.locked(pid):
+            task = desk.direction_status(pid)
             if task and task["status"] in ("queued", "running"):
                 raise ValueError("导演方案生成中，完成后可以删除项目")
             with catalog.store.connect() as db:
@@ -475,9 +826,7 @@ def register(app, config, catalog):
 
     @router.post("/projects/{pid}/name")
     def rename_project(pid: UUID, body: Name, expected: str):
-        name = body.name.strip()
-        if not name:
-            raise ValueError("请输入项目名称")
+        name = project_name(body.name)
         updated = project_files.change(pid, lambda project, folder: project.update(name=name), expected)
         return {"name": updated["name"], "updated": updated["updated"]}
 
@@ -492,40 +841,17 @@ def register(app, config, catalog):
             direction = body.direction.hex if body.direction else None
             if body.script is not None and script_direction(p, body.script) not in (None, direction):
                 raise ValueError("剧本与导演方案不一致")
-            if direction and not any(d["id"] == direction for b in p.get("direction_batches", []) for d in b["directions"])                     and script_direction(p, body.script) != direction:
+            if direction and not any(d["id"] == direction for b in p.get("direction_batches", []) for d in b["directions"]) \
+                    and script_direction(p, body.script) != direction:
                 raise ValueError("导演方案不存在")
             p["current"] = dict(direction=direction, script=body.script, board=body.board)
         return {"current": project_files.change(pid, save, touch=False)["current"]}
 
     @router.get("/projects/{pid}")
     def project(pid: UUID):
-        p=adapt_for_display(project_files.read(pid), config.prompts)
-        checked={}
-        with catalog.store.connect() as db:
-            p["open_batch_versions"] = [row[0] for row in db.execute(
-                "SELECT version FROM mv_batches WHERE owner=? AND state IN ('running','failed') ORDER BY version",
-                ("mv2_" + pid.hex,))]
-            for row in db.execute("SELECT number,snapshot FROM mv_versions WHERE record_id=?", ("mv2_" + pid.hex,)):
-                if 1 <= row["number"] <= len(p["boards"]):
-                    saved = json.loads(row["snapshot"])
-                    for clip, current in zip(p["boards"][row["number"]-1]["clips"], saved["clips"]):
-                        if current.get("revisions"):
-                            clip["prompt"] = current["revisions"][-1]
-                            if current.get("plan"):
-                                clip["plan"] = current["plan"]
-            for slot in [*p["slots"], *(r for b in p["boards"] for r in b["refs"])]:
-                asset=slot.get("asset")
-                if not asset: continue
-                aid=asset["id"]
-                if aid not in checked:
-                    try:
-                        catalog.bytes(db,aid)
-                        checked[aid]=True
-                    except (KeyError,ValueError):
-                        checked[aid]=False
-                if not checked[aid]:
-                    asset["missing"]=True
-        return p
+        return desk.project_view(pid)
+
+    # Song
 
     @router.post("/projects/{pid}/audio")
     def audio(pid: UUID, body: Upload):
@@ -550,49 +876,14 @@ def register(app, config, catalog):
 
     @router.get("/projects/{pid}/audio")
     def stream(pid: UUID):
-        song = project(pid)["song"]
+        song = project_files.read(pid)["song"]
         if not song:
             raise KeyError("尚未上传音频")
         return FileResponse(project_files.path(pid).parent / song["file"])
 
     @router.post("/projects/{pid}/listen")
     def listen(pid: UUID):
-        def analyze(p, folder):
-            if not p["song"]:
-                raise ValueError("请先上传音频")
-            def listening():
-                song = p["song"]
-                settings = config.model("gemini")
-                if not settings["api_key"]:
-                    raise ValueError("请配置 Gemini 听感模型后重试")
-                result = request_analysis(config, settings, (folder / song["file"]).read_bytes(), song["duration"], folder)
-                return {"listening": result["text"]}
-
-            def lyrics():
-                lines, ranges = song_lyrics(config, (folder / "audio.pcm").read_bytes(), folder, folder)
-                return {"lyrics": "\n".join(lines), "lyric_ranges": ranges}
-
-            errors = []
-            with ThreadPoolExecutor(max_workers=2) as pool:
-                tasks = {}
-                if not p["listening"]:
-                    tasks[pool.submit(listening)] = "听感分析"
-                if "lyrics" not in p:
-                    tasks[pool.submit(lyrics)] = "歌词识别"
-                for task in as_completed(tasks):
-                    try:
-                        result = task.result()
-                    except (ValueError, RuntimeError, OSError) as exc:
-                        errors.append(f"{tasks[task]}失败：{exc}")
-                        continue
-                    p.update(result, updated=now())
-                    if p["listening"] and "lyrics" in p and not p["scripts"]:
-                        p["stage"] = "待写剧本"
-                    # Keep each completed result even if its sibling fails or the service stops.
-                    write_json(project_files.path(pid), p)
-            if errors:
-                raise ValueError("；".join(errors))
-        return project_files.change(pid, analyze)
+        return project_files.change(pid, lambda p, folder: analyze_song(config, project_files, pid, p, folder))
 
     @router.put("/projects/{pid}/lyrics")
     def edit_lyrics(pid: UUID, expected: str, lines: list[str]):
@@ -608,29 +899,11 @@ def register(app, config, catalog):
             p["lyrics"] = "\n".join(cleaned)
         return project_files.change(pid, save, expected)
 
-    def song_brief(p, instruction):
-        if not p["listening"]:
-            raise ValueError("请先生成听感")
-        if "lyrics" not in p:
-            raise ValueError("请先到听歌页识别歌词")
-        return {"duration_seconds": p["song"]["duration"], "music_listening": p["listening"],
-                "lyrics": p["lyrics"], "lyric_ranges": p.get("lyric_ranges", []), "instruction": instruction}
-
-    def direction_status(pid, job=None):
-        store = catalog.store
-        if job is None:
-            with store.connect() as db:
-                row = db.execute("""SELECT id FROM jobs WHERE kind='mv2_directions'
-                    AND json_extract(request,'$.project_id')=? ORDER BY rowid DESC LIMIT 1""", (pid.hex,)).fetchone()
-            if not row:
-                return None
-            job = store.job(row[0])
-        return {"id": job["id"], "status": job["status"], "error": job["error"],
-                "instruction": job["request"]["brief"]["instruction"], "first_direction": job["result_id"]}
+    # Directions and scripts
 
     @router.get("/projects/{pid}/direction-task")
     def latest_direction_task(pid: UUID):
-        task = direction_status(pid)
+        task = desk.direction_status(pid)
         if task and task["status"] in ("succeeded", "interrupted"):
             for index, batch in enumerate(project_files.read(pid).get("direction_batches", []), 1):
                 if batch.get("job_id") == task["id"]:
@@ -640,31 +913,16 @@ def register(app, config, catalog):
 
     @router.post("/projects/{pid}/directions", status_code=202)
     def directions(pid: UUID, body: DirectionRequest, expected: str | None = None, version: int | None = None):
-        with process_lock(project_files.path(pid).with_suffix(".lock")) as acquired:
-            if not acquired:
-                raise ValueError("项目正在处理另一个操作，请稍后重试")
+        with project_files.locked(pid):
             p = project_files.read(pid)
             if expected is not None and p["updated"] != expected:
                 raise ValueError("项目已更新，请刷新后重试")
             if version is not None and not item(p["scripts"], version).get("draft"):
                 raise ValueError("只有草稿可以生成候选方案")
             brief = song_brief(p, body.instruction)
-            history = p.get("direction_batches", [])
-            stories = [d["concept"] for batch in history for d in batch["directions"]]
-            for script in p["scripts"]:
-                director = (script.get("document") or {}).get("director") or {}
-                if not script.get("draft"):
-                    stories.append(director.get("concept") or script["text"][:1000])
-            brief["previous_concepts"] = list(dict.fromkeys(stories))
+            brief["previous_concepts"] = previous_concepts(p)
             job = catalog.store.enqueue("mv2_directions", {"project_id": pid.hex, "version": version, "brief": brief})
-        return direction_status(pid, job)
-
-    def library_direction(p, did):
-        for batch in p.get("direction_batches", []):
-            for direction in batch["directions"]:
-                if direction["id"] == did.hex and not direction.get("deleted"):
-                    return batch, direction
-        raise ValueError("导演方案已移除或不存在")
+        return desk.direction_status(pid, job)
 
     @router.delete("/projects/{pid}/directions/{did}")
     def delete_direction(pid: UUID, did: UUID, expected: str):
@@ -705,44 +963,16 @@ def register(app, config, catalog):
                 raise ValueError("请先生成听感")
             if body.source:
                 item(p["scripts"], body.source)
-            text = body.text
-            document = body.document
-            if text is None and document is None:
-                brief = song_brief(p, body.instruction)
-                settings = dict(config.model("rewrite"), system_prompt="\n\n".join(
-                    (config.prompts["mv-script"], config.prompts["mv-ref-description"], PLAN_RULE)))
-                if body.direction_id:
-                    draft = item(p["scripts"], version) if version else {}
-                    if draft.get("adopted_direction"):
-                        if draft["direction_id"] != body.direction_id.hex:
-                            raise ValueError("请选择当前草稿已采用的方案")
-                        selected = draft, draft["adopted_direction"]
-                    else:
-                        selected = next(((batch, d) for batch in p.get("direction_batches", [])
-                                     if batch.get("version") == version
-                                     for d in batch["directions"] if d["id"] == body.direction_id.hex and not d.get("deleted")), None)
-                    if selected is None:
-                        raise ValueError("此导演方案不属于当前剧本版本")
-                    batch, direction = selected
-                    brief.update(instruction=batch["instruction"], selected_direction=direction)
-                    settings["system_prompt"] += "\n按 selected_direction 展开正文和参考素材，保留其标题、核心行动、结局、视觉风格与声画落点。"
-                    if batch.get("song_interpretation"):
-                        brief["song_interpretation"] = batch["song_interpretation"]
-                        settings["system_prompt"] += "以本轮全曲解读为依据，在正文中用具体行动或视觉变化兑现所选方案的歌词或情绪落点。"
-                client = ModelClient(config, "rewrite", folder, settings=settings)
-                content = [{"type": "text", "text": json.dumps(brief, ensure_ascii=False)}]
-                plan = client.chat_result("mv-script", content, PlannedScript)
-                document = ScriptDocument(director=plan.director, sections=[ScriptSection(**s.model_dump()) for s in plan.sections],
-                                          references=[r.resolve(config.prompts) for r in plan.references])
+            text, document, batch, direction = body.text, body.document, None, None
+            planned = text is None and document is None
+            if planned:
+                document, batch, direction = plan_script(config, folder, p, body, version)
             if document is not None:
-                validate_edges([r.dependencies or [] for r in document.references])
-                text = document.as_text()
-                if len(text) > 20000:
-                    raise ValueError("剧本超过两万字，请缩短后重试")
+                text = document_text(document)
             if not text.strip():
                 raise ValueError("剧本内容为空")
             record = dict(text=text, source=body.source, document=document.model_dump() if document else None)
-            if body.direction_id and body.text is None and body.document is None:
+            if planned and direction is not None:
                 record["direction_id"] = body.direction_id.hex
                 record["adopted_direction"] = dict(direction)
                 record["song_interpretation"] = batch.get("song_interpretation", "")
@@ -772,10 +1002,7 @@ def register(app, config, catalog):
             script.setdefault("dependency_choices", {})[f"{number}.{edge-1}"] = source
         return project_files.change(pid, save, expected)
 
-    def selected_asset(aid):
-        row, _ = asset_bytes(aid.hex)
-        path = assets / (aid.hex + ".json")
-        return load(path) if path.exists() else dict(id=row["id"], name=row["name"], mime=row["mime"], source="资产库")
+    # Reference slots and assets
 
     @router.post("/projects/{pid}/slots")
     def slot(pid: UUID, body: SlotRequest, expected: str | None = None, version: int | None = None):
@@ -801,7 +1028,7 @@ def register(app, config, catalog):
                 if body.reference and slot.get("reference") != body.reference:
                     raise ValueError("参考图清单已更新，请刷新后重试")
             if body.asset:
-                slot["asset"] = selected_asset(body.asset)
+                slot["asset"] = desk.selected_asset(body.asset)
             p["slots"].append(slot)
         return project_files.change(pid, add, expected)
 
@@ -840,36 +1067,12 @@ def register(app, config, catalog):
 
     @router.get("/assets/{aid}")
     def image(aid: UUID):
-        from fastapi.responses import Response
-        meta, data = asset_bytes(aid.hex)
-        return Response(data,media_type=meta["mime"],headers={"Cache-Control":"no-store"})
+        meta, data = desk.asset_bytes(aid.hex)
+        return Response(data, media_type=meta["mime"], headers={"Cache-Control": "no-store"})
 
     @router.get("/assets/{aid}/prompt")
     def asset_prompt(aid: UUID):
-        asset_bytes(aid.hex)
-        meta = load(assets / (aid.hex + ".json"))
-        if meta["source"] != "生成":
-            raise KeyError("上传图片没有生图提示词")
-        snapshot = assets / (aid.hex + ".prompt.txt")
-        if snapshot.is_file():
-            return {"prompt": snapshot.read_bytes().decode("utf-8")}
-
-        # Early assets predate prompt snapshots. Generation and asset creation
-        # were serialized by the origin project's lock.
-        folder = project_files.path(UUID(meta["project"])).parent
-        calls = (read_json(path) for path in (folder / "calls").glob("*.json"))
-        latest = max((call for call in calls if call.get("tag") == "mv-reference"
-                      and call["started_at"] <= meta["created"]),
-                     key=lambda call: call["started_at"], default=None)
-        if latest and latest["status"] == "succeeded":
-            prompt = (latest["request"].get("json") or latest["request"]["data"])["prompt"]
-            size = (assets / aid.hex).stat().st_size
-            marker = f"[image omitted; {(size + 2) // 3 * 4} characters]"
-            images = (latest.get("response") or {}).get("data") or []
-            if (meta["instruction"] in prompt and images
-                    and images[0].get("b64_json") == marker):
-                return {"prompt": prompt}
-        raise KeyError("未找到这张图片对应的原始生图记录")
+        return desk.asset_prompt(aid)
 
     @router.post("/projects/{pid}/slots/{number}")
     def picture(pid: UUID, number: int, body: PictureRequest, expected: str | None = None, version: int | None = None):
@@ -877,112 +1080,29 @@ def register(app, config, catalog):
             owner = requested_slot_version(p, version, body.script)
             slot = p["slots"][item(slot_indices(p, owner), number)]
             if body.asset:
-                slot["asset"] = selected_asset(body.asset)
+                slot["asset"] = desk.selected_asset(body.asset)
                 return
             if body.upload:
                 if len(body.upload.data) > config.app.max_model_file_mb * 1024**2 * 4/3 + 100:
                     raise ValueError("图片超过大小限制")
                 mime, data = uploaded_frame(body.upload.data)
-                name = body.upload.name
-            else:
-                if not body.instruction.strip():
-                    raise ValueError("请填写生图提示词")
-                if body.script:
-                    item(p["scripts"], body.script)
-                slot_description, prompt = reference_prompt(config, folder, slot, body.script, body.instruction)
-                script = item(p["scripts"], owner) if p["scripts"] else {}
-                refs = (script.get("document") or {}).get("references", [])
-                if reference_number(slot, refs) and len(refs) > 1:
-                    plan_existing(config, folder, script)
-                inputs = dependency_assets(script, [p["slots"][i] for i in slot_indices(p, owner)], slot)
-                settings = None
-                files = []
-                if inputs:
-                    settings = config.model("image")
-                    settings["endpoint"] = settings.get("edit_endpoint", "images/edits")
-                    for index, source in enumerate(inputs, 1):
-                        row, pixels = asset_bytes(source["asset_id"])
-                        if len(pixels) > config.app.max_model_file_mb * 1024**2:
-                            raise ValueError("参考图超过模型文件大小上限")
-                        ext = row["mime"].split("/")[-1]
-                        files.append(("image[]", (source["asset_id"] + "." + ext, pixels, row["mime"])))
-                        prompt += f"\n输入图{index}「{source['name']}」：{source['use']}"
-                client = ModelClient(config, "image", folder, settings=settings)
-                parameters = dict(client.settings.get("parameters", {}))
-                if slot.get("aspect_ratio"):
-                    parameters.pop("aspect_ratio", None)
-                    parameters.pop("resolution", None)
-                    parameters["size"] = IMAGE_SIZES[slot["aspect_ratio"]]
-                payload = {**parameters, "model":client.settings["model"], "prompt":prompt, "n":1}
-                raw = client.request("mv-reference", **({"data":payload, "files":files} if files else {"json":payload}))
-                mime, data = "image/png", base64.b64decode(raw["data"][0]["b64_json"], validate=True)
-                name = slot["name"]
-            white_background = not body.upload and slot.get("layout") in ("人物五视图", "生物多视图", "单件白底图")
-            width, height, data = prepare_slot_image(data, mime, white_background)
-            aid = uuid4().hex
-            meta = dict(id=aid, name=name, width=width, height=height, mime=mime, created=now(), project=p["id"], script=body.script,
-                        source="上传" if body.upload else "生成", instruction=body.instruction if body.upload else prompt)
-            if not body.upload and inputs:
+                width, height, data = prepare_slot_image(data, mime, False)
+                slot["asset"] = desk.add_slot_asset(p, body.upload.name, mime, data, dict(
+                    width=width, height=height, script=body.script, source="上传", instruction=body.instruction))
+                return
+            slot_description, prompt, data, inputs = desk.generate_slot_image(p, folder, slot, owner, body)
+            white_background = slot.get("layout") in ("人物五视图", "生物多视图", "单件白底图")
+            width, height, data = prepare_slot_image(data, "image/png", white_background)
+            meta = dict(width=width, height=height, script=body.script, source="生成", instruction=prompt)
+            if inputs:
                 meta["reference_inputs"] = inputs
-            assets.mkdir(parents=True, exist_ok=True)
-            with catalog.store.connect() as db:
-                db.execute("BEGIN IMMEDIATE")
-                target=assets/aid
-                catalog.add(db,aid,p["id"],meta["source"],name,mime,data,meta["created"],
-                                      catalog.store.relative(target),aid)
-                # Source IDs retain their original generation metadata. All aliases
-                # serve the same catalogue bytes, including older duplicate uploads.
-                if not body.upload:
-                    (assets / (aid + ".prompt.txt")).write_bytes(prompt.encode("utf-8"))
-                write_json(assets / (aid + ".json"), meta)
-            slot["asset"] = meta
-            if not body.upload:
-                slot["description"] = slot_description
+            slot["asset"] = desk.add_slot_asset(p, slot["name"], "image/png", data, meta)
+            slot["description"] = slot_description
         project_files.change(pid, choose, expected)
-        sync_shot_images(pid)
+        desk.sync_shot_images(pid)
         return adapt_for_display(project_files.read(pid), config.prompts)
 
-    def sync_shot_images(pid):
-        """Give every shot list the current image of each slot it was cut with. Shots that already
-        have videos keep them; a shot with its own image keeps that too."""
-        p = project_files.read(pid)
-        owner = "mv2_" + pid.hex
-        updates = []
-        for v, board in enumerate(p["boards"], 1):
-            for i, ref in enumerate(board["refs"]):
-                slot = ref.get("slot_id") and next((x for x in p["slots"] if x.get("slot_id") == ref["slot_id"]), None)
-                asset = slot and slot.get("asset")
-                if asset and not asset.get("missing") and asset["id"] != (ref.get("asset") or {}).get("id"):
-                    updates.append((v, i, asset))
-        done = []
-        for v, i, asset in updates:
-            try:
-                row, data = asset_bytes(asset["id"])
-                with catalog.store.connect() as db:
-                    snapshot = db.execute("SELECT snapshot FROM mv_versions WHERE record_id=? AND number=?", (owner, v)).fetchone()
-                if snapshot:
-                    current = json.loads(snapshot[0])["images"][i]["url"]
-                    body = SimpleNamespace(data=f"data:{row['mime']};base64," + base64.b64encode(data).decode(),
-                                           name=asset["name"], expected_url=current, expected_shots=None)
-                    mv_records.replace_board_image(catalog.store, owner, v, i + 1, body, config.app.max_model_file_mb)
-                done.append((v, i, asset))
-            except (KeyError, ValueError):
-                continue  # Left as it was; the shot list still says its images changed.
-        if done:
-            def save(p, folder):
-                for v, i, asset in done:
-                    p["boards"][v - 1]["refs"][i]["asset"] = json.loads(json.dumps(asset))
-            project_files.change(pid, save, touch=False)
-
-    def board_images(refs):
-        images = []
-        for ref in refs:
-            try:
-                row, data = asset_bytes(ref["asset"]["id"])
-            except (KeyError, ValueError) as exc:
-                raise ValueError(f"槽位 {ref['number']} · {ref['name']}：缺失资产，请重新选图") from exc
-            images.append(f"data:{row['mime']};base64," + base64.b64encode(data).decode())
-        return images
+    # Shot lists
 
     @router.post("/projects/{pid}/boards")
     def board(pid: UUID, body: BoardRequest, expected: str | None = None):
@@ -997,15 +1117,14 @@ def register(app, config, catalog):
             if len(set(body.slots)) != len(refs) or any(not ref["asset"] for ref in refs):
                 raise ValueError("请选择已填图的不同槽位")
             song = p["song"]
-            def encoded(path):
-                return base64.b64encode(path.read_bytes()).decode()
-            images = board_images(refs)
+            images = desk.board_images(refs)
             sections = board_sections(script, song["duration"])
             script_brief = dict(sections=sections, requirements=body.requirements,
                                 rules=config.prompts["mv2-board-plan"])
             request = MVInput(duration=song["duration"], max_shot=body.max_shot, strategy="planned",
                               instruction="",
-                              images=images, image_names=[r["asset"]["name"] for r in refs], pcm=encoded(folder / "audio.pcm"),
+                              images=images, image_names=[r["asset"]["name"] for r in refs],
+                              pcm=base64.b64encode((folder / "audio.pcm").read_bytes()).decode(),
                               song_name=song["name"])
             if script.get("document"):
                 script_brief["director"] = script["document"]["director"]
@@ -1023,48 +1142,7 @@ def register(app, config, catalog):
 
     @router.post("/projects/{pid}/boards/{version}/workspace")
     def board_workspace(pid: UUID, version: int):
-        owner = "mv2_" + pid.hex
-        store = catalog.store
-        with store.connect() as db:
-            db.execute("BEGIN IMMEDIATE")
-            exists = db.execute("SELECT 1 FROM mv_versions WHERE record_id=? AND number=?", (owner, version)).fetchone()
-            if not exists:
-                project = project_files.read(pid)
-                board = item(project["boards"], version)
-                song = project["song"]
-                stamp = now()
-                db.execute("""INSERT INTO mv_records(id,name,created_at,last_version) VALUES(?,?,?,?)
-                              ON CONFLICT(id) DO UPDATE SET last_version=MAX(last_version,excluded.last_version)""",
-                           (owner, project["name"], stamp, version))
-
-                def media_entry(name, mime, data):
-                    key = store.save_mv_media(db, owner, mime, data, name)
-                    return {"name": name, "url": f"/api/mv/records/{owner}/media/{key}"}
-
-                audio = project_files.path(pid).parent / song["file"]
-                mime = {".mp3": "audio/mpeg", ".flac": "audio/flac", ".wav": "audio/wav"}[audio.suffix]
-                track = media_entry(song["name"], mime, audio.read_bytes())
-                images = []
-                for ref in board["refs"]:
-                    asset = ref["asset"]
-                    try:
-                        row, data = catalog.bytes(db, asset["id"])
-                    except (KeyError, ValueError) as exc:
-                        if "缺失资产" not in str(exc):
-                            raise
-                        images.append({"name": asset["name"], "url": f"/api/mv/records/{owner}/media/{asset['id']}"})
-                    else:
-                        images.append(media_entry(asset["name"], row["mime"], data))
-                snapshot = dict(song=track, images=images, clips=board["clips"], duration=song["duration"],
-                                strategy=board.get("strategy", "planned"), max_shot=board.get("max_shot", 15),
-                                seed="", listening_version=0, writer_model=board.get("writer_model"),
-                                sections=board.get("sections", []), script_version=board["script"],
-                                instruction=project["scripts"][board["script"]-1]["text"],
-                                requirements=board.get("requirements", ""), listening=board.get("listening", project["listening"]),
-                                prompt="\n".join(c["prompt"] for c in board["clips"]))
-                db.execute("INSERT INTO mv_versions VALUES (?,?,?,?)",
-                           (owner, version, stamp, json.dumps(snapshot, ensure_ascii=False)))
-        return mv_records.get_record(store, owner, version)
+        return desk.open_workspace(pid, version)
 
     @router.post("/projects/{pid}/boards/{version}/shots/{number}/edit")
     def save_shot(pid: UUID, version: int, number: int, body: ShotEdit, expected: str):
@@ -1074,11 +1152,10 @@ def register(app, config, catalog):
             validate_prompt(body.prompt, shot, len(board["refs"]))
             prompt = body.prompt.strip()
             sync_vocal_revision(shot, prompt)
-            owner = "mv2_" + pid.hex
             with catalog.store.connect() as db:
                 db.execute("BEGIN IMMEDIATE")
                 try:
-                    snapshot = mv_records.read_board(db, owner, version)
+                    snapshot = mv_records.read_board(db, workspace_owner(pid), version)
                 except KeyError:
                     snapshot = None
                 if snapshot:
@@ -1088,7 +1165,7 @@ def register(app, config, catalog):
                         sync_vocal_revision(current, prompt)
                         current.setdefault("revisions", []).append(prompt)
                         current["edit_number"] = current.get("edit_number", 0) + 1
-                        mv_records.save_board(db, owner, version, snapshot)
+                        mv_records.save_board(db, workspace_owner(pid), version, snapshot)
             shot["prompt"] = prompt
         return project_files.change(pid, save, expected)
 
@@ -1107,7 +1184,7 @@ def register(app, config, catalog):
                      script_rules=config.prompts["mv2-shot-rewrite"], direction=board.get("requirements", ""),
                      music_listening=board.get("listening", ""), rewrite_requirements=body.requirements)
         content = [dict(type="text", text=json.dumps(brief, ensure_ascii=False)),
-                   *picture_content(config, board_images(refs), [r["asset"]["name"] for r in refs])]
+                   *picture_content(config, desk.board_images(refs), [r["asset"]["name"] for r in refs])]
         prompt = rewrite_clip_content(config, {**board, "strategy": board.get("strategy", "planned")},
                                       number-1, duration, len(refs), [], content, project_files.path(pid).parent)
         return {"prompt": prompt}

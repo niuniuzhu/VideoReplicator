@@ -1,5 +1,6 @@
 """Director desk project files, versioned slots and legacy reference compatibility."""
 import re
+from contextlib import contextmanager
 
 from .storage import now, process_lock, read_json, write_json
 
@@ -116,13 +117,19 @@ class Projects:
                 slot["script"] = default
         return project
 
+    @contextmanager
+    def locked(self, pid):
+        """Hold the project's process lock; another operation in progress is a ProjectBusy error."""
+        with process_lock(self.path(pid).with_suffix(".lock")) as acquired:
+            if not acquired:
+                raise ProjectBusy("项目正在处理另一个操作，请稍后重试")
+            yield
+
     def change(self, pid, action, expected=None, *, touch=True):
         path = self.path(pid)
         if not path.exists():
             raise KeyError("项目不存在")
-        with process_lock(path.with_suffix(".lock")) as acquired:
-            if not acquired:
-                raise ProjectBusy("项目正在处理另一个操作，请稍后重试")
+        with self.locked(pid):
             project = self.read(pid)
             if expected is not None and project["updated"] != expected:
                 raise ValueError("项目已更新，请刷新后重试")
