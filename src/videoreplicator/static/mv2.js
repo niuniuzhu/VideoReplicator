@@ -282,7 +282,7 @@ function showBoardPreparation(view, p, page, ver, boardsOf) {
   const own=boardsOf(ver);
   const history=own.length?`<p>这稿剧本已经切过 ${own.length} 次镜头。再切一次会成为当前分镜，之前的在分镜的「切镜历史」里。</p>`:"";
   view.innerHTML=`<div class="studio-prep"><section class="studio-prep-refs" aria-label="准备素材"></section>
-    <aside class="studio-prep-side" aria-labelledby="prep-board-title"><header><h2 id="prep-board-title">切分镜头</h2>
+    <aside class="studio-prep-side" aria-labelledby="prep-board-title"><header><h2 id="prep-board-title" tabindex="-1">切分镜头</h2>
     <p class="muted">按剧本和选中的参考图，把整首歌切成镜头，然后在「分镜」里检查每一镜。</p>
     ${history?`<div class="studio-prep-history">${history}</div>`:""}</header>
     <ul class="studio-checks" aria-label="生成前检查"></ul></aside></div>`;
@@ -595,6 +595,13 @@ export async function open(hash, loadedProject) {
     }
     headline({note:refsInfo.needed?refsInfo.ready+" / "+refsInfo.needed+" 张"+(refsInfo.missing?" · 还缺 "+refsInfo.missing+" 张":" · 都已就绪"):refsInfo.usable+" 张",
       next:boardNumber && "storyboard/"+boardNumber, nextLabel:"去分镜", secondary:true});
+    // On narrow screens the 切分镜头 form sits below every image; the head offers a jump to it.
+    stepActions.insertAdjacentHTML("afterbegin",`<button type="button" class="${boardNumber?"secondary":"primary"} studio-prep-jump" data-prep-jump>
+      <svg aria-hidden="true"><use href="#i-down"/></svg>去切镜</button>`);
+    stepActions.querySelector("[data-prep-jump]").onclick=()=>{
+      view.querySelector(".studio-prep-side").scrollIntoView({block:"start"});
+      view.querySelector("#prep-board-title").focus({preventScroll:true});
+    };
     if(script.source && !refsInfo.usable)view.insertAdjacentHTML("beforebegin",`<p class="studio-line-note"><svg aria-hidden="true"><use href="#i-doc"/></svg>这是重写的新一稿，参考图按这一稿的清单重新准备。之前的稿子和它的图在剧本的「历史稿」里。</p>`);
     return showBoardPreparation(view, p, referencePage, ver, tree.boardsOf);
   }

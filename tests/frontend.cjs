@@ -2257,6 +2257,18 @@ async function main() {
     await until("document.querySelector('.studio-prep .studio-prep-refs .v2-slot-list') && document.querySelector('.studio-prep-side #board')");
     assert.equal(await evaluate("document.querySelector('.studio-step[aria-current]').dataset.stepLink"), 'refs');
     assert.equal(await evaluate("document.querySelector('.studio-step-head h2').textContent"), '参考图');
+    // On a phone the 切分镜头 form sits below every image; the head jumps to it (the main action before any shot list).
+    assert.ok(await evaluate("document.querySelector('[data-prep-jump]').checkVisibility() && document.querySelector('[data-prep-jump]').classList.contains('primary')"));
+    await evaluate("document.querySelector('[data-prep-jump]').click()");
+    // The form's title lands near the top, clear of the pinned navigation, with focus on it.
+    assert.ok(await evaluate(`(() => { const title = document.activeElement, rect = title.getBoundingClientRect();
+      const seen = document.elementFromPoint(rect.left + 8, rect.top + rect.height / 2);
+      return title.id === 'prep-board-title' && scrollY > 0 && rect.top < innerHeight / 2 && title.contains(seen); })()`));
+    assert.equal(await evaluate("document.querySelector('[data-prep-jump]').textContent.trim()"), '去切镜');
+    await studioShots('studio-refs', 'refs?v=1', "!!document.querySelector('.studio-prep-side #board')");
+    await cdp('Emulation.setDeviceMetricsOverride', {width:1440,height:900,deviceScaleFactor:1,mobile:false});
+    assert.equal(await evaluate("document.querySelector('[data-prep-jump]').checkVisibility()"), false, 'desktop keeps the form beside the images');
+    await cdp('Emulation.setDeviceMetricsOverride', {width:375,height:900,deviceScaleFactor:1,mobile:false});
     directorProject.open_batch_versions = [1];
     directorProject.scripts.push({text:'第二版剧本'});
     directorProject.slots.push({...scriptRef, name:'另一角色', script:1, asset:directorProject.slots[0].asset},

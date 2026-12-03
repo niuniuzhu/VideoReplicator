@@ -666,9 +666,16 @@
 #mv2-view .studio-prep-side #board .board-references .v2-grid img { grid-row:1 / span 3; width:100%; aspect-ratio:16/9; object-fit:cover; border-radius:3px }
 #mv2-view .studio-prep-side #board footer { display:grid; justify-content:stretch; gap:var(--space-2) }
 #mv2-view .studio-prep-side #board footer [type=submit] { justify-content:center; min-height:36px }
+/* Shown only once the form drops below the images. */
+#mv2-view .studio-prep-jump { display:none }
+.studio-prep-jump svg { width:15px; height:15px }
+#mv2-view .studio-prep-side h2:focus { outline:none }
 @media(max-width:860px){
   .studio-prep { display:block; min-height:0 }
   .studio-prep-side { position:static; min-height:0; max-height:none; border-inline-start:0; border-top:1px solid var(--line) }
+  #mv2-view .studio-prep-jump { display:inline-flex; align-items:center; gap:var(--space-1); min-height:max(34px, var(--target)) }
+  /* Clears the top navigation, which stays pinned on narrow screens. */
+  .studio-prep-side { scroll-margin-top:calc(var(--bar-height) + var(--space-2)) }
 }
 
 /* 拍摄 · material bin beside the stage */
@@ -841,7 +848,7 @@
 .studio-step-note { overflow:hidden; color:var(--faint); font-size:var(--text-label); white-space:nowrap; text-overflow:ellipsis }
 .studio-step-actions { display:flex; align-items:center; flex-wrap:wrap; gap:var(--space-2); margin-inline-start:auto }
 .studio-step-actions:empty { display:none }
-#mv2-view .studio-step-next { display:inline-flex; align-items:center; gap:var(--space-1); min-height:34px; padding:0 var(--space-3) 0 var(--space-4); text-decoration:none }
+#mv2-view .studio-step-next { display:inline-flex; align-items:center; gap:var(--space-1); min-height:max(34px, var(--target)); padding:0 var(--space-3) 0 var(--space-4); text-decoration:none }
 .studio-step-next svg { width:15px; height:15px }
 .studio-step-actions .studio-board-options { position:relative }
 .studio-step-actions .studio-board-options[open] > .v2-tools { position:absolute; z-index:5; top:calc(100% + 4px); right:0; width:min(36rem,90vw); max-height:70dvh; overflow:auto; border:1px solid var(--control-line); border-radius:var(--radius); box-shadow:var(--shadow) }
