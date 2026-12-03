@@ -54,9 +54,12 @@ class DirectionOption(Direction):
     music_cue: str = Field(min_length=1, description="一处具体的声画落点")
 
 
+DIRECTION_COUNT = 6
+
+
 class DirectionBatch(BaseModel):
-    song_interpretation: str = Field(min_length=1, description="三个方案共用的全曲解读，包含主要表达与情绪变化")
-    directions: list[DirectionOption] = Field(min_length=3, max_length=3)
+    song_interpretation: str = Field(min_length=1, description="本次各方案共用的全曲解读，包含主要表达与情绪变化")
+    directions: list[DirectionOption] = Field(min_length=1, max_length=DIRECTION_COUNT)
 
 
 class ScriptSection(StoryParagraph):
@@ -139,6 +142,14 @@ class SlotRequest(Name):
 
 class DirectionRequest(BaseModel):
     instruction: str = Field(default="", max_length=20000)
+
+class DirectionsRequest(DirectionRequest):
+    count: int = Field(default=3, ge=1, le=DIRECTION_COUNT)
+
+
+class DirectionIds(BaseModel):
+    ids: list[UUID] = Field(min_length=1, max_length=500)
+
 
 class DraftRequest(DirectionRequest):
     direction_id: UUID | None = None
@@ -332,19 +343,20 @@ def generate_direction_batch(request, config, folder, job_id):
         "你是 MV 导演。先通读完整歌词，结合听感，用两句话概括全曲的主要表达，以及从开头到结尾的情绪或态度。"
         "结合前后文理解结尾，保留歌词中的犹豫、矛盾和未解决之处。氛围或意象型歌曲可以围绕情绪、重复或意象构思；"
         "歌词稀少时结合音乐结构，纯音乐以听感为依据。\n"
-        "三个中文导演方案共用这份歌曲解读，并保留用户明确的创作要求。每个方案给出标题，用两三句话写清"
+        "按 count 生成相应数量的中文导演方案，共用这份歌曲解读，并保留用户明确的创作要求。每个方案给出标题，用两三句话写清"
         "开头的处境、中间的变化和最后的画面。也可以写表演、空间或视觉意象的发展。简述视觉风格。"
         "歌词落点须点明哪个具体动作或画面变化承载全曲的主要表达；只引用一句歌词不足以说明关联。"
         "纯音乐写情绪落点。声画落点须来自给定听感，写清音乐变化时画面发生什么。\n"
-        "creative_angles 是本批随机抽取的切入角度，三个方案各以其中一个作为构思起点，不必在文中点明；"
+        "creative_angles 是本次随机抽取的切入角度，每个方案各以其中一个作为构思起点，不必在文中点明；"
         "与用户的创作要求或歌曲明显不合时，以用户要求和歌曲为准。\n"
         "previous_concepts 仅用于识别旧方案的具体事件、关键行动与收束方式。歌曲主题、情绪和用户指定的元素"
-        "可以反复出现。同批的三种故事或视觉过程也应明显不同，只替换职业、场地或道具不算新构想。"
+        "可以反复出现。同一次生成的各个故事或视觉过程也应明显不同，只替换职业、场地或道具不算新构想。"
         "交稿前逐一检查：若与歌曲的联系只剩一句歌词、一个道具或一次踩点，重构该方案。"
-        "只返回共同解读和三个完成的候选，不输出检查过程。")
+        "只返回共同解读和 count 个完成的候选，不输出检查过程。")
     client = ModelClient(config, "rewrite", folder, settings=dict(config.model("rewrite"), system_prompt=prompt))
     batch = client.chat_result("mv2-directions", [{"type": "text", "text": json.dumps(brief, ensure_ascii=False)}], DirectionBatch)
-    directions = [dict(d.model_dump(), id=uuid4().hex) for d in batch.directions]
+    # Generation runs are still stored together: scripts read the shared interpretation and instruction.
+    directions = [dict(d.model_dump(), id=uuid4().hex) for d in batch.directions[:brief.get("count", 3)]]
     def append(project, _folder):
         project.setdefault("direction_batches", []).append({
             "job_id": job_id, "version": request.get("version"), "instruction": brief["instruction"],
@@ -402,9 +414,9 @@ CREATIVE_ANGLES = (
 )
 
 
-def creative_angles():
-    """Random starting points for one batch, so new directions are pushed apart without relying on history alone."""
-    return random.sample(CREATIVE_ANGLES, 3)
+def creative_angles(count=3):
+    """Random starting points for one generation run, so new directions are pushed apart without relying on history alone."""
+    return random.sample(CREATIVE_ANGLES, count)
 
 
 def previous_concepts(p):
@@ -556,7 +568,8 @@ class Desk:
                 return None
             job = store.job(row[0])
         return {"id": job["id"], "status": job["status"], "error": job["error"],
-                "instruction": job["request"]["brief"]["instruction"], "first_direction": job["result_id"]}
+                "instruction": job["request"]["brief"]["instruction"], "count": job["request"]["brief"].get("count", 3),
+                "first_direction": job["result_id"]}
 
     def write_copy(self, pid, project):
         """Write a copied project next to the source, with the source's audio files."""
@@ -938,7 +951,7 @@ def register(app, config, catalog):
         return task
 
     @router.post("/projects/{pid}/directions", status_code=202)
-    def directions(pid: UUID, body: DirectionRequest, expected: str | None = None, version: int | None = None):
+    def directions(pid: UUID, body: DirectionsRequest, expected: str | None = None, version: int | None = None):
         with project_files.locked(pid):
             p = project_files.read(pid)
             if expected is not None and p["updated"] != expected:
@@ -947,18 +960,28 @@ def register(app, config, catalog):
                 raise ValueError("只有草稿可以生成候选方案")
             brief = song_brief(p, body.instruction)
             brief["previous_concepts"] = previous_concepts(p)
-            brief["creative_angles"] = creative_angles()
+            brief["count"] = body.count
+            brief["creative_angles"] = creative_angles(body.count)
             job = catalog.store.enqueue("mv2_directions", {"project_id": pid.hex, "version": version, "brief": brief})
         return desk.direction_status(pid, job)
 
-    @router.delete("/projects/{pid}/directions/{did}")
-    def delete_direction(pid: UUID, did: UUID, expected: str):
+    def remove_directions(pid, ids, expected):
         def save(p, folder):
-            _, direction = library_direction(p, did)
-            direction["deleted"] = True
+            for did in dict.fromkeys(ids):
+                _, direction = library_direction(p, did)
+                direction["deleted"] = True
             if not p["scripts"] and not any(not d.get("deleted") for b in p["direction_batches"] for d in b["directions"]):
                 p["stage"] = "待选导演方案"
         return project_files.change(pid, save, expected)
+
+    @router.delete("/projects/{pid}/directions/{did}")
+    def delete_direction(pid: UUID, did: UUID, expected: str):
+        return remove_directions(pid, [did], expected)
+
+    @router.post("/projects/{pid}/directions/delete")
+    def delete_directions(pid: UUID, body: DirectionIds, expected: str):
+        """Delete several directions at once; scripts already written from them keep their copy."""
+        return remove_directions(pid, body.ids, expected)
 
     @router.post("/projects/{pid}/script-drafts")
     def create_draft(pid: UUID, body: DraftRequest, expected: str, version: int | None = None):

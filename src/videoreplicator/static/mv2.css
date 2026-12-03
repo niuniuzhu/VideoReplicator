@@ -591,40 +591,20 @@
 .direction-index header,.direction-sheet header,.direction-origin { display:flex; align-items:center; gap:var(--space-2) }
 .direction-index header { padding:var(--space-2) var(--space-4); border-bottom:1px solid var(--line) }
 #mv2-view .direction-index header h2 { margin:0; font-size:var(--text-section) }
-.direction-index header span,.direction-origin,.direction-choices h3 { color:var(--muted); font-size:var(--text-label) }
+.direction-index header span,.direction-origin { color:var(--muted); font-size:var(--text-label) }
 .direction-index header button,.direction-sheet header button { margin-inline-start:auto; flex:none }
+.direction-index header [data-select-mode]:not([hidden]) + button { margin-inline-start:0 }
 .direction-index [data-generate] { color:var(--brand); background:var(--tint) }
 .direction-index [data-generate]:hover { color:var(--on-brand); background:var(--brand-fill) }
-.direction-choices section + section { margin-block-start:var(--space-3); border-block-start:1px solid var(--control-line) }
-#mv2-view .direction-choices h3 { margin:0; padding:var(--space-2) var(--space-4); background:var(--surface-subtle); color:var(--ink); font-size:var(--text-label); font-weight:600 }
 #mv2-view .direction-choices button { width:100%; display:grid; justify-items:start; gap:var(--space-1); padding:var(--space-3) var(--space-4); border:0; border-radius:0; text-align:start; background:transparent; color:var(--ink) }
 #mv2-view .direction-choices button:hover { background:var(--hover-bg) }
 #mv2-view .direction-choices button[aria-current=true] { background:var(--tint); box-shadow:inset 2px 0 var(--brand-fill) }
 .direction-choices button strong { display:block; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
 .direction-reading { min-width:0; padding:var(--space-6) var(--space-8); container:direction-reading / inline-size }
-.direction-batch,.direction-reading > .direction-sheet { max-width:46rem; margin-inline:auto }
-#mv2-view .direction-batch-head { margin:0; color:var(--muted); font-size:var(--text-label) }
-.direction-interpretation { margin-top:var(--space-2) }
+.direction-reading > .direction-sheet { max-width:46rem; margin-inline:auto }
+.direction-interpretation { margin-top:var(--space-4) }
 #mv2-view .direction-interpretation summary { color:var(--muted); font-size:var(--text-label) }
 #mv2-view .direction-interpretation p { max-width:80ch; margin:var(--space-2) 0 0; color:var(--muted); white-space:pre-line; line-height:var(--line-prose) }
-.direction-columns { margin-top:var(--space-3) }
-.direction-columns > .direction-sheet:not(.is-selected) { display:none }
-/* Wide: the batch's directions sit side by side for comparison. */
-@container direction-reading (min-width:72rem){
-  .direction-batch { max-width:none; margin:0 }
-  /* Subgrid rows line up title, concept, action and facts across columns. */
-  .direction-columns { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); grid-template-rows:repeat(5,auto); margin-top:var(--space-4); border-block:1px solid var(--line) }
-  .direction-columns > .direction-sheet { display:grid; grid-row:span 5; grid-template-rows:subgrid; align-content:start }
-  .direction-columns .direction-sheet > form { align-self:start }
-  .direction-columns > .direction-sheet:not(.is-selected) { display:grid }
-  .direction-columns > .direction-sheet { min-width:0; padding:var(--space-4) var(--space-5) var(--space-5); cursor:pointer }
-  .direction-columns > .direction-sheet + .direction-sheet { border-inline-start:1px solid var(--line) }
-  .direction-columns > .direction-sheet:hover { background:var(--hover-bg) }
-  .direction-columns > .direction-sheet.is-selected { background:var(--tint); box-shadow:inset 0 2px var(--brand-fill); cursor:auto }
-  #mv2-view .direction-columns .direction-sheet h2 { font-size:var(--text-title) }
-  .direction-columns .direction-sheet dl { grid-template-columns:1fr; align-content:start; align-self:start; gap:var(--space-1); padding-bottom:0; border-bottom:0 }
-  .direction-columns .direction-sheet dd + dt { margin-top:var(--space-3) }
-}
 #mv2-view .direction-sheet h2 { font-size:var(--text-story-title); margin:var(--space-2) 0 }
 .direction-origin { flex-wrap:wrap }
 .direction-sheet p,.direction-sheet dd { white-space:pre-line; line-height:var(--line-prose); margin:0 }
@@ -638,12 +618,28 @@
  .direction-index { position:static; max-height:none; border-inline-end:0; border-bottom:1px solid var(--line) }
  .direction-index header { border:0 }
  .direction-choices { display:none }
+ .direction-library.is-selecting .direction-choices { display:block }
+ #mv2-view .direction-library.is-selecting .direction-picker { display:none }
  #mv2-view .direction-picker { display:grid; grid-template-columns:auto minmax(0,1fr); align-items:center; padding:0 var(--space-4) var(--space-3); color:var(--muted) }
  .direction-picker select { width:100%; min-width:0 }
  .direction-reading { padding:var(--space-4) var(--main-pad-x) }
  .direction-sheet dl { grid-template-columns:1fr; gap:var(--space-1) }
  .direction-sheet dd + dt { margin-top:var(--space-3) }
 }
+/* Choosing several directions to delete: checkboxes on rows and a bar above the list. */
+.direction-row { display:flex; align-items:center }
+.direction-row input { flex:none; margin:0 0 0 var(--space-4) }
+.direction-row input[hidden] { display:none }
+.direction-row button { flex:1 1 auto; min-width:0 }
+#mv2-view .is-selecting .direction-choices button[aria-current=true] { background:transparent; box-shadow:none }
+#mv2-view .is-selecting .direction-row:has(input:checked) { background:var(--tint) }
+.direction-index .direction-bulk:not([hidden]) { display:flex; align-items:center; gap:var(--space-2); padding:var(--space-1) var(--space-2) var(--space-1) var(--space-4); background:var(--surface-subtle); border-bottom:1px solid var(--line); color:var(--muted); font-size:var(--text-label) }
+.direction-bulk [data-picked] { flex:1 1 auto; min-width:0 }
+.direction-bulk button { flex:none }
+#mv2-view .direction-count { justify-self:stretch; min-width:0; margin:0; padding:0; border:0 }
+#mv2-view .direction-count legend { padding:0; margin-bottom:var(--space-1); color:var(--muted); font-size:var(--text-label) }
+.direction-count .studio-seg { grid-template-columns:repeat(6,1fr) }
+#mv2-view .direction-count .studio-seg label { margin:0; background:none; justify-items:stretch }
 .direction-index .direction-task:not([hidden]) { display:flex; align-items:center; justify-content:space-between; gap:var(--space-2); padding:var(--space-2) var(--space-4); background:var(--surface-subtle); color:var(--muted); font-size:var(--text-label); overflow-wrap:anywhere }
 
 #mv2-view .studio-empty-step { margin:var(--space-8) auto; padding-inline:var(--space-3) }

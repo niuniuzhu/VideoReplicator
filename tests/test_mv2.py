@@ -27,8 +27,10 @@ class ProjectListeningTest(unittest.TestCase):
             saved = read_json(path)
             saved.update(song={"duration": 12}, listening="钢琴", lyrics="向前走")
             write_json(path, saved)
-            payload = {"instruction": "远景"}
+            payload = {"instruction": "远景", "count": 2}
+            self.assertEqual(client.post(route + "/directions", json={"count": 7}).status_code, 422)
             queued = client.post(route + "/directions", json=payload)
+            self.assertEqual(queued.json()["count"], 2)
             self.assertEqual(queued.status_code, 202)
             self.assertEqual(client.post(route + "/directions", json=payload).json()["id"], queued.json()["id"])
             started, release = Event(), Event()
@@ -38,7 +40,7 @@ class ProjectListeningTest(unittest.TestCase):
                 self.assertTrue(release.wait(5))
                 brief = json.loads(content[0]["text"])
                 self.assertEqual((brief["lyrics"], brief["instruction"]), ("向前走", "远景"))
-                self.assertEqual(len(set(brief["creative_angles"])), 3)
+                self.assertEqual((brief["count"], len(set(brief["creative_angles"]))), (2, 2))
                 return schema(song_interpretation="前行", directions=[
                     dict(title=str(i), concept="离开", visual_style="远景", lyric_anchor="出发", music_cue="鼓声") for i in range(3)])
 
@@ -55,7 +57,8 @@ class ProjectListeningTest(unittest.TestCase):
                     worker.join(5)
             state = client.get(route + "/direction-task").json()
             self.assertEqual(state["status"], "succeeded", state)
-            self.assertEqual(len(state["batch"]["directions"]), 3)
+            # The model returned one more than asked; only the requested number is kept.
+            self.assertEqual(len(state["batch"]["directions"]), 2)
             final = read_json(path)
             self.assertEqual(final["name"], "改名")
             self.assertEqual(final["updated"], edit.json()["updated"])
@@ -210,6 +213,31 @@ class ProjectListeningTest(unittest.TestCase):
             response = client.post(route + "/script-drafts", params={"expected": deleted["updated"]},
                                    json={"direction_id": choice["id"]})
             self.assertEqual(response.status_code, 400)
+
+    def test_directions_delete_together_across_runs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            client = TestClient(create_app(initialize(Path(tmp) / "config.toml"), start_worker=False), headers={"X-VideoReplicator": "1"})
+            project = client.post("/api/mv2/projects", json={"name": "批量删除"}).json()
+            route = "/api/mv2/projects/" + project["id"]
+            path = Path(tmp) / "data" / "mv2" / project["id"] / "project.json"
+            saved = read_json(path)
+            ids = [str(i) * 32 for i in range(1, 5)]
+            saved.update(stage="已有导演方案", direction_batches=[
+                {"instruction": "", "directions": [{"id": ids[0]}, {"id": ids[1]}]},
+                {"instruction": "", "directions": [{"id": ids[2]}, {"id": ids[3]}]}])
+            write_json(path, saved)
+            removed = client.post(route + "/directions/delete", params={"expected": saved["updated"]},
+                                  json={"ids": [ids[1], ids[2], ids[2]]}).json()
+            flags = [bool(d.get("deleted")) for b in removed["direction_batches"] for d in b["directions"]]
+            self.assertEqual(flags, [False, True, True, False])
+            # One missing id rejects the whole request, so nothing is half deleted.
+            failed = client.post(route + "/directions/delete", params={"expected": removed["updated"]},
+                                 json={"ids": [ids[0], ids[1]]})
+            self.assertEqual(failed.status_code, 400)
+            self.assertFalse(read_json(path)["direction_batches"][0]["directions"][0].get("deleted"))
+            emptied = client.post(route + "/directions/delete", params={"expected": removed["updated"]},
+                                  json={"ids": [ids[0], ids[3]]}).json()
+            self.assertEqual(emptied["stage"], "待选导演方案")
 
     def test_draft_can_only_finish_from_its_own_batch(self):
         with tempfile.TemporaryDirectory() as tmp:
