@@ -134,11 +134,21 @@ function bindClipPrompt(card, promptPanel, clip, clipPath, {inlinePrompt, prompt
   const editDefault = promptPanel.querySelector("[data-edit-default]");
   const form = promptPanel.querySelector("[data-default-form]");
   const field = form.querySelector("textarea");
+  const promptText = promptPanel.querySelector("pre");
+  if (inlinePrompt) {
+    field.parentElement.replaceWith(field);
+    field.setAttribute("aria-label", "分镜提示词");
+    field.className = "h3-prompt";
+    field.addEventListener("keydown", event => {
+      if (event.key === "Escape" && !event.isComposing) closeEditor();
+    });
+  }
   const feedback = promptPanel.querySelector("[data-default-state]");
   let expectedEdit;
   editDefault.onclick = () => {
     expectedEdit = clip.edit_number || 0;
     field.value = effectivePrompt(clip);
+    if (inlinePrompt) promptText.hidden = true;
     form.hidden = false;
     editDefault.hidden = true;
     feedback.textContent = "";
@@ -146,6 +156,7 @@ function bindClipPrompt(card, promptPanel, clip, clipPath, {inlinePrompt, prompt
   };
   function closeEditor() {
     form.hidden = true;
+    if (inlinePrompt) promptText.hidden = false;
     editDefault.hidden = false;
     editDefault.focus();
   }
@@ -188,7 +199,9 @@ function arrangeClipCard(card, tray, studio, promptPanel, promptLabel) {
       const editDefault = promptPanel.querySelector("[data-edit-default]");
       const tools = promptToggle.parentElement;
       promptToggle.replaceWith(promptLabel);
-      editDefault.textContent="编辑";
+      editDefault.className="icon-button";
+      editDefault.innerHTML=icon("edit");
+      editDefault.title="编辑本镜默认提示词";
       editDefault.setAttribute("aria-label","编辑本镜默认提示词");
       tools.append(editDefault);
       promptPanel.prepend(tools);

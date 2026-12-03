@@ -190,6 +190,7 @@
 .studio-shot-main [data-results] > .secondary { justify-self:start }
 .studio-inline-prompt { margin-top:var(--space-3); border-top:1px solid var(--line); padding-top:var(--space-2); color:var(--muted) }
 .studio-inline-prompt strong { font-size:var(--text-label); font-weight:600 }
+.studio-inline-prompt textarea.h3-prompt { display:block; width:100%; box-sizing:border-box; field-sizing:content; resize:none; }
 #mv-output .studio-inline-prompt .h3-prompt { font:var(--text-body)/var(--line-prose) var(--font-ui); color:inherit; background:transparent; border:0; padding:0; margin:var(--space-1) 0 var(--space-2); max-height:none; overflow:visible }
 .studio-shot-main > .mv-shot-tray:not([hidden]) { margin-top:var(--space-2) }
 .studio-delivery { display:flex; flex-wrap:wrap; align-items:center; gap:var(--space-3); padding:var(--card-padding); background:var(--tint); border-inline-start:3px solid var(--brand) }
@@ -250,7 +251,8 @@
 .studio-shot-main > .mv-desk-excerpt > span,.studio-inspector { color:var(--muted); font-size:var(--text-label) }
 .studio-shot-main > .mv-desk-excerpt strong { font-size:var(--text-label) }
 .studio-inspector { display:flow-root; margin-top:var(--space-2); padding-top:var(--space-2); border-top:1px solid var(--line); overflow-wrap:anywhere }
-.studio-inspector h4 { margin:0 0 var(--space-2); color:var(--ink) }
+.studio-inspector > summary { cursor:pointer; color:var(--ink); font-weight:600 }
+.studio-inspector[open] > summary { margin-bottom:var(--space-2) }
 .studio-inspector p { margin:0 0 var(--space-2); line-height:var(--line-prose) }
 .studio-inspector p:last-child { margin-bottom:0 }
 @media(max-width:42rem){

@@ -11,7 +11,7 @@ export async function readBatchProgress(board, options) {
 
 const drafts = new Map();
 
-export function openBatch(owner, version, trigger = document.getElementById("mv-batch"), onState) {
+export function openBatch(owner, version, clips, trigger = document.getElementById("mv-batch"), onState) {
   const hash = location.hash;
   const dialog = document.getElementById("mv-batch-template").content.firstElementChild.cloneNode(true);
   const $ = name => dialog.querySelector("[data-" + name + "]");
@@ -51,7 +51,12 @@ export function openBatch(owner, version, trigger = document.getElementById("mv-
   }
   function draft() {
     editing = true;
-    choices = board.shots.map(shot => ({generate:!shot.existing && !shot.active,tail:false,motion:false,ending_seconds:0}));
+    choices = board.shots.map((shot, index) => ({
+      generate: !shot.existing && !shot.active,
+      tail: clips[index]?.plan?.entry === "同镜续段",
+      motion: false,
+      ending_seconds: 0
+    }));
   }
   function summary() {
     const count = choices.filter(s => s.generate).length;
@@ -117,7 +122,8 @@ export function openBatch(owner, version, trigger = document.getElementById("mv-
       const status = editing ? (shot.active ? "单镜任务进行中" : "") :
         state === "skipped" && choice.job ? (choice.external ? "沿用单镜任务" : "沿用成片") : labels[state];
       row.querySelector("strong").textContent = "分镜 " + (i+1) + (status ? " · " + status : "");
-      row.querySelector("small").textContent = shot.start + "–" + shot.end + " 秒";
+      const entry = clips[i]?.plan?.entry;
+      row.querySelector("small").textContent = shot.start + "–" + shot.end + " 秒" + (entry ? " · " + entry : "");
       row.querySelector('[name="generate"]').after(shot.existing ? "重新生成" : "生成");
       for (const input of row.querySelectorAll('input[type="checkbox"]')) {
         input.setAttribute("aria-label", `分镜 ${i + 1} ${input.parentElement.textContent}`);

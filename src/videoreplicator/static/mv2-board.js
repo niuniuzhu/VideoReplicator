@@ -127,7 +127,7 @@ export async function renderBoard(view, p, page, {step, v, ver, referenceNumber,
     }
     const batch=tools.querySelector("[data-batch]");
     batch.disabled=false;
-    batch.onclick=()=>openBatch(record.id,v,batch,data=>showQueue(v,data));
+    batch.onclick=()=>openBatch(record.id,v,record.snapshot.clips,batch,data=>showQueue(v,data));
     if(queueRequested)batch.click();
     status.remove();
   } catch(error) {
