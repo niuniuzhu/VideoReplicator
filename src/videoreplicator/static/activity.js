@@ -96,8 +96,7 @@
   const KINDS = {video_generation: "视频生成", analyze: "视频分析", import: "导入视频", asset: "资产生图",
     rewrite: "改写故事", story: "生成故事", mv2_directions: "导演方案"};
   let data = {active: [], failed: [], counts: {active: 0, failed: 0}}, projects = null, projectsRead = 0, timer;
-  const pad = n => String(n).padStart(2, "0");
-  const clock = iso => { const d = new Date(iso); return isNaN(d) ? "" : pad(d.getHours()) + ":" + pad(d.getMinutes()); };
+  const clock = iso => { const d = new Date(iso); return isNaN(d) ? "" : pad2(d.getHours()) + ":" + pad2(d.getMinutes()); };
 
   async function projectNames() {
     if (projects && Date.now() - projectsRead < 60000) return projects;
@@ -112,7 +111,7 @@
     const t = job.target || {}, kind = t.upscale_of ? "超分" : KINDS[job.kind] || job.kind;
     const mv2 = t.mv_record_id?.startsWith("mv2_") ? t.mv_record_id.slice(4) : null;
     const pid = mv2 || t.project_id;
-    const shot = Number.isInteger(t.clip_index) ? "镜 " + pad(t.clip_index + 1) : "";
+    const shot = Number.isInteger(t.clip_index) ? "镜 " + shotNumber(t.clip_index) : "";
     let title = kind, href = callsHref("job_id", job.id);
     if (pid) {
       const name = projects?.[pid] || "MV 项目";

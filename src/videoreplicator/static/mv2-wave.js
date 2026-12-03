@@ -27,8 +27,6 @@ export async function readPeaks(src) {
   return peakCache.get(src);
 }
 
-const clock = seconds => String(Math.floor(seconds / 60)).padStart(2, "0") + ":" + String(Math.floor(seconds % 60)).padStart(2, "0");
-
 export function peakPath(peaks) {
   return peaks.map((v, i) => { const h = Math.max(2, v * 92); return `M${i + .5} ${(50 - h / 2).toFixed(1)}V${(50 + h / 2).toFixed(1)}`; }).join("");
 }

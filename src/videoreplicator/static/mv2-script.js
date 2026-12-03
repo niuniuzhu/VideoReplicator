@@ -289,7 +289,7 @@ export function renderScript(view, p, ver, {key, needs, params, post, go, url, s
       const opening = section.narrative.trim().split(/[，。！？；\n]/, 1)[0];
       const excerpt = opening.length > 16 ? opening.slice(0,16) + "…" : opening;
       const label = title && !/^段落\s*\d+$/.test(title) ? title : excerpt;
-      return [String(index+1).padStart(2,"0"), label].filter(Boolean).join(" · ");
+      return [shotNumber(index), label].filter(Boolean).join(" · ");
     });
     const groups = doc ? [
       ["创意",doc.director,"director"],

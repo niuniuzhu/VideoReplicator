@@ -16,10 +16,6 @@ const transport = document.querySelector("#studio-track");
 const track = transport.querySelector("audio");
 const playButton = transport.querySelector("[data-track-play]");
 const seekBar = transport.querySelector("[data-track-seek]");
-const clock = seconds => {
-  const s = Math.max(0, seconds || 0);
-  return String(Math.floor(s / 60)).padStart(2, "0") + ":" + String(Math.floor(s % 60)).padStart(2, "0");
-};
 // The project transport drives every time-linked view (waveform, lyrics, cues).
 function syncTransport() {
   const duration = Number.isFinite(track.duration) ? track.duration : 0;
@@ -212,7 +208,7 @@ function showAudio(view, p, {post, go, url, readProject, current}) {
     board=fresh;
     board.innerHTML=`<div class="structure-head" aria-hidden="true"><span>段落</span><span>听感</span><span>歌词${hasLyrics?"":" · 尚未识别"}</span></div>`+rows.map((s,i)=>`
       <article class="structure-row" data-start="${s.start}" data-end="${s.end}">
-        <div class="structure-time"><b>${s.whole?"全曲":String(i+1).padStart(2,"0")}</b>
+        <div class="structure-time"><b>${s.whole?"全曲":shotNumber(i)}</b>
           <button type="button" class="text-button" data-time="${s.start}" aria-label="从 ${clock(s.start)} 播放这一段">${clock(s.start)}–${clock(s.end)}</button>
           <small>${Math.round(s.end-s.start)} 秒</small></div>
         <div class="structure-listening">${s.whole?`<p class="muted">${project.listening?"":"生成听感后，这里按段落说明音乐的走向。"}</p>`:`${s.title?`<h3>${esc(s.title)}</h3>`:""}<p>${timeLinks(s.text).replace(/\n/g,"<br>")}</p>`}
@@ -617,7 +613,7 @@ export async function open(hash, loadedProject) {
     const note=document.createElement("p");
     note.className="studio-line-note is-warn";
     note.innerHTML=changes
-      ? `<svg aria-hidden="true"><use href="#i-alert"/></svg><span>切镜之后剧本改过第 ${changes.join("、")} 段，影响镜头 ${shots.map(n=>String(n).padStart(2,"0")).join("、") || "（无）"}。可以只按新剧本重写这几镜的描述，已生成的视频不会删除。</span>
+      ? `<svg aria-hidden="true"><use href="#i-alert"/></svg><span>切镜之后剧本改过第 ${changes.join("、")} 段，影响镜头 ${shots.map(n=>pad2(n)).join("、") || "（无）"}。可以只按新剧本重写这几镜的描述，已生成的视频不会删除。</span>
         ${shots.length?'<button type="button" class="primary" data-rewrite-shots>重写这几镜</button>':""}<button type="button" class="secondary" data-keep-shots>保持不变</button>`
       : `<svg aria-hidden="true"><use href="#i-alert"/></svg><span>剧本的段落或时间改过，这次切镜对不上新剧本了。可以重新切镜，旧的镜头表会留在切镜历史里。</span>
         <a class="primary" href="${esc(url("refs?v="+board.script))}">重新切镜</a><button type="button" class="secondary" data-keep-shots>保持不变</button>`;
@@ -634,7 +630,7 @@ export async function open(hash, loadedProject) {
       for(const button of note.querySelectorAll("button"))button.disabled=true;
       try{
         for(const [k,n] of shots.entries()){
-          status.textContent="正在重写镜 "+String(n).padStart(2,"0")+"（"+(k+1)+"/"+shots.length+"）…";
+          status.textContent="正在重写镜 "+pad2(n)+"（"+(k+1)+"/"+shots.length+"）…";
           const {prompt}=await post("boards/"+boardNumber+"/shots/"+n+"/rewrite",{prompt:board.clips[n-1].prompt,requirements:"剧本对应段落已修改：按新的段落内容改写本镜，保持时长、图片编号和前后镜头的衔接。"});
           const saved=await post("boards/"+boardNumber+"/shots/"+n+"/edit"+revision(),{prompt});
           p.updated=saved.updated;

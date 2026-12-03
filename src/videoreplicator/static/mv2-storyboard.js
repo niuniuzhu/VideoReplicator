@@ -2,7 +2,6 @@ import {img} from "./mv2-forms.js";
 
 // 拍摄 › 镜头表: the shot list as a grid of shots — the reference picture each shot is
 // built on, its span of the song, its plan and prompt. A shot opens in 拍摄.
-const pad = n => String(n).padStart(2, "0");
 const STATE = {done: "已有成片", old: "用的旧图 · 可重拍", failed: "生成失败", running: "生成中"};
 
 export function showStoryboard(view, p, tree, n, {url, post}) {
@@ -19,7 +18,7 @@ export function showStoryboard(view, p, tree, n, {url, post}) {
       const title = opening.trim().split(/[，。；;\n]/u, 1)[0] || "参考图 " + clip.picture;
       return `<li><a class="studio-shot-card" href="${esc(url("board/" + n + "/" + (i + 1)))}" aria-label="镜 ${i + 1}，在拍摄中打开">
         <figure>${ref?.asset ? img(ref.asset) : '<span class="studio-shot-blank">没有参考图</span>'}</figure>
-        <header><b>${pad(i + 1)}</b><span>${esc(title)}</span><span class="studio-shot-state" data-shot-state="${i}" hidden></span></header>
+        <header><b>${shotNumber(i)}</b><span>${esc(title)}</span><span class="studio-shot-state" data-shot-state="${i}" hidden></span></header>
         <small>${time(clip.start)}–${time(clip.end)} · ${span.toFixed(1)} 秒${clip.plan?.entry ? " · " + esc(clip.plan.entry) : ""}${ref ? " · 图 " + clip.picture + " " + esc(ref.name) : ""}</small>
         <p>${esc(prompt(clip.prompt))}</p></a></li>`;
     }).join("")}</ol>`;

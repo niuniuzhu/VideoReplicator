@@ -1,7 +1,6 @@
 import {BARS, peakPath, readPeaks} from "./mv2-wave.js";
 
 const get = id => document.getElementById("mv-" + id);
-const clock = seconds => String(Math.floor(seconds / 60)).padStart(2, "0") + ":" + String(Math.floor(seconds % 60)).padStart(2, "0");
 const marks = {
   ready:'<path fill="currentColor" stroke="none" d="M6 3l14 9-14 9z"/>',
   idle:'<circle cx="12" cy="12" r="8"/>', queued:'<use href="#i-clock"/>',
@@ -341,7 +340,7 @@ export function createWorkspace(board, cards, studio) {
           row.removeAttribute("data-reference");
         }
       };
-      row.firstElementChild.textContent = String(index + 1).padStart(2,"0");
+      row.firstElementChild.textContent = shotNumber(index);
       const clip = board.clips[index];
       const opening = clip.plan?.opening || clip.plan?.action || clip.plan?.reason || clip.prompt || "";
       const description = opening.trim().split(/[，。；;\n]/u, 1)[0] || "参考图 " + clip.picture;

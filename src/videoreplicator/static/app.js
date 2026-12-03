@@ -690,7 +690,7 @@ const stamp = (v) =>
 function analysisShot(shot, index) {
   const visibleText = shot.visible_text ? `<dt>画面文字</dt><dd>${esc(shot.visible_text)}</dd>` : "";
   return `<article class="shot-row">
-    <div><span class="shot-number">镜头 ${String(index + 1).padStart(2, "0")}</span><button class="text-button" data-seek="${shot.start}">${stamp(shot.start)}–${stamp(shot.end)}</button></div>
+    <div><span class="shot-number">镜头 ${shotNumber(index)}</span><button class="text-button" data-seek="${shot.start}">${stamp(shot.start)}–${stamp(shot.end)}</button></div>
     <div><p>${esc(shot.description)}</p><dl class="shot-details"><dt>运镜</dt><dd>${esc(shot.camera || "未提供")}</dd>${visibleText}</dl></div>
   </article>`;
 }
