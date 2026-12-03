@@ -2204,9 +2204,32 @@ async function main() {
     assert.equal(requests.filter(r => r.path === '/api/catalog/' + catalogItems[1].id).length, 1);
     await evaluate("document.querySelector('.catalog-dialog[open] [data-close]').click()");
     await evaluate("location.hash='mv-studio/script_fixture/refs/needs?v=1'");
-    await until("document.querySelector('#generate-all')?.textContent === '补齐 1 张缺图'");
+    await until("document.querySelector('.studio-prep [data-pending-filter]:checked') && document.querySelector('[data-missing-count]').textContent==='1'");
+    assert.equal(await evaluate("document.querySelectorAll('.studio-need:not([hidden])').length"),1);
+    await evaluate("document.querySelector('[data-pending-filter]').click()");
+    await until("document.querySelector('[data-pending-filter]:not(:checked)') && document.querySelector('.studio-bar #generate-all')?.checkVisibility()");
+    assert.equal(await evaluate("document.querySelectorAll('.studio-need:not([hidden])').length"),1);
+    await evaluate("document.querySelector('.studio-prep-side [data-fill]').click()");
+    await until("location.hash.endsWith('/refs?v=1&filter=needs') && document.querySelector('#generate-all')?.checkVisibility()");
+    await evaluate("document.querySelector('.studio-need [data-library]').click()");
+    await until("document.querySelector('dialog.catalog-dialog[open]')");
+    await evaluate("document.querySelector('dialog.catalog-dialog[open] [data-close]').click()");
+    await evaluate(`(() => {
+      const file=document.querySelector('.studio-need input[type=file]');
+      const transfer=new DataTransfer();
+      transfer.items.add(new File(['fixture'],'reference.png',{type:'image/png'}));
+      file.files=transfer.files;
+      file.dispatchEvent(new Event('change'));
+    })()`);
+    await until("document.querySelector('[data-complete]')?.checkVisibility()");
+    assert.equal(directorProject.slots.length,1);
+    directorProject.slots[0].asset=null;
+    await evaluate("location.hash='mv-studio/script_fixture/refs/needs?v=1'");
+    await until("document.querySelector('#generate-all')?.checkVisibility()");
     await click('generate-all');
-    await until("document.querySelector('#generate-all')?.textContent === '参考图已齐 1/1'");
+    await until("document.querySelector('#ref-batch-confirm[open]')");
+    await evaluate("document.querySelector('#ref-batch-confirm [data-choice=all]').click()");
+    await until("document.querySelector('[data-complete]')?.checkVisibility() && document.querySelector('[data-missing-count]').textContent==='0'");
     assert.equal(directorProject.updated, 'image-created');
     directorProject.slots.push({...scriptRef, name:'空槽位', script:1, asset:null});
     await evaluate(`(() => {

@@ -31,7 +31,7 @@ function bindReferenceSelection(form, project, previous, url, allowRepair) {
       manage.href = url("refs?v=" + version);
       manage.hidden = !fill.hidden;
     }
-    fill.href = url(references.length ? "refs/needs?v=" + version : "refs?v=" + version);
+    fill.href = url(references.length ? "refs?v=" + version + "&filter=needs" : "refs?v=" + version);
   }
   function validate() {
     const selected = grid.querySelectorAll("input:checked").length;
@@ -85,7 +85,7 @@ export function makeBoardForm(project, page, {previous, sourceScript, onSaved, o
   form.innerHTML=`<div class="board-fields"><div class="board-settings">${versionSelect("剧本版本",project.scripts,sourceScript)}
     <label>单镜时长上限<select name="max_shot">${[5,10,15,30].map(n=>`<option value="${n}" ${n===(previous?.max_shot||15)?"selected":""}>${n} 秒</option>`).join("")}</select></label></div>
     <section class="board-references"><div class="board-reference-heading"><h3>使用的参考图</h3><span data-count></span>
-    <a data-fill>去补图</a>${onCancel?"":'<a data-manage>参考图</a>'}</div><div class="v2-grid"></div></section>
+    <a data-fill>补齐参考图</a>${onCancel?"":'<a data-manage>参考图</a>'}</div><div class="v2-grid"></div></section>
     <details class="v2-board-extra" ${previous?.requirements?"open":""}><summary>补充切镜要求</summary><textarea aria-label="补充切镜要求" name="requirements" maxlength="4000">${esc(previous?.requirements)}</textarea></details></div>
     <footer><span role="status"></span>${onCancel?'<button type="button" class="secondary">取消</button>':""}${submit(onCancel?"生成":"切分镜头")}</footer>`;
   if (onCancel) form.querySelector("[type=button]").onclick = onCancel;

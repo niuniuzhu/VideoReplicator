@@ -300,7 +300,7 @@ function showBoardPreparation(view, p, page, ver, boardsOf) {
         project.listening && project.lyrics_ready!==false?"":`<a href="${esc(url("audio"))}">去听歌页</a>`),
       check(!!script && !script.draft,"剧本",doc?doc.sections.length+" 段 · 需要 "+references.length+" 张素材":"按文本剧本生成"),
       check(references.length?!missing:ready>0,"参考图",references.length?(missing?"还缺 "+missing+" 张":"都已就绪 · "+ready+" 张可用"):(ready?ready+" 张可用":"还没有可用的图"),
-        missing?`<a href="${esc(url("refs/needs?v="+ver))}">按剧本逐张补图</a>`:"")
+        missing && !page.pendingOnly?`<a href="${esc(url("refs?v="+ver+"&filter=needs"))}">补齐参考图</a>`:"")
     ].join("");
   }
   let form;
@@ -315,8 +315,8 @@ function showBoardPreparation(view, p, page, ver, boardsOf) {
   mountForm(p);
   return renderReferences(view.querySelector(".studio-prep-refs"), p, {
     ...page, title:"参考图", n:0,
-    go: s => go(s==="refs" ? "refs?v="+ver : s),
-    url: s => url(s==="refs" ? "refs?v="+ver : s),
+    go: s => go(s==="refs" ? "refs?v="+ver+(page.pendingOnly?"&filter=needs":"") : s),
+    url: s => url(s==="refs" ? "refs?v="+ver+(page.pendingOnly?"&filter=needs":"") : s),
     onReferenceUpdate: fn => page.onReferenceUpdate((version, project) => {
       fn(version, project);
       if(project && version===ver)mountForm(project);
@@ -399,7 +399,7 @@ export async function open(hash, loadedProject) {
   root.innerHTML='<p role="status">正在读取…</p>';
   if (!id) return showProjectList(current);
   let syncReferences, arrivingProject;
-  if(rawStep==="refs" && arg!=="needs" || rawStep==="board"){
+  if(rawStep==="refs" || rawStep==="board"){
     receiveReferences=(owner,version,project)=>{
       if(owner!==id || !current())return;
       if(syncReferences)syncReferences(version,project);
@@ -570,7 +570,16 @@ export async function open(hash, loadedProject) {
   }
   const refsInfo=script && !script.draft ? tree.refs(ver) : null;
   const referencePage = {
-    ...page, ver, onReferenceUpdate: fn => { syncReferences=fn; },
+    ...page, ver, key, params, referenceProgress, pendingOnly:arg==="needs" || params.get("filter")==="needs",
+    onReferenceUpdate: fn => {
+      syncReferences=(version,project)=>{
+        fn(version,project);
+        if(project && version===ver){
+          const latest=lineStatus(project,projectTree(project),line,progress);
+          root.querySelector(".studio-steps").innerHTML=stepsHtml(latest,step,line,url);
+        }
+      };
+    },
     referenceState: number => referenceStates.get([id,ver,number].join("/")),
     boardNumber, slotRevision,
     showSharedImage: (version, number, panel) => showSharedImage(version, number, panel, page),
@@ -578,14 +587,10 @@ export async function open(hash, loadedProject) {
   };
   if(step==="refs"){
     if(!refsInfo)return blocked("doc","先完成剧本","参考图的清单来自剧本。剧本写成后，这里会列出需要的人物、场景和道具。",stepRoute("script",line),"去剧本");
-    if(arg==="needs"){
-      headline({note:"按剧本清单逐张补图"});
-      return renderScript(view, p, ver, {key, needs:true, params, post, go, url, slotRevision, referenceProgress});
-    }
-    if(arg){
+    if(arg && arg!=="needs"){
       // Slot pages return to the list they were opened from.
       const fromNeeds=params.get("from")==="script";
-      const home=fromNeeds?"refs/needs?v="+ver:"refs?v="+ver;
+      const home=fromNeeds?"refs?v="+ver+"&filter=needs":"refs?v="+ver;
       return renderReferences(view, p, {
         ...referencePage, n: Number(arg), detail,
         go: s => go(s==="refs" ? home : s),
@@ -593,8 +598,7 @@ export async function open(hash, loadedProject) {
         backLabel: fromNeeds ? "‹ 返回按剧本补图" : "‹ 返回参考图"
       });
     }
-    headline({note:refsInfo.needed?refsInfo.ready+" / "+refsInfo.needed+" 张"+(refsInfo.missing?" · 还缺 "+refsInfo.missing+" 张":" · 都已就绪"):refsInfo.usable+" 张",
-      next:boardNumber && "storyboard/"+boardNumber, nextLabel:"去分镜", secondary:true});
+    headline({next:boardNumber && "storyboard/"+boardNumber, nextLabel:"去分镜", secondary:true});
     // On narrow screens the 切分镜头 form sits below every image; the head offers a jump to it.
     stepActions.insertAdjacentHTML("afterbegin",`<button type="button" class="${boardNumber?"secondary":"primary"} studio-prep-jump" data-prep-jump>
       <svg aria-hidden="true"><use href="#i-down"/></svg>去切镜</button>`);
