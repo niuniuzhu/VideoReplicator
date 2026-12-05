@@ -19,17 +19,28 @@ export function mountProgram(desk, {clips, total, hasSong, initialShot, onShot},
       <video data-follows-track muted playsinline preload="auto" hidden></video>
       <span class="studio-program-standin" hidden><svg aria-hidden="true"><use href="#i-image"/></svg><span></span></span>
       <span class="studio-program-slate"><b></b><span></span></span>
-      <span class="studio-program-tc"></span></div>
-    <div class="studio-program-bar" role="group" aria-label="全片播放">
-      <button type="button" class="icon-button" data-program-step="-1" aria-label="上一镜开头（[）" title="上一镜 ["><svg aria-hidden="true"><use href="#i-prev"/></svg></button>
-      <button type="button" class="icon-button studio-program-play" data-program-play aria-label="播放全片"${hasSong ? "" : " disabled"}><svg aria-hidden="true"><use href="#i-play"/></svg></button>
-      <button type="button" class="icon-button" data-program-step="1" aria-label="下一镜开头（]）" title="下一镜 ]"><svg aria-hidden="true"><use href="#i-next"/></svg></button>
-      <span class="studio-program-time"><span data-program-now></span> / ${stamp(total)}</span>
-      <span class="studio-program-shot" data-program-shot></span>
-      <span class="studio-program-spacer"></span>
-      <button type="button" class="text-button" data-program-seek="0">从头看</button>
-      <button type="button" class="text-button" data-program-gap hidden></button></div>`;
+      <span class="studio-program-tc"></span></div>`;
   desk.querySelector("#mv-output").before(section);
+  // The transport sits in the timeline header, as on 拍摄: same controls, same keys.
+  const bar = document.createElement("div");
+  bar.className = "studio-tl-transport";
+  bar.setAttribute("role", "group");
+  bar.setAttribute("aria-label", "全片播放");
+  bar.innerHTML = `<button type="button" class="icon-button" data-program-step="-1" aria-label="上一镜开头（[）" title="上一镜 ["><svg aria-hidden="true"><use href="#i-prev"/></svg></button>
+      <button type="button" class="icon-button studio-tl-play" data-program-play aria-label="播放全片（空格）"${hasSong ? "" : " disabled"}><svg aria-hidden="true"><use href="#i-play"/></svg></button>
+      <button type="button" class="icon-button" data-program-step="1" aria-label="下一镜开头（]）" title="下一镜 ]"><svg aria-hidden="true"><use href="#i-next"/></svg></button>
+      <span class="studio-tl-clock"><span data-program-now></span><span class="studio-tl-total"> / ${stamp(total)}</span></span>
+      <span class="studio-tl-inner" data-program-shot></span>
+      <span class="studio-tl-modes">
+        <button type="button" class="secondary" data-program-loop aria-pressed="false" title="播完全片后从头再来"><svg aria-hidden="true"><use href="#i-refresh"/></svg>循环</button>
+        <button type="button" class="text-button" data-program-seek="0">从头看</button>
+        <button type="button" class="text-button" data-program-gap hidden></button>
+      </span>`;
+  const rail = desk.querySelector(".mv-directory");
+  rail?.querySelector(":scope > header h2")?.after(bar);
+  if (rail) rail.dataset.program = "";
+  let loopAll = false;
+  try { loopAll = JSON.parse(localStorage.getItem("mv2-review-playback"))?.loop === true; } catch {}
   const frame = section.querySelector(".studio-program-frame"), still = frame.querySelector("img");
   const videos = [...frame.querySelectorAll("video")], standin = frame.querySelector(".studio-program-standin");
   let shown = -1, active = null, raf = 0, last = 0;
@@ -95,15 +106,17 @@ export function mountProgram(desk, {clips, total, hasSong, initialShot, onShot},
     slate.firstElementChild.textContent = "镜 " + shotNumber(i);
     slate.lastElementChild.textContent = delivery.title(i) + (take ? " · " + versionOf(i, take) : "");
     frame.querySelector(".studio-program-tc").textContent = stamp(t);
-    section.querySelector("[data-program-now]").textContent = stamp(t);
-    section.querySelector("[data-program-shot]").textContent = "镜 " + shotNumber(i) + " / " + shotNumber(clips.length - 1);
-    const play = section.querySelector("[data-program-play]");
+    bar.querySelector("[data-program-now]").textContent = stamp(t);
+    bar.querySelector("[data-program-shot]").textContent = "镜 " + shotNumber(i) + " / " + shotNumber(clips.length - 1);
+    const play = bar.querySelector("[data-program-play]");
     play.querySelector("use").setAttribute("href", live ? "#i-pause" : "#i-play");
-    play.setAttribute("aria-label", live ? "暂停" : "播放全片");
-    section.querySelector("[data-program-step='-1']").disabled = i === 0 && t - clip.start < 1;
-    section.querySelector("[data-program-step='1']").disabled = i === clips.length - 1;
+    play.setAttribute("aria-label", (live ? "暂停" : "播放全片") + "（空格）");
+    play.title = (live ? "暂停" : "播放全片") + " · 空格";
+    bar.querySelector("[data-program-loop]").setAttribute("aria-pressed", String(loopAll));
+    bar.querySelector("[data-program-step='-1']").disabled = i === 0 && t - clip.start < 1;
+    bar.querySelector("[data-program-step='1']").disabled = i === clips.length - 1;
     // 下一处缺片 only helps while some shots have footage and some do not.
-    const gap = section.querySelector("[data-program-gap]");
+    const gap = bar.querySelector("[data-program-gap]");
     const ready = list.filter(Boolean).length;
     const nextGap = clips.findIndex((item, k) => !list[k] && item.start > t + 0.05);
     const gapShot = nextGap >= 0 ? nextGap : list.findIndex(item => !item);
@@ -128,10 +141,14 @@ export function mountProgram(desk, {clips, total, hasSong, initialShot, onShot},
     show(audio.currentTime);
   };
 
-  section.addEventListener("click", event => {
-    const button = event.target.closest("[data-program-play],[data-program-step],[data-program-seek]");
+  bar.addEventListener("click", event => {
+    const button = event.target.closest("[data-program-play],[data-program-step],[data-program-seek],[data-program-loop]");
     if (!button) return;
-    if (button.hasAttribute("data-program-play")) {
+    if (button.hasAttribute("data-program-loop")) {
+      loopAll = !loopAll;
+      try { localStorage.setItem("mv2-review-playback", JSON.stringify({loop: loopAll})); } catch {}
+      show(now());
+    } else if (button.hasAttribute("data-program-play")) {
       const audio = song();
       if (!audio) return;
       if (!audio.paused) { audio.pause(); return; }
@@ -145,13 +162,29 @@ export function mountProgram(desk, {clips, total, hasSong, initialShot, onShot},
   document.addEventListener("studio-track-time", event => { show(event.detail.time); if (playing()) wake(); }, {signal});
   const audio = song();
   for (const name of ["play", "pause", "seeked"]) audio?.addEventListener(name, () => { show(now()); wake(); }, {signal});
+  // Clicking the monitor plays or pauses.
+  frame.addEventListener("click", () => bar.querySelector("[data-program-play]:not(:disabled)")?.click(), {signal});
+  // 循环 starts the cut again when the song ends.
+  audio?.addEventListener("ended", () => { if (loopAll) { audio.currentTime = 0; audio.play().catch(() => {}); } }, {signal});
   document.addEventListener("keydown", event => {
-    if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || !["[", "]"].includes(event.key)) return;
-    if (event.target instanceof Element && event.target.closest("input,textarea,select,[contenteditable=true],dialog") || desk.closest("[hidden]")) return;
-    event.preventDefault();
-    section.querySelector(`[data-program-step="${event.key === "[" ? -1 : 1}"]`).click();
+    if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || desk.closest("[hidden]")) return;
+    const target = event.target instanceof Element ? event.target : null;
+    if (target?.closest("input,textarea,select,[contenteditable=true],dialog")) return;
+    if (event.key === "[" || event.key === "]") {
+      event.preventDefault();
+      return bar.querySelector(`[data-program-step="${event.key === "[" ? -1 : 1}"]`).click();
+    }
+    // Space and arrows act where they would not press another control: the page, the timeline, the monitor.
+    if (target && target !== document.body && !target.closest(".mv-directory, .studio-program")) return;
+    if (event.key === " ") { event.preventDefault(); if (!event.repeat) bar.querySelector("[data-program-play]:not(:disabled)")?.click(); }
+    else if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+      event.preventDefault();
+      seek(now() + (event.shiftKey ? 1 : 0.1) * (event.key === "ArrowLeft" ? -1 : 1));
+    }
   }, {signal});
   signal.addEventListener("abort", () => {
+    bar.remove();
+    if (rail) delete rail.dataset.program;
     cancelAnimationFrame(raf);
     for (const video of videos) { video.pause(); video.removeAttribute("src"); video.load(); }
   });

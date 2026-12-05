@@ -5,7 +5,8 @@ export const BARS = 480;
 const TICK_STEPS = [15, 30, 60, 120, 300];
 const MIN_TICK_GAP = 56; // px between time labels; one "00:00" label is about 33 px wide.
 
-export async function readPeaks(src) {
+// One decode per song gives the waveform peaks and the beat times.
+function analyse(src) {
   if (!peakCache.has(src)) {
     peakCache.set(src, (async () => {
       const response = await fetch(src);
@@ -23,10 +24,76 @@ export async function readPeaks(src) {
         peaks.push(peak);
       }
       const max = Math.max(...peaks, 1e-6);
-      return peaks.map(value => value / max);
+      let beats = [];
+      try { beats = trackBeats(channels, audio.sampleRate); } catch { /* The waveform still draws. */ }
+      return {peaks: peaks.map(value => value / max), beats};
     })().catch(error => { peakCache.delete(src); throw error; }));
   }
   return peakCache.get(src);
+}
+export async function readPeaks(src) { return (await analyse(src)).peaks; }
+export async function readBeats(src) { return (await analyse(src)).beats; }
+
+// Beat times in seconds: an onset envelope (rises in low-band and full-band loudness),
+// the tempo from its autocorrelation (weighted toward 120 BPM), then dynamic-programming
+// beat tracking, which lets the beat drift with the playing instead of a fixed grid.
+function trackBeats(channels, rate) {
+  const hop = 512, n = Math.floor(channels[0].length / hop);
+  if (n < 64) return [];
+  const a = Math.exp(-2 * Math.PI * 150 / rate);
+  let low = 0;
+  const lowEnergy = new Float32Array(n), fullEnergy = new Float32Array(n);
+  for (let f = 0; f < n; f++) {
+    let el = 0, ef = 0;
+    for (let i = f * hop, end = i + hop; i < end; i++) {
+      let x = 0;
+      for (const data of channels) x += data[i];
+      x /= channels.length;
+      low = (1 - a) * x + a * low;
+      el += low * low;
+      ef += x * x;
+    }
+    lowEnergy[f] = Math.log(1e-9 + el);
+    fullEnergy[f] = Math.log(1e-9 + ef);
+  }
+  const fps = rate / hop, env = new Float32Array(n);
+  for (let f = 1; f < n; f++) env[f] = Math.max(0, lowEnergy[f] - lowEnergy[f - 1]) + Math.max(0, fullEnergy[f] - fullEnergy[f - 1]);
+  // Remove the local average so loud passages do not swamp quiet ones, then normalise.
+  const half = Math.round(fps / 4), clean = new Float32Array(n);
+  let sum = 0, count = 0;
+  for (let f = 0; f < Math.min(n, half); f++) { sum += env[f]; count++; }
+  for (let f = 0; f < n; f++) {
+    if (f + half < n) { sum += env[f + half]; count++; }
+    if (f - half - 1 >= 0) { sum -= env[f - half - 1]; count--; }
+    clean[f] = Math.max(0, env[f] - sum / count);
+  }
+  let sq = 0;
+  for (let f = 0; f < n; f++) sq += clean[f] * clean[f];
+  const sd = Math.sqrt(sq / n) || 1;
+  for (let f = 0; f < n; f++) clean[f] /= sd;
+  let best = 0, period = Math.round(fps / 2);
+  for (let lag = Math.round(fps * 60 / 200); lag <= Math.round(fps * 60 / 60); lag++) {
+    let ac = 0;
+    for (let f = lag; f < n; f++) ac += clean[f] * clean[f - lag];
+    const bpm = 60 * fps / lag, weight = Math.exp(-0.5 * (Math.log2(bpm / 120) / 1.0) ** 2);
+    if (ac * weight > best) { best = ac * weight; period = lag; }
+  }
+  const score = new Float32Array(n), back = new Int32Array(n).fill(-1), tight = 100;
+  for (let t = 0; t < n; t++) {
+    let top = -Infinity, from = -1;
+    for (let p = t - Math.round(2 * period); p <= t - Math.round(period / 2); p++) {
+      if (p < 0) continue;
+      const v = score[p] - tight * Math.log((t - p) / period) ** 2;
+      if (v > top) { top = v; from = p; }
+    }
+    score[t] = clean[t] + (from >= 0 ? Math.max(0, top) : 0);
+    back[t] = from >= 0 && top > 0 ? from : -1;
+  }
+  let t = n - period;
+  for (let f = n - period; f < n; f++) if (f >= 0 && score[f] > score[t]) t = f;
+  const beats = [];
+  while (t >= 0) { beats.push((t * hop + hop / 2) / rate); t = back[t]; }
+  return beats.reverse();
 }
 
 export function peakPath(peaks) {

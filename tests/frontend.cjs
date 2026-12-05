@@ -1020,13 +1020,13 @@ async function main() {
         await until(`document.querySelector('#mv-player-1 video').currentTime > 0`);
         await evaluate(`document.querySelector('#mv-player-1 video').pause()`);
         await evaluate(`document.querySelector('${clipResult} [data-adopt]').click()`);
-        await until(`document.querySelector('${clipResult} [data-adopt]').textContent === '取消选用 V2' && document.querySelector('${clipResult} [data-history]').selectedOptions[0].text.includes('✓ 已选用')`);
+        await until(`document.querySelector('${clipResult} [data-adopt]').textContent === '取消设为成片 V2' && document.querySelector('${clipResult} [data-history]').selectedOptions[0].text.includes('✓ 成片用')`);
         await evaluate(`document.querySelector('${clipResult} [data-adopt]').click()`);
-        await until(`document.querySelector('${clipResult} [data-adopt]').textContent === '选用 V2'`);
+        await until(`document.querySelector('${clipResult} [data-adopt]').textContent === '设为成片 V2'`);
         assert.equal(mvVersions[0].clips[1].selected_video,null);
-        assert.ok(!await evaluate(`document.querySelector('${clipResult} [data-history]').textContent.includes('✓ 已选用')`));
+        assert.ok(!await evaluate(`document.querySelector('${clipResult} [data-history]').textContent.includes('✓ 成片用')`));
         await evaluate(`document.querySelector('${clipResult} [data-adopt]').click()`);
-        await until(`document.querySelector('${clipResult} [data-adopt]').textContent === '取消选用 V2'`);
+        await until(`document.querySelector('${clipResult} [data-adopt]').textContent === '取消设为成片 V2'`);
         assert.equal(mvVersions[0].clips[1].selected_video, 'mvvideo1');
         assert.ok(await evaluate(`document.querySelector('#mv-player-1 video').currentTime > 0.1`));
         await evaluate("document.documentElement.dataset.theme='dark'");
@@ -2349,8 +2349,97 @@ async function main() {
     }
     await evaluate("document.querySelector('[data-material-back]').click()");
     await until("!document.querySelector('.mv-desk').dataset.material && getComputedStyle(document.querySelector('#mv-output')).display !== 'none'");
-    // Each shot has its own transport under the stage.
-    assert.ok(await evaluate("[...document.querySelectorAll('.studio-shotbar')].some(bar => bar.checkVisibility())"));
+    // Playback lives in the timeline header: no transport under the stage, no song bar in the project head.
+    assert.ok(await evaluate("document.querySelector('.mv-directory > header .studio-tl-transport').checkVisibility()"));
+    assert.equal(await evaluate("document.querySelector('.studio-shotbar')"), null);
+    assert.equal(await evaluate("document.querySelector('#studio-track').checkVisibility()"), false);
+    // On a phone the tracks start folded so they don't cover the picture; the transport stays.
+    assert.ok(await evaluate("document.querySelector('.mv-directory').hasAttribute('data-folded') && !document.querySelector('.studio-tl-scroll').checkVisibility()"));
+    await evaluate("document.querySelector('[data-tl-fold]').click()");
+    assert.ok(await evaluate("document.querySelector('.studio-tl-scroll').checkVisibility()"));
+    // Clicking the timeline moves the playhead and selects the shot under it; 循环 and 连播 are remembered.
+    await evaluate(`(() => {const lane=document.querySelector('.studio-tl-wave'), r=document.querySelector('.studio-tl-tracks').getBoundingClientRect();
+      lane.dispatchEvent(new MouseEvent('click',{bubbles:true,clientX:r.right-2,clientY:r.bottom-4,detail:1}));})()`);
+    assert.equal(await evaluate("document.querySelector('.mv-directory nav button:last-of-type').getAttribute('aria-current')"), 'true');
+    assert.notEqual(await evaluate("document.querySelector('.studio-tl-head').style.left"), '0%');
+    await evaluate("document.querySelector('[data-shot-chain]').click()");
+    assert.equal(await evaluate("JSON.parse(localStorage.getItem('mv2-shoot-playback')).chain"), true);
+    await evaluate("document.querySelector('[data-shot-chain]').click()");
+    // Shift+drag across the lanes marks a range (shown as a chip, not selecting a shot); Esc clears it.
+    assert.equal(await evaluate(`(() => {const tracks=document.querySelector('.studio-tl-tracks'), r=tracks.getBoundingClientRect(), row=document.querySelector('.mv-directory nav button');
+      const ev=(type,x,target)=>(target||tracks).dispatchEvent(new PointerEvent(type,{bubbles:true,cancelable:true,clientX:r.left+r.width*x,clientY:row.getBoundingClientRect().top+4,shiftKey:true,button:0,pointerId:1}));
+      ev('pointerdown',0.05,row); ev('pointermove',0.3); ev('pointerup',0.3);
+      row.dispatchEvent(new MouseEvent('click',{bubbles:true,detail:1}));
+      return !document.querySelector('[data-range-chip]').hidden && document.querySelector('.studio-tl-range').checkVisibility();})()`), true);
+    await evaluate("document.body.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))");
+    assert.ok(await evaluate("document.querySelector('[data-range-chip]').hidden"));
+    // One selection, never played on its own: a junction diamond selects 1 s either side of the cut.
+    const lanePointer = `const tracks=document.querySelector('.studio-tl-tracks'), r=tracks.getBoundingClientRect(), row=document.querySelector('.mv-directory nav button');
+      const ev=(type,x,o={})=>(o.target||tracks).dispatchEvent(new PointerEvent(type,{bubbles:true,cancelable:true,clientX:r.left+r.width*x,clientY:row.getBoundingClientRect().top+4,button:0,pointerId:1,...o}));
+      const tap=x=>row.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,clientX:r.left+r.width*x,clientY:row.getBoundingClientRect().top+4,detail:1}));`;
+    await evaluate("document.querySelector('[data-seam=\"0\"]').click()");
+    assert.match(await evaluate("document.querySelector('[data-range-chip]').textContent"), /^接点 /);
+    assert.equal(await evaluate("document.querySelector('[data-shot-play]').getAttribute('aria-label')"), '播放（空格）');
+    // A plain click on the timeline clears it (and still does what the lane does).
+    await evaluate(`(() => {${lanePointer} ev('pointerdown',0.5,{target:row}); ev('pointerup',0.5); tap(0.5);})()`);
+    assert.ok(await evaluate("document.querySelector('[data-range-chip]').hidden"));
+    // Shift+click selects from the playhead to the click; Shift+drag from the playhead to the pointer, either side.
+    const headAt = "parseFloat(document.querySelector('.studio-tl-head').style.left)";
+    await evaluate(`(() => {${lanePointer} ev('pointerdown',0.1,{target:row}); ev('pointerup',0.1); tap(0.1);})()`);
+    const head0 = await evaluate(headAt);
+    await evaluate(`(() => {${lanePointer} ev('pointerdown',0.6,{target:row,shiftKey:true}); ev('pointerup',0.6,{shiftKey:true}); tap(0.6);})()`);
+    assert.ok(!await evaluate("document.querySelector('[data-range-chip]').hidden"));
+    const band = "(() => {const b=document.querySelector('.studio-tl-range').getBoundingClientRect(), r=document.querySelector('.studio-tl-tracks').getBoundingClientRect(); return [(b.left-r.left)/r.width, (b.right-r.left)/r.width].map(v=>Math.round(v*100)/100);})()";
+    let [from, to] = await evaluate(band);
+    assert.ok(Math.abs(from - head0 / 100) < 0.03 && Math.abs(to - 0.6) < 0.03, from + '–' + to);
+    await evaluate(`(() => {${lanePointer} const wave=document.querySelector('.studio-tl-wave'); ev('pointerdown',0.5,{target:wave}); ev('pointerup',0.5);
+      wave.dispatchEvent(new MouseEvent('click',{bubbles:true,clientX:r.left+r.width*0.5,detail:1}));})()`);
+    const head1 = await evaluate(headAt) / 100;
+    await evaluate(`(() => {${lanePointer} ev('pointerdown',0.7,{target:row,shiftKey:true,altKey:true}); ev('pointermove',0.8,{altKey:true}); ev('pointermove',0.05,{altKey:true}); ev('pointerup',0.05,{altKey:true}); tap(0.05);})()`);
+    [from, to] = await evaluate(band);
+    assert.ok(Math.abs(from - 0.05) < 0.03 && Math.abs(to - head1) < 0.03, 'left of the playhead: ' + from + '–' + to);
+    await evaluate(`(() => {${lanePointer} ev('pointerdown',0.2,{target:row,shiftKey:true,altKey:true}); ev('pointermove',0.8,{altKey:true}); ev('pointerup',0.8,{altKey:true}); tap(0.8);})()`);
+    [from, to] = await evaluate(band);
+    assert.ok(Math.abs(from - head1) < 0.03 && Math.abs(to - 0.8) < 0.03, 'right of the playhead: ' + from + '–' + to);
+    // Dragging a selection edge adjusts it.
+    await evaluate(`(() => {${lanePointer} ev('pointerdown',0.8,{target:row,altKey:true}); ev('pointermove',0.95,{altKey:true}); ev('pointerup',0.95,{altKey:true});})()`);
+    [from, to] = await evaluate(band);
+    assert.ok(Math.abs(from - head1) < 0.03 && Math.abs(to - 0.95) < 0.03, 'edge dragged: ' + from + '–' + to);
+    // A press anywhere on the lanes drags the playhead; the selection stays.
+    await evaluate(`(() => {${lanePointer} ev('pointerdown',0.3,{target:row}); ev('pointermove',0.4); ev('pointermove',0.95); ev('pointerup',0.95); tap(0.95);})()`);
+    assert.ok(Math.abs(await evaluate(headAt) - 95) < 3);
+    assert.ok(!await evaluate("document.querySelector('[data-range-chip]').hidden"));
+    // Only the drag's own click is dropped: a click straight after it counts (clears the selection).
+    // (The drag here ends without a click of its own, as when released outside the timeline.)
+    await evaluate(`(() => {${lanePointer} ev('pointerdown',0.3,{target:row}); ev('pointermove',0.6); ev('pointerup',0.6);
+      ev('pointerdown',0.2,{target:row}); ev('pointerup',0.2); tap(0.2);})()`);
+    assert.ok(await evaluate("document.querySelector('[data-range-chip]').hidden"));
+    assert.ok(await evaluate(headAt) < 50);
+    await evaluate("document.querySelector('[data-range-clear]').click()");
+    // 吸附 (on by default): the dragged playhead snaps to a cut; off, it stays where it is dropped.
+    const dragHeadNearCut = `(() => {${lanePointer} const wave=document.querySelector('.studio-tl-wave'), seam=document.querySelector('[data-seam="0"]').getBoundingClientRect();
+      const cut=(seam.left+seam.width/2-r.left)/r.width, near=cut+3/r.width;
+      ev('pointerdown',0.95,{target:wave}); ev('pointermove',0.9); ev('pointermove',near); ev('pointerup',near);
+      return [cut*100, parseFloat(document.querySelector('.studio-tl-head').style.left)];})()`;
+    assert.equal(await evaluate("document.querySelector('[data-shot-snap]').getAttribute('aria-pressed')"), 'true');
+    let [cutAt, headDrop] = await evaluate(dragHeadNearCut);
+    assert.ok(Math.abs(headDrop - cutAt) < 0.05, 'snapped to the cut: ' + headDrop + ' vs ' + cutAt);
+    await evaluate("document.querySelector('[data-shot-snap]').click()");
+    assert.equal(await evaluate("JSON.parse(localStorage.getItem('mv2-shoot-playback')).snap"), false);
+    [cutAt, headDrop] = await evaluate(dragHeadNearCut);
+    assert.ok(headDrop - cutAt > 0.1, 'free with 吸附 off: ' + headDrop + ' vs ' + cutAt);
+    await evaluate("document.querySelector('[data-shot-snap]').click()");
+    // The listening notes become section bands and accents on the audio lane.
+    assert.deepEqual(await evaluate(`import('/static/mv2-music.js').then(m => {
+      const {sections, accents} = m.parseListening(['概述', '', '00:00–00:14｜低沉的男声独唱，钢琴单音。', '  约 00:08｜弦乐加入', '00:14–00:29｜鼓与贝斯切入'].join(String.fromCharCode(10)));
+      return [sections.map(s => [s.start, s.end, s.label]), accents.map(a => a.time)];})`, true),
+      [[[0, 14, '低沉的男声独唱'], [14, 29, '鼓与贝斯切入']], [8]]);
+    // The "N 版" badge on a shot block opens that shot's versions; picking one shows it.
+    await evaluate("document.querySelector('.mv-directory nav button .studio-take-count').click()");
+    await until("document.querySelector('.studio-version-menu')?.matches(':popover-open')");
+    assert.equal(await evaluate("document.querySelectorAll('.studio-version-menu .studio-version-pick').length"),
+      await evaluate("document.querySelector('#mv-output > article [data-history]').options.length"));
+    await evaluate("document.querySelector('.studio-version-menu').hidePopover()");
     // The global task queue chip opens a drawer listing running jobs and failures.
     jobActivity = {active:[{id:'job_live', kind:'video_generation', status:'running', progress:'生成中', updated_at:new Date().toISOString(),
       target:{mv_record_id:'mv2_script_fixture', version:1, clip_index:0}}], failed:[], counts:{active:1, failed:0}};
@@ -2361,11 +2450,11 @@ async function main() {
     assert.equal(await evaluate("document.querySelector('.activity-row a').hash"), '#mv-studio/script_fixture/board/1/1');
     await evaluate("document.querySelector('#activity-drawer [data-close]').click()");
     jobActivity = {active:[], failed:[], counts:{active:0, failed:0}};
-    // 成片 plays the whole cut in a program monitor; the delivery column exports, and the
-    // timeline marks every junction. It has no generation entry: that stays in 拍摄.
+    // 成片 plays the whole cut in a program monitor and the delivery column exports. Junctions
+    // and generation stay in 拍摄.
     await evaluate("location.hash='mv-studio/script_fixture/review/1/1'");
-    await until("document.querySelector('.studio-delivery-panel .studio-joins') && document.querySelector('.studio-program')?.checkVisibility()");
-    assert.equal(await evaluate("document.querySelectorAll('.studio-tl-seam').length"), mvVersions[0].clips.length - 1);
+    await until("document.querySelector('.studio-delivery-panel [data-export-board]') && document.querySelector('.studio-program')?.checkVisibility()");
+    assert.equal(await evaluate("document.querySelectorAll('.studio-tl-seam, .studio-joins').length"), 0);
     assert.equal(await evaluate("document.querySelector('[data-batch], .studio-board-options')"), null);
     assert.equal(await evaluate("getComputedStyle(document.querySelector('#mv-output')).display"), 'none');
     // 成片 is the last step: the step bar leads back, so its head has no next link.
@@ -2384,7 +2473,7 @@ async function main() {
     assert.ok(await evaluate("!document.querySelector('[data-history=board]') && [...document.querySelectorAll('.studio-step-actions a')].some(a => a.textContent === '重新切镜' && a.hash.endsWith('/storyboard/1?cut=1'))"));
     await studioShots('studio-storyboard', 'storyboard/1', `document.querySelectorAll('.studio-storyboard .studio-shot-card').length === ${board.clips.length} && ${progressRead}`);
     await studioShots('studio-board', 'board/1', `!!document.querySelector('#mv2-video-workspace:not([hidden]) .mv-directory nav button') && !!document.querySelector('.studio-bin') && ${progressRead}`);
-    await studioShots('studio-review', 'review/1', `!!document.querySelector('.studio-delivery-panel .studio-joins') && ${progressRead}`);
+    await studioShots('studio-review', 'review/1', `!!document.querySelector('.studio-delivery-panel [data-export-board]') && ${progressRead}`);
     // A slot image replaced after cutting marks the shot list: 分镜 warns and its step shows the change.
     {
       // The shot list keeps the image it was cut with; only the slot's current image changes.

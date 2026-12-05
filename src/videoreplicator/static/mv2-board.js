@@ -4,6 +4,10 @@ import {createMVTasks} from "./mv-tasks.js";
 import {openBatch} from "./mv-batch.js";
 import {mountMaterials} from "./mv2-materials.js";
 import {mountShotTransport} from "./mv2-transport.js";
+import {mountShotMarks} from "./mv2-shoot-marks.js";
+import {mountCompare} from "./mv2-compare.js";
+import {mountMusic} from "./mv2-music.js";
+import {mountVersionMenu} from "./mv2-version-menu.js";
 import {mountDelivery} from "./mv2-delivery.js";
 import {mountProgram} from "./mv2-program.js";
 import {mountTakeStrips} from "./mv2-takes.js";
@@ -18,7 +22,6 @@ let mounted;
 function removeMaterials() {
   mounted?.abort();
   mounted = null;
-  result.querySelectorAll(".studio-shotbar").forEach(bar => bar.remove());
   const desk = result.querySelector(".mv-desk");
   desk?.querySelector(":scope > .studio-bin")?.remove();
   desk?.querySelector(":scope > .studio-material")?.remove();
@@ -115,7 +118,7 @@ export async function renderBoard(view, p, page, {step, v, ver, referenceNumber,
     videoHost.hidden=result.hidden=false;
     videoTasks.reset();
     removeMaterials();
-    let materials, materialApi, shotBar, delivery, program, shot = initialShot ?? 0;
+    let materials, materialApi, shotBar, delivery, program, music, shot = initialShot ?? 0;
     displayBoard({...record.snapshot,script_version:board.script,record_id:record.id,number:v}, {
       tasks:videoTasks,currentOwner:()=>videoOwner,nameBusy:()=>false,
       refreshRecords:async()=>{},syncImages:()=>{}, projectTitle:p.name,
@@ -129,12 +132,24 @@ export async function renderBoard(view, p, page, {step, v, ver, referenceNumber,
         songUrl:p.song ? "/api/mv2/projects/"+p.id+"/audio" : "",
         duration:p.song?.duration || 0,
         onSelect: i => { shot = i; materials?.shot(i); shotBar?.shot(i); onSelect(v, i); },
+        // 拍摄 owns its playhead; 成片 leaves seeking to the song (see mv2-program.js).
+        seek: step==="review" ? null : (t, index) => shotBar?.seek(t, index),
+        scrub: step==="review" ? null : (t, phase) => shotBar?.scrub(t, phase),
+        markRange: step==="review" ? null : (from, to, kind) => shotBar?.markRange(from, to, kind),
+        range: () => shotBar?.range() || null,
+        time: () => shotBar?.time() ?? 0,
+        // 吸附 on: selection edges snap to every landmark, the playhead to cuts only.
+        snap: (t, cutsOnly) => shotBar?.snapping() !== false && music?.snap(t, cutsOnly) || null,
         connect: api => { materialApi = api; materials?.connect(api); },
         onSnapshot: snapshot => { materials?.snapshot(snapshot); delivery?.snapshot(snapshot); program?.snapshot(snapshot); }
       }
     });
     mounted=new AbortController();
     const desk=result.querySelector(".mv-desk");
+    const total=Math.max(p.song?.duration || 0, record.snapshot.clips.at(-1)?.end || 0);
+    music=mountMusic(desk, {songUrl:p.song ? "/api/mv2/projects/"+p.id+"/audio" : "", total, lyrics:p.lyric_ranges || [],
+      cuts:record.snapshot.clips.slice(0, -1).map(clip => clip.end),
+      listening:record.snapshot.music_listening?.text || record.snapshot.listening || ""}, mounted.signal);
     if(step==="review"){
       delivery=mountDelivery(desk, p, v, record.snapshot, page, mounted.signal, () => program?.refresh());
       program=mountProgram(desk, {clips:record.snapshot.clips, total:Math.max(p.song?.duration || 0, record.snapshot.clips.at(-1)?.end || 0),
@@ -143,9 +158,13 @@ export async function renderBoard(view, p, page, {step, v, ver, referenceNumber,
       materials=mountMaterials(desk, p, board, v, record.snapshot, page, mounted.signal);
       materials.shot(shot);
       if(materialApi)materials.connect(materialApi);
-      shotBar=mountShotTransport(desk, record.snapshot.clips, mounted.signal);
+      shotBar=mountShotTransport(desk, record.snapshot.clips, mounted.signal,
+        {total:Math.max(p.song?.duration || 0, record.snapshot.clips.at(-1)?.end || 0)});
       shotBar.shot(shot);
       mountTakeStrips(desk, {recordId:record.id, clips:record.snapshot.clips, images:record.snapshot.images}, mounted.signal);
+      mountShotMarks(desk, record.snapshot.clips, mounted.signal);
+      mountCompare(desk, record.snapshot.clips, mounted.signal);
+      mountVersionMenu(desk, {recordId:record.id}, mounted.signal);
       emphasizeNext(desk, page.stepActions, mounted.signal);
     }
     const batch=tools.querySelector("[data-batch]");

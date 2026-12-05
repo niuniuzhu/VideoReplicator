@@ -71,9 +71,10 @@ export function createWorkspace(board, cards, studio) {
   rail.innerHTML = timeline
     ? `<header><h2>时间线</h2><select aria-label="筛选分镜"></select><p class="muted" data-summary></p>
         ${studio.review
-          ? '<span class="studio-tl-hint">点任意位置，从那一刻播放</span><span class="studio-tl-legend" aria-hidden="true"><span data-k="ready">成片</span><span data-k="standin">代替画面</span><span data-k="seam">可预览的接点</span></span>'
-          : '<span class="studio-tl-legend" aria-hidden="true"><span data-k="ready">已成片</span><span data-k="running">生成中</span><span data-k="failed">失败</span><span data-k="idle">未生成</span></span>'}
-        <div class="studio-tl-zoom tab-strip segmented" role="group" aria-label="时间线缩放"><button type="button" data-zoom="1" aria-pressed="true">适应</button><button type="button" data-zoom="2" aria-pressed="false">2×</button><button type="button" data-zoom="4" aria-pressed="false">4×</button></div></header>
+          ? '<span class="studio-tl-hint">点任意位置，从那一刻播放</span><span class="studio-tl-legend" aria-hidden="true"><span data-k="ready">成片</span><span data-k="standin">代替画面</span></span>'
+          : '<span class="studio-tl-hint">Shift + 点击或拖动：选一段 · 单击取消</span><span class="studio-tl-legend" aria-hidden="true"><span data-k="ready">已成片</span><span data-k="running">生成中</span><span data-k="failed">失败</span><span data-k="idle">未生成</span></span>'}
+        <div class="studio-tl-zoom tab-strip segmented" role="group" aria-label="时间线缩放"><button type="button" data-zoom="1" aria-pressed="true">适应</button><button type="button" data-zoom="2" aria-pressed="false">2×</button><button type="button" data-zoom="4" aria-pressed="false">4×</button></div>
+        <button type="button" class="icon-button studio-tl-fold" data-tl-fold aria-expanded="true"><svg aria-hidden="true"><use href="#i-down"/></svg></button></header>
       <div class="studio-tl-scroll"><div class="studio-tl-grid"><div class="studio-tl-heads" aria-hidden="true"><span></span><span>镜头</span><span>歌词</span><span>音频</span></div>
         <div class="studio-tl-tracks"><div class="studio-tl-ruler" data-seek-lane></div><nav aria-label="选择工作分镜"></nav><div class="studio-tl-lyrics" data-seek-lane></div>
         <div class="studio-tl-wave" data-seek-lane><svg viewBox="0 0 ${BARS} 100" preserveAspectRatio="none" aria-hidden="true"><path/></svg></div><span class="studio-tl-head" aria-hidden="true"></span></div></div></div>
@@ -108,15 +109,153 @@ export function createWorkspace(board, cards, studio) {
       if (rail.isConnected) rail.querySelector(".studio-tl-wave path").setAttribute("d", peakPath(peaks));
     }).catch(() => {});
     const head = rail.querySelector(".studio-tl-head");
+    const scroller = rail.querySelector(".studio-tl-scroll");
     const follow = event => {
       if (!rail.isConnected) { document.removeEventListener("studio-track-time", follow); return; }
+      // When a page owns the playhead (拍摄), the song's own clock does not move it.
+      if (rail.dataset.clock && event.detail.source !== rail.dataset.clock) return;
       const time = event.detail.time;
       head.style.left = percent(time);
       for (const lyric of lyricLane.children)
         lyric.classList.toggle("is-current", time >= Number(lyric.dataset.start) && time < Number(lyric.dataset.end));
+      // Zoomed in, the timeline scrolls to keep the playhead in view.
+      if (scroller.scrollWidth > scroller.clientWidth && !rail.hasAttribute("data-scrubbing")) {
+        const x = tracks.offsetLeft + Math.min(time / total, 1) * tracks.clientWidth;
+        const left = scroller.scrollLeft + tracks.offsetLeft, right = scroller.scrollLeft + scroller.clientWidth - 24;
+        if (x < left || x > right) scroller.scrollLeft = x - tracks.offsetLeft - (scroller.clientWidth - tracks.offsetLeft) * 0.1;
+      }
     };
     document.addEventListener("studio-track-time", follow);
-    for (const lane of rail.querySelectorAll("[data-seek-lane]")) lane.onclick = seekAt;
+    rail.querySelector(".studio-tl-wave").onclick = seekAt;
+    // A lyric selects its line where the page has a transport; elsewhere it seeks.
+    lyricLane.onclick = event => {
+      const lyric = event.target.closest("[data-start]");
+      if (lyric && studio?.markRange) studio.markRange(Number(lyric.dataset.start), Number(lyric.dataset.end), "lyric");
+      else seekAt(event);
+    };
+    // Pointer on the timeline, one handler for every lane:
+    //  · press and drag anywhere: the playhead follows (on the ruler and the playhead at once);
+    //  · a plain click does what the lane does (select a shot, seek) and clears the selection;
+    //  · Shift+click or Shift+drag selects from the playhead to the pointer, on either side of it;
+    //  · dragging a selection edge adjusts it.
+    // Selection edges snap to cuts, sections, accents, lyric edges and beats unless Alt is held.
+    const marks = !!studio?.markRange;
+    const guide = document.createElement("span");
+    guide.className = "studio-tl-snap";
+    guide.hidden = true;
+    guide.setAttribute("aria-hidden", "true");
+    tracks.append(guide);
+    const snapped = (e, cutsOnly) => {
+      const t = timeAt(e), hit = !e.altKey && studio.snap?.(t, cutsOnly);
+      guide.hidden = !hit;
+      if (hit) {
+        guide.style.left = percent(hit.time);
+        guide.dataset.label = hit.label + " " + String(Math.floor(hit.time / 60)).padStart(2, "0") + ":" + (hit.time % 60).toFixed(1).padStart(4, "0");
+        guide.toggleAttribute("data-flip", hit.time / total > 0.8);
+      }
+      return hit ? hit.time : t;
+    };
+    const EDGE_PX = 6;
+    const edgeAt = event => {
+      const r = marks && studio.range?.();
+      if (!r) return null;
+      const rect = tracks.getBoundingClientRect(), x = event.clientX - rect.left, px = t => t / total * rect.width;
+      const near = Math.abs(x - px(r.from)) <= EDGE_PX ? "from" : Math.abs(x - px(r.to)) <= EDGE_PX ? "to" : null;
+      return near && {r, fixed: near === "from" ? r.to : r.from, dist: Math.abs(x - px(r[near]))};
+    };
+    tracks.addEventListener("pointermove", event => {
+      if (event.buttons) return;
+      const edge = edgeAt(event), seam = edge && event.target.closest(".studio-tl-seam")?.getBoundingClientRect();
+      rail.toggleAttribute("data-edge", !!edge && !(seam && Math.abs(event.clientX - (seam.left + seam.width / 2)) < edge.dist));
+    });
+    tracks.addEventListener("pointerleave", () => rail.removeAttribute("data-edge"));
+    // A drag ends in a click on whatever is under the pointer (a shot block, a lyric): that one
+    // click belongs to the drag and is dropped. The next press forgets it, so a quick click right
+    // after a drag still counts, and a keyboard click (detail 0) is never dropped.
+    let dragClick = false;
+    const swallowClick = () => { dragClick = true; };
+    tracks.addEventListener("click", event => {
+      if (!dragClick || !event.detail) return;
+      dragClick = false;
+      event.stopPropagation();
+      event.preventDefault();
+    }, {capture: true});
+    tracks.addEventListener("pointerdown", event => {
+      dragClick = false;
+      if (event.button !== 0) return;
+      // A diamond's hit area can cover the edges of its own 1 s selection: the nearer one wins.
+      const seam = event.target.closest(".studio-tl-seam"), seamRect = seam?.getBoundingClientRect();
+      let edge = !event.shiftKey && edgeAt(event);
+      if (edge && seam && Math.abs(event.clientX - (seamRect.left + seamRect.width / 2)) < edge.dist) edge = null;
+      const onSeam = !!seam && !edge;
+      // Shift: from the playhead to the pointer. An edge: the other edge stays.
+      let anchor = null, kind = "mark";
+      if (marks && event.shiftKey) anchor = studio.time?.() ?? 0;
+      else if (edge) { anchor = edge.fixed; kind = edge.r.kind; }
+      const selecting = anchor != null;
+      // The ruler and the playhead move it on press; elsewhere a press stays a click until it moves.
+      const instant = !selecting && !!event.target.closest(".studio-tl-ruler, .studio-tl-head");
+      if (selecting || instant) event.preventDefault();
+      const x0 = event.clientX, onHead = !!event.target.closest(".studio-tl-head");
+      let dragging = false, moved = false;
+      const begin = () => {
+        dragging = true;
+        try { tracks.setPointerCapture(event.pointerId); } catch {}
+        rail.setAttribute("data-scrubbing", "");
+        if (selecting) rail.setAttribute("data-marking", "");
+        else scrubTo(marks ? snapped(event, true) : timeAt(event), "start");
+      };
+      if (instant) begin();
+      const move = e => {
+        if (!moved && Math.abs(e.clientX - x0) < 4) return;
+        moved = true;
+        if (!dragging) begin();
+        if (selecting) studio.markRange(anchor, snapped(e), kind);
+        else scrubTo(marks ? snapped(e, true) : timeAt(e));
+      };
+      const up = e => {
+        removeEventListener("pointermove", move);
+        removeEventListener("pointerup", up);
+        removeEventListener("pointercancel", up);
+        rail.removeAttribute("data-scrubbing");
+        rail.removeAttribute("data-marking");
+        guide.hidden = true;
+        const done = e.type === "pointerup";
+        if (selecting) {
+          // Shift+click (no drag) selects from the playhead to here; an edge clicked in place stays.
+          if (done && (moved || event.shiftKey)) studio.markRange(anchor, snapped(e), kind);
+          guide.hidden = true;
+          swallowClick();
+          return;
+        }
+        if (dragging) {
+          scrubTo(marks ? snapped(e, true) : timeAt(e), "end");
+          guide.hidden = true;
+          swallowClick();
+        }
+        // A click in place (the ruler included, the playhead itself not) clears the selection.
+        if (done && !moved && marks && !onSeam && !onHead) studio.markRange(null);
+      };
+      addEventListener("pointermove", move);
+      addEventListener("pointerup", up);
+      addEventListener("pointercancel", up);
+    }, {capture: true});
+    // The page's transport moves the selection when playback crosses into another shot.
+    const steer = event => {
+      if (!rail.isConnected) { document.removeEventListener("studio-select-shot", steer); return; }
+      select(event.detail.index);
+    };
+    document.addEventListener("studio-select-shot", steer);
+    // On a phone the timeline folds to its header so it does not cover the picture.
+    const fold = rail.querySelector("[data-tl-fold]");
+    const folded = open => {
+      rail.toggleAttribute("data-folded", !open);
+      fold.setAttribute("aria-expanded", String(open));
+      fold.setAttribute("aria-label", open ? "收起轨道" : "展开轨道");
+      fold.title = open ? "收起轨道" : "展开轨道";
+    };
+    folded(!matchMedia("(max-width:640px)").matches);
+    fold.onclick = () => folded(rail.hasAttribute("data-folded"));
     const zoom = rail.querySelector(".studio-tl-zoom");
     zoom.onclick = event => {
       const button = event.target.closest("[data-zoom]");
@@ -125,11 +264,20 @@ export function createWorkspace(board, cards, studio) {
       for (const option of zoom.children) option.setAttribute("aria-pressed", String(option === button));
     };
   }
-  // 成片 plays the cut, so any point on the timeline (shots included) seeks there.
-  function seekAt(event) {
+  // Any point on the timeline (shots included) moves the playhead there.
+  function timeAt(event) {
     const rect = rail.querySelector(".studio-tl-tracks").getBoundingClientRect();
-    document.dispatchEvent(new CustomEvent("studio-seek", {detail: {time: (event.clientX - rect.left) / rect.width * total}}));
+    return Math.min(Math.max((event.clientX - rect.left) / rect.width, 0), 1) * total;
   }
+  function seekTo(time, index) {
+    if (studio?.seek) studio.seek(time, index);
+    else document.dispatchEvent(new CustomEvent("studio-seek", {detail: {time}}));
+  }
+  function scrubTo(time, phase) {
+    if (studio?.scrub) studio.scrub(time, phase);
+    else document.dispatchEvent(new CustomEvent("studio-seek", {detail: {time}}));
+  }
+  function seekAt(event) { seekTo(timeAt(event)); }
   const filter = rail.querySelector("select");
   filter.hidden = !!studio?.review;
   const labels = {idle:"待生成",queued:"排队中",running:"生成中",ready:"已有成片",failed:"失败",interrupted:"任务中断",cancelled:"已取消"};
@@ -236,6 +384,10 @@ export function createWorkspace(board, cards, studio) {
         else thumbnail.removeAttribute("src");
       }
       const state = card.querySelector("[data-clip-status]").dataset.state;
+      if (timeline) {
+        const count = row.querySelector(".studio-take-count");
+        count.textContent = !hasVideo && ["loading","error"].includes(state) ? "— 版" : takes.length + " 版";
+      }
       const recover = !card.querySelector("[data-recovery-toggle]").hidden;
       const problem = recover || ["failed","error"].includes(state);
       const feedback = card.querySelector("[data-clip-status]");
@@ -327,16 +479,18 @@ export function createWorkspace(board, cards, studio) {
       row.querySelector("time").textContent = formatClipTime(clip.start);
       row.querySelector("time").title = formatClipTime(clip.start);
       if (timeline) {
+        const count = document.createElement("span");
+        count.className = "studio-take-count";
+        row.firstElementChild.append(count);
         thumbnail.loading = "eager"; // Lazy images inside the clipped lane may never load.
         row.style.left = percent(clip.start);
         row.style.width = "calc(" + percent(clip.end - clip.start) + " - 2px)";
       }
       row.onclick = event => {
-        // A pointer click seeks to that moment; Enter or Space starts the shot.
-        if (studio?.review) return event.detail ? seekAt(event)
-          : document.dispatchEvent(new CustomEvent("studio-seek", {detail: {time: clip.start}}));
-        select(index);
-        if (timeline) document.dispatchEvent(new CustomEvent("studio-seek", {detail: {time: clip.start}}));
+        // A pointer click moves the playhead to that moment; Enter goes to the shot's start.
+        if (timeline) seekTo(event.detail ? Math.min(Math.max(timeAt(event), clip.start), clip.end) : clip.start, index);
+        // Without its own transport the page still needs the shot selected.
+        if (!studio?.review && !studio?.seek) select(index);
         if (rail.hasAttribute("data-open")) { expand(false); toggle.focus(); }
       };
       list.append(row);
@@ -363,15 +517,18 @@ export function createWorkspace(board, cards, studio) {
         const main=card.querySelector(".studio-shot-main");
         const heading=card.querySelector(".clip-heading");
         const title=heading.querySelector("h3");
-        title.append(" · "+description);
+        // The title stays short; what the shot shows reads as its first line below.
         const subline=document.createElement("div");
         subline.className="studio-shot-time";
+        const summary=document.createElement("p");
+        summary.className="studio-shot-summary";
+        summary.textContent=description.replace(/^[\d. ––-]+s?:\s*|<Picture \d+>/gi,"").trim() || description;
         const duration=heading.querySelector(".mv-shot-duration");
         duration.prepend(formatClipTime(clip.start)+" – "+formatClipTime(clip.end)+" · ");
         if (clip.plan?.entry) duration.append(" · " + clip.plan.entry);
         audition.remove();
         subline.append(duration);
-        heading.append(subline);
+        heading.append(subline, summary);
         heading.querySelector(".mv-shot-actions").append(card.querySelector("[data-generate]"));
 
         const source=card.querySelector(":scope > details.mv-metadata:not([data-task-details])");

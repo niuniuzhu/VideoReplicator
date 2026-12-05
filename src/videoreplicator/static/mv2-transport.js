@@ -1,120 +1,421 @@
-// Per-shot transport under the shooting stage: previous / next shot, play the
-// shot (its rendered take, or the song span while no take exists), the
-// position inside the shot, and looping. "[" and "]" step between shots.
-const song = () => document.querySelector("#studio-track audio");
+// 拍摄 transport, in the timeline header. The playhead is a position on the
+// song's time axis and this module owns it. Only takes play, each with its own
+// sound: a shot without a take (or whose take will not load) stops playback
+// there. Each shot lasts as long as the storyboard says, as the export does: a
+// short take holds its last frame, a long one is cut.
+// 循环 repeats the shot, or with 连播 the whole run; 连播 goes on to the next shot.
+// The timeline holds at most one selection: a junction diamond (1 s either side), a lyric
+// line, Shift+click / Shift+drag, or I / O. Making one never plays it; 播放 plays it across
+// shots regardless of 连播, stopping at its end, or looping while 循环 is on.
+const END = 0.04;
+const prefsKey = "mv2-shoot-playback";
 const stamp = seconds => {
   const s = Math.max(0, seconds || 0);
   return String(Math.floor(s / 60)).padStart(2, "0") + ":" + (s % 60).toFixed(1).padStart(4, "0");
 };
+function readPrefs() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(prefsKey));
+    return {loop: saved?.loop === true, chain: saved?.chain === true, snap: saved?.snap !== false};
+  } catch { return {loop: false, chain: false, snap: true}; }
+}
 
-export function mountShotTransport(desk, clips, signal) {
-  let shot = 0, loop = false, songShot = -1;
-  const rows = () => desk.querySelectorAll(".mv-directory nav button");
-  const cards = () => desk.querySelectorAll("#mv-output > article");
-  const video = i => cards()[i]?.dataset.hasVideo === "true" ? cards()[i].querySelector(".mv-desk-player video") : null;
+export function mountShotTransport(desk, clips, signal, {total = 0} = {}) {
+  const rail = desk.querySelector(".mv-directory");
+  const header = rail?.querySelector(":scope > header");
+  const tracks = rail?.querySelector(".studio-tl-tracks");
+  if (!rail || !header || !tracks || !clips.length) return {shot() {}, seek() {}, scrub() {}, markRange() {}, range: () => null, time: () => 0, snapping: () => false};
+  total = Math.max(total, clips.at(-1).end);
+  const percent = seconds => Math.min(100, Math.max(0, seconds / total * 100)).toFixed(3) + "%";
+  const prefs = readPrefs();
+  let shot = 0, pos = clips[0].start, playing = false, active = null, hold = null, raf = 0, timer = 0, steering = false;
+  // mark: the selection, {from, to, kind} with kind seam / lyric / mark.
+  let mark = null, notice = null, noticeTimer = 0;
+  const range = () => mark;
 
-  cards().forEach((card, i) => {
-    const clip = clips[i], stage = card.querySelector(".studio-stage");
-    if (!clip || !stage || stage.querySelector(".studio-shotbar")) return;
-    const bar = document.createElement("div");
-    bar.className = "studio-shotbar";
-    bar.setAttribute("role", "group");
-    bar.setAttribute("aria-label", "镜 " + (i + 1) + " 播放");
-    bar.innerHTML = `<button type="button" class="icon-button" data-shot-step="-1" aria-label="上一镜（[）" title="上一镜 [" ${i ? "" : "disabled"}><svg aria-hidden="true"><use href="#i-prev"/></svg></button>
-      <button type="button" class="icon-button studio-shotbar-play" data-shot-play aria-label="播放本镜"><svg aria-hidden="true"><use href="#i-play"/></svg></button>
-      <button type="button" class="icon-button" data-shot-step="1" aria-label="下一镜（]）" title="下一镜 ]" ${i < clips.length - 1 ? "" : "disabled"}><svg aria-hidden="true"><use href="#i-next"/></svg></button>
-      <span class="studio-shotbar-time"><span data-shot-clock>${stamp(clip.start)}</span> / ${stamp(clip.end)}</span>
-      <span class="studio-shotbar-inner">镜内 <span data-shot-inner>0.0</span> / ${(clip.end - clip.start).toFixed(1)} 秒</span>
-      <span class="studio-shotbar-source" data-shot-source></span>
-      <button type="button" class="secondary studio-shotbar-loop" data-shot-loop aria-pressed="false"><svg aria-hidden="true"><use href="#i-refresh"/></svg>循环本镜</button>`;
-    (stage.querySelector(".clip-output-row") || stage.lastElementChild).after(bar);
+  const bar = document.createElement("div");
+  bar.className = "studio-tl-transport";
+  bar.setAttribute("role", "group");
+  bar.setAttribute("aria-label", "播放");
+  bar.innerHTML = `<button type="button" class="icon-button" data-shot-step="-1" aria-label="上一镜（[）" title="上一镜 ["><svg aria-hidden="true"><use href="#i-prev"/></svg></button>
+    <button type="button" class="icon-button studio-tl-play" data-shot-play aria-label="播放（空格）" title="播放 · 空格"><svg aria-hidden="true"><use href="#i-play"/></svg></button>
+    <button type="button" class="icon-button" data-shot-step="1" aria-label="下一镜（]）" title="下一镜 ]"><svg aria-hidden="true"><use href="#i-next"/></svg></button>
+    <span class="studio-tl-clock"><span data-shot-clock></span><span class="studio-tl-total"> / ${stamp(total)}</span></span>
+    <span class="studio-tl-inner" data-shot-inner></span>
+    <span class="studio-tl-modes">
+      <button type="button" class="secondary" data-shot-loop aria-pressed="false" title="连播关：本镜反复播放；连播开：播完最后一镜后从第一镜重来"><svg aria-hidden="true"><use href="#i-refresh"/></svg>循环</button>
+      <button type="button" class="secondary" data-shot-chain aria-pressed="false" title="播完这一镜接着播下一镜"><svg aria-hidden="true"><use href="#i-film"/></svg>连播</button>
+      <button type="button" class="secondary" data-shot-snap aria-pressed="true" title="吸附开：拖黄线吸到镜头分界，选区两端吸到分界、段落、重音、歌词和节拍 · 按住 Alt 临时关闭"><svg aria-hidden="true"><use href="#i-magnet"/></svg>吸附</button>
+    </span>
+    <span class="studio-tl-range-chip" data-range-chip hidden><span></span><button type="button" class="icon-button" data-range-clear aria-label="清除选区（Esc）" title="清除选区 · Esc"><svg aria-hidden="true"><use href="#i-close"/></svg></button></span>`;
+  header.querySelector("h2").after(bar);
+  rail.dataset.clock = "shoot";
+  // Junction diamonds on the shot lane, and the marked range over all lanes.
+  const seams = document.createElement("div");
+  seams.className = "studio-tl-seams";
+  seams.innerHTML = clips.slice(0, -1).map((clip, i) => `<button type="button" class="studio-tl-seam" data-seam="${i}"></button>`).join("");
+  for (const seam of seams.children) seam.style.left = percent(clips[seam.dataset.seam].end);
+  const band = document.createElement("span");
+  band.className = "studio-tl-range";
+  band.hidden = true;
+  band.setAttribute("aria-hidden", "true");
+  tracks.append(seams, band);
+  signal.addEventListener("abort", () => {
+    stopMedia();
+    clearInterval(timer);
+    clearTimeout(noticeTimer);
+    cancelAnimationFrame(raf);
+    for (const element of [bar, seams, band, ...desk.querySelectorAll(".studio-stage-overlay")]) element.remove();
+    delete rail.dataset.clock;
   });
 
-  function paint(time, playing) {
-    const clip = clips[shot], bar = cards()[shot]?.querySelector(".studio-shotbar");
-    if (!clip || !bar) return;
-    const take = video(shot);
-    const inner = take ? take.currentTime : Math.min(Math.max(time - clip.start, 0), clip.end - clip.start);
-    bar.querySelector("[data-shot-inner]").textContent = inner.toFixed(1);
-    bar.querySelector("[data-shot-clock]").textContent = stamp(clip.start + inner);
-    bar.querySelector("[data-shot-source]").textContent = take ? "成片" : "原曲";
-    const play = bar.querySelector("[data-shot-play]");
-    play.querySelector("use").setAttribute("href", playing ? "#i-pause" : "#i-play");
-    play.setAttribute("aria-label", playing ? "暂停" : "播放本镜");
-    for (const button of desk.querySelectorAll("[data-shot-loop]")) button.setAttribute("aria-pressed", String(loop));
-  }
-  const songPlaying = () => songShot === shot && !song()?.paused;
-  const refresh = () => {
-    const take = video(shot);
-    paint(song()?.currentTime || 0, take ? !take.paused : songPlaying());
+  const cards = () => desk.querySelectorAll("#mv-output > article");
+  const playerOf = i => cards()[i]?.querySelector(".mv-desk-player video");
+  // A take that failed to load counts as missing.
+  const take = i => {
+    const video = cards()[i]?.dataset.hasVideo === "true" ? playerOf(i) : null;
+    return video && !video.error ? video : null;
+  };
+  const failed = i => cards()[i]?.dataset.hasVideo === "true" && !!playerOf(i)?.error;
+  const shotAt = t => {
+    let i = 0;
+    while (i < clips.length - 1 && t >= clips[i + 1].start - END) i++;
+    return i;
+  };
+  const versionOf = i => {
+    const select = cards()[i]?.querySelector("[data-history]");
+    return select?.options.length ? "V" + (select.length - select.selectedIndex) : "";
+  };
+  const say = (text, seconds = 3) => {
+    notice = text;
+    clearTimeout(noticeTimer);
+    noticeTimer = setTimeout(() => { notice = null; paint(); }, seconds * 1000);
   };
 
-  function step(delta) {
-    const target = rows()[shot + delta];
-    if (!target) return;
-    target.click();
-    target.focus({preventScroll: true});
-  }
-  function toggle() {
-    const clip = clips[shot], take = video(shot), audio = song();
-    if (take) {
-      take.loop = loop;
-      if (take.paused) take.play().catch(() => {}); else take.pause();
-      return;
+  // The picture's own labels: the shot and version, the timecode, and why it is not playing.
+  function overlayOf(i) {
+    const stage = cards()[i]?.querySelector(".studio-stage");
+    if (!stage) return null;
+    let overlay = stage.querySelector(":scope > .studio-stage-overlay");
+    if (!overlay) {
+      overlay = document.createElement("div");
+      overlay.className = "studio-stage-overlay";
+      overlay.setAttribute("aria-hidden", "true");
+      overlay.innerHTML = `<span class="studio-stage-status" hidden></span><span class="studio-stage-slate"></span><span class="studio-stage-tc"></span>`;
+      stage.append(overlay);
     }
-    if (!audio) return;
-    if (songPlaying()) { audio.pause(); return; }
-    const resume = audio.currentTime >= clip.start && audio.currentTime < clip.end - 0.1;
-    songShot = shot;
-    document.dispatchEvent(new CustomEvent("studio-seek", {detail: {time: resume ? audio.currentTime : clip.start, play: true}}));
+    return overlay;
+  }
+  function paintStage() {
+    const overlay = overlayOf(shot), stage = overlay?.parentElement;
+    if (!overlay) return;
+    const media = [stage.querySelector(".mv-desk-player .video-player"), stage.querySelector(":scope > [data-stage-image]")]
+      .find(element => element?.offsetHeight && element.checkVisibility());
+    overlay.hidden = !media;
+    if (!media) return;
+    // Laid over whichever is showing: the take or the still. (CSSOM, not inline style attributes.)
+    const box = {top: media.offsetTop + "px", left: media.offsetLeft + "px", width: media.offsetWidth + "px",
+      height: (media.querySelector("video")?.offsetHeight || media.offsetHeight) + "px"};
+    for (const [key, value] of Object.entries(box)) if (overlay.style[key] !== value) overlay.style[key] = value;
+    const video = take(shot), clip = clips[shot];
+    const waiting = playing && active === video && video && video.readyState < 3 && !video.ended;
+    const status = notice || (waiting ? "缓冲中…"
+      : playing && hold && video ? "成片已播完 · 定格到本镜结束"
+      : failed(shot) ? "成片无法播放"
+      : !video ? "本镜还没有成片 · 无法播放" : "");
+    const pill = overlay.querySelector(".studio-stage-status");
+    pill.hidden = !status;
+    if (pill.textContent !== status) pill.textContent = status;
+    pill.dataset.kind = notice || failed(shot) || !video ? "stop" : "info";
+    const slate = "<b>镜 " + shotNumber(shot) + "</b>" + (video ? " · 成片 " + versionOf(shot) : " · 参考图");
+    const slateNode = overlay.querySelector(".studio-stage-slate");
+    if (slateNode.innerHTML !== slate) slateNode.innerHTML = slate;
+    overlay.querySelector(".studio-stage-tc").textContent = stamp(pos) + "  " + Math.min(Math.max(pos - clip.start, 0), clip.end - clip.start).toFixed(1) + "s";
   }
 
-  desk.addEventListener("click", event => {
-    const button = event.target.closest("[data-shot-step],[data-shot-play],[data-shot-loop]");
-    if (!button || !desk.contains(button)) return;
+  function paintSeams() {
+    for (const seam of seams.children) {
+      const i = Number(seam.dataset.seam), ok = !!take(i) && !!take(i + 1), continued = clips[i + 1].plan?.entry === "同镜续段";
+      const label = `接点 ${shotNumber(i)} → ${shotNumber(i + 1)}${continued ? " · 同镜续段" : ""} · 点击选中前后各 1 秒${ok ? "" : " · 两边都有成片后才能播完"}`;
+      if (seam.title !== label) {
+        seam.title = label;
+        seam.setAttribute("aria-label", label);
+        seam.classList.toggle("is-ok", ok);
+        seam.classList.toggle("is-continued", continued);
+        seam.dataset.ready = String(ok);
+      }
+    }
+  }
+  function paintRange() {
+    const chip = bar.querySelector("[data-range-chip]");
+    band.hidden = chip.hidden = !mark;
+    if (!mark) return;
+    band.style.left = percent(mark.from);
+    band.style.width = "calc(" + percent(mark.to) + " - " + percent(mark.from) + ")";
+    const what = {seam: "接点", lyric: "歌词"}[mark.kind] || "选区";
+    chip.firstElementChild.textContent = what + " " + stamp(mark.from) + "–" + stamp(mark.to) + " · " + (mark.to - mark.from).toFixed(1) + " 秒" + (prefs.loop ? " · 循环" : "");
+  }
+
+  function paint() {
+    const clip = clips[shot];
+    const inner = Math.min(Math.max(pos - clip.start, 0), clip.end - clip.start);
+    bar.querySelector("[data-shot-clock]").textContent = stamp(pos);
+    bar.querySelector("[data-shot-inner]").textContent = "镜 " + (shot + 1) + " · " + inner.toFixed(1) + " / " + (clip.end - clip.start).toFixed(1) + " 秒";
+    const play = bar.querySelector("[data-shot-play]"), playable = playing || !!take(shot) || !!range();
+    play.querySelector("use").setAttribute("href", playing ? "#i-pause" : "#i-play");
+    play.disabled = !playable;
+    const label = playing ? "暂停" : !playable ? (failed(shot) ? "本镜成片无法播放" : "本镜还没有成片") : "播放";
+    play.setAttribute("aria-label", label + (playable ? "（空格）" : ""));
+    play.title = label + (playable ? " · 空格" : "");
+    bar.querySelector("[data-shot-loop]").setAttribute("aria-pressed", String(prefs.loop));
+    bar.querySelector("[data-shot-chain]").setAttribute("aria-pressed", String(prefs.chain));
+    bar.querySelector("[data-shot-snap]").setAttribute("aria-pressed", String(prefs.snap));
+    bar.querySelector('[data-shot-step="-1"]').disabled = shot === 0 && pos - clip.start < 0.05;
+    bar.querySelector('[data-shot-step="1"]').disabled = shot === clips.length - 1;
+    paintStage();
+    paintSeams();
+    paintRange();
+    document.dispatchEvent(new CustomEvent("studio-track-time", {detail: {time: pos, source: "shoot", playing, shot}}));
+  }
+
+  function stopMedia() {
+    for (const card of cards()) card.querySelectorAll(".mv-desk-player video").forEach(video => { if (!video.paused) video.pause(); });
+    active = null;
+    hold = null;
+  }
+  // Show the frame at the playhead without playing.
+  function cue() {
+    const clip = clips[shot], video = take(shot), offset = pos - clip.start;
+    if (video) {
+      const length = Number.isFinite(video.duration) ? video.duration : Infinity;
+      video.preload = "auto";
+      const at = Math.min(offset, Math.max(0, length - 0.05));
+      if (Math.abs(video.currentTime - at) > 0.03) video.currentTime = at;
+    }
+  }
+  // Playback ends at a shot it cannot play: the playhead waits at that shot's start.
+  function refuse(i) {
+    if (i !== shot) steer(i);
+    if (playing) pause();
+    pos = Math.max(pos, clips[shot].start);
+    say((failed(shot) ? "镜 " + shotNumber(shot) + " 的成片无法播放" : "镜 " + shotNumber(shot) + " 还没有成片") + "，已停止");
+    cue();
+    paint();
+  }
+  function start() {
+    stopMedia();
+    const r = range();
+    if (r && (pos < r.from - END || pos >= r.to - END)) { pos = r.from; steer(shotAt(pos)); }
+    const clip = clips[shot];
+    if (!r && pos >= clip.end - END) pos = clip.start;
+    const video = take(shot);
+    if (!video) return refuse(shot);
+    playing = true;
+    notice = null;
+    const offset = pos - clip.start, length = Number.isFinite(video.duration) ? video.duration : Infinity;
+    if (offset < length - 0.05) {
+      video.currentTime = offset;
+      active = video;
+      video.play().catch(error => {
+        if (error.name === "AbortError" || active !== video) return;
+        pause();
+        say("浏览器拒绝播放，请再点一次播放");
+      });
+    } else hold = {wall: performance.now(), at: pos};
+    // The next shot's take loads while this one plays, so 连播 cuts cleanly.
+    const next = (prefs.chain || r) && playerOf(shot + 1);
+    if (next) next.preload = "auto";
+    // Frames keep the playhead smooth; the timer keeps shots advancing in a
+    // background tab, where frames stop.
+    clearInterval(timer);
+    timer = setInterval(tick, 200);
+    if (!raf) raf = requestAnimationFrame(frame);
+    paint();
+  }
+  function pause() {
+    if (playing) measure();
+    playing = false;
+    stopMedia();
+    clearInterval(timer);
+    cancelAnimationFrame(raf);
+    raf = 0;
+    paint();
+  }
+  function frame() {
+    raf = 0;
+    tick();
+    if (playing && !raf) raf = requestAnimationFrame(frame);
+  }
+  // Read the playhead from the take, or from the clock while holding its last frame.
+  function measure() {
+    const clip = clips[shot];
+    if (hold) pos = hold.at + (performance.now() - hold.wall) / 1000;
+    else if (active) {
+      if (active.ended) hold = {wall: performance.now(), at: clip.start + active.currentTime};
+      else pos = clip.start + active.currentTime;
+    }
+    pos = Math.min(pos, clip.end);
+  }
+  function tick() {
+    if (!playing) return;
+    measure();
+    const r = range();
+    if (r && pos >= r.to - END) return finishRange();
+    if (pos >= clips[shot].end - END) return advance();
+    paint();
+  }
+  function finishRange() {
+    const r = range();
+    if (prefs.loop) { pos = r.from; steer(shotAt(pos)); return start(); }
+    pause();
+    pos = r.to;
+    cue();
+    paint();
+  }
+  function advance() {
+    const clip = clips[shot];
+    const onward = range() || prefs.chain;
+    if (onward && (shot < clips.length - 1 || prefs.loop && !range())) {
+      const next = shot < clips.length - 1 ? shot + 1 : 0;
+      steer(next);
+      pos = clips[shot].start;
+      return take(shot) ? start() : refuse(shot);
+    }
+    if (!onward && prefs.loop) { pos = clip.start; return start(); }
+    // Stopped at the end of the shot (or of the last shot); 播放 starts that shot again.
+    pause();
+    pos = clip.end;
+    cue();
+    paint();
+  }
+  // Moving the playhead into another shot selects it in the timeline and the inspector.
+  function steer(i) {
+    if (i === shot) return;
+    // Selecting a shot pauses the previous card's video; that is not a stop.
+    if (playing) stopMedia();
+    steering = true;
+    document.dispatchEvent(new CustomEvent("studio-select-shot", {detail: {index: i}}));
+    steering = false;
+    shot = i;
+  }
+  // index: the shot the user aimed at (a shot block, [ / ]), when known.
+  function seek(t, index) {
+    pos = Math.min(Math.max(0, t), clips.at(-1).end);
+    steer(clips[index] ? index : shotAt(pos));
+    pos = Math.max(pos, clips[shot].start);
+    if (playing) start();
+    else { cue(); paint(); }
+  }
+  // Scrubbing is silent: playback pauses while the playhead is dragged and resumes after.
+  let resume = false;
+  function scrub(t, phase) {
+    if (phase === "start") { resume = playing; if (playing) pause(); }
+    pos = Math.min(Math.max(0, t), clips.at(-1).end);
+    const i = shotAt(pos);
+    if (i !== shot) steer(i);
+    cue();
+    paint();
+    if (phase === "end" && resume) { resume = false; start(); }
+  }
+  // Set (or with from == null clear) the one selection. Drawing it pauses playback; 播放
+  // then starts at its start. Under 0.2 s it is no selection.
+  function markRange(from, to, kind = "mark") {
+    if (from == null) { if (mark) { mark = null; paint(); } return; }
+    if (playing) pause();
+    const a = Math.max(0, Math.min(from, to)), b = Math.min(clips.at(-1).end, Math.max(from, to));
+    mark = b - a >= 0.2 ? {from: a, to: b, kind} : null;
+    paint();
+  }
+  function toggle() { if (playing) pause(); else start(); }
+  function step(delta) {
+    const clip = clips[shot];
+    if (delta < 0 && pos - clip.start >= 1) return seek(clip.start, shot);
+    const target = Math.min(Math.max(shot + delta, 0), clips.length - 1);
+    seek(clips[target].start, target);
+  }
+  function save() { try { localStorage.setItem(prefsKey, JSON.stringify(prefs)); } catch {} }
+
+  bar.addEventListener("click", event => {
+    const button = event.target.closest("button");
+    if (!button) return;
     if (button.dataset.shotStep) step(Number(button.dataset.shotStep));
     else if (button.hasAttribute("data-shot-play")) toggle();
-    else {
-      loop = !loop;
-      const take = video(shot);
-      if (take) take.loop = loop;
-      refresh();
-    }
+    else if (button.hasAttribute("data-shot-loop")) { prefs.loop = !prefs.loop; save(); paint(); }
+    else if (button.hasAttribute("data-shot-chain")) { prefs.chain = !prefs.chain; save(); paint(); }
+    else if (button.hasAttribute("data-shot-snap")) { prefs.snap = !prefs.snap; save(); paint(); }
+    else if (button.hasAttribute("data-range-clear")) markRange(null);
   }, {signal});
-  // Song playback started from the bar stops (or loops) at the shot's end.
-  const follow = event => {
-    const time = event.detail.time, clip = clips[songShot];
-    if (clip && !song()?.paused) {
-      if (time >= clip.end - 0.05) {
-        if (loop && songShot === shot) document.dispatchEvent(new CustomEvent("studio-seek", {detail: {time: clip.start, play: true}}));
-        else { song().pause(); songShot = -1; }
-      } else if (time < clip.start - 0.3) songShot = -1;
+  seams.addEventListener("click", event => {
+    const seam = event.target.closest("[data-seam]");
+    if (!seam) return;
+    event.stopPropagation();
+    const at = clips[Number(seam.dataset.seam)].end;
+    markRange(at - 1, at + 1, "seam");
+  }, {signal});
+  // Clicking the picture plays or pauses, as in an editor's viewer.
+  desk.addEventListener("click", event => {
+    if (event.target.matches?.(".studio-stage .mv-desk-player video, .studio-stage > [data-stage-image]")) toggle();
+  }, {signal});
+  // Something else stopping our media (another player, an error) stops the transport.
+  // Media events arrive after the fact, so a pause counts only if the media is
+  // still paused: the transport's own restart (a loop, a seek) has already resumed it.
+  for (const name of ["pause", "error"]) desk.addEventListener(name, event => {
+    if (playing && event.target === active && active.paused && !active.ended) {
+      if (name === "error") refuse(shot);
+      else pause();
     }
-    if (!video(shot)) paint(time, songPlaying());
-  };
-  document.addEventListener("studio-track-time", follow, {signal});
-  for (const name of ["play", "pause", "timeupdate", "seeked"]) desk.addEventListener(name, event => {
-    if (event.target === video(shot)) refresh();
   }, {capture: true, signal});
+  for (const name of ["waiting", "playing", "loadeddata", "loadedmetadata", "error", "emptied"]) desk.addEventListener(name, event => {
+    if (event.target !== playerOf(shot) || playing) return;
+    // Another version loaded into the viewer: show it at the playhead, not at its first frame.
+    if (event.type === "loadedmetadata") cue();
+    paint();
+  }, {capture: true, signal});
+  // A take finishing or being deleted changes what can play.
+  const observer = new MutationObserver(() => { if (!playing) paint(); });
+  for (const card of cards()) observer.observe(card, {attributes: true, attributeFilter: ["data-has-video"]});
+  signal.addEventListener("abort", () => observer.disconnect());
+  window.addEventListener("resize", () => paintStage(), {signal});
+
   const keys = event => {
-    if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || !["[", "]"].includes(event.key)) return;
-    if (event.target instanceof Element && event.target.closest("input,textarea,select,[contenteditable=true],dialog") || desk.closest("[hidden]")) return;
-    event.preventDefault();
-    step(event.key === "[" ? -1 : 1);
+    if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || desk.closest("[hidden]")) return;
+    const target = event.target instanceof Element ? event.target : null;
+    if (target?.closest("input,textarea,select,[contenteditable=true],dialog")) return;
+    if (event.key === "[" || event.key === "]") {
+      event.preventDefault();
+      return step(event.key === "[" ? -1 : 1);
+    }
+    // Space, arrows and range keys belong to the transport only where they would
+    // not press a control in the inspector: on the page itself, the timeline or the viewer.
+    const ours = !target || target === document.body || target.closest(".mv-directory, .studio-stage");
+    if (!ours) return;
+    const key = event.key.toLowerCase();
+    if (key === " ") { event.preventDefault(); if (!event.repeat) toggle(); }
+    else if (key === "arrowleft" || key === "arrowright") {
+      event.preventDefault();
+      const delta = (event.shiftKey ? 1 : 0.1) * (key === "arrowleft" ? -1 : 1);
+      if (playing) seek(pos + delta); else scrub(pos + delta);
+    } else if (key === "i" || key === "o") {
+      event.preventDefault();
+      const other = mark ? (key === "i" ? mark.to : mark.from) : (key === "i" ? clips[shot].end : clips[shot].start);
+      markRange(key === "i" ? pos : other, key === "i" ? other : pos);
+    } else if (key === "escape" && mark) markRange(null);
   };
   document.addEventListener("keydown", keys, {signal});
-  refresh();
+  paint();
 
   return {
+    seek,
+    scrub,
+    markRange,
+    range: () => mark && {...mark},
+    time: () => pos,
+    snapping: () => prefs.snap,
+    // The selection changed from outside the transport (the shot list, the
+    // narrow-screen pager): the playhead goes to that shot's start.
     shot(i) {
-      if (i === shot) return;
-      const previous = video(shot);
-      previous?.pause();
-      if (songShot === shot && !song()?.paused) song().pause();
-      shot = i;
-      const take = video(shot);
-      if (take) take.loop = loop;
-      refresh();
+      if (steering || i < 0 || i === shot) return;
+      seek(clips[i].start, i);
     }
   };
 }

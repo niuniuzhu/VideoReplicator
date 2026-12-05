@@ -62,7 +62,7 @@ function markSelected(card, select, adopt, board, clip) {
   for (const option of select.options) {
     if (option.hasAttribute("data-adopted") !== (option.value === clip.selected_video))
       option.toggleAttribute("data-adopted", option.value === clip.selected_video);
-    const text = option.dataset.label + (option.value === clip.selected_video ? " · ✓ 已选用" : "") +
+    const text = option.dataset.label + (option.value === clip.selected_video ? " · ✓ 成片用" : "") +
       (select.length > 1 ? option.dataset.created : "");
     if (option.text !== text) option.text = text;
   }
@@ -71,7 +71,7 @@ function markSelected(card, select, adopt, board, clip) {
   if (caption && label && caption.textContent !== label) caption.textContent = label;
   const single = card.querySelector("[data-single-version]");
   const chosen = !!select.value && clip.selected_video === select.value;
-  adopt.textContent = chosen ? "取消选用" : "选用";
+  adopt.textContent = chosen ? "取消设为成片" : "设为成片";
   if (select.value) {
     adopt.textContent += " V" + (select.length - select.selectedIndex);
     // In the director's 拍摄, adopting is urgent only when the take on screen is not the
@@ -83,9 +83,9 @@ function markSelected(card, select, adopt, board, clip) {
     const adopted = card.querySelector(".mv-desk-adopted");
     const selectedIndex = Array.from(select.options).findIndex(option => option.value === clip.selected_video);
     adopted.hidden = select.length < 2;
-    adopted.textContent = selectedIndex < 0 ? "未选用 · 默认 V" + select.length : "当前选用 V" + (select.length - selectedIndex);
+    adopted.textContent = selectedIndex < 0 ? "未设成片 · 默认 V" + select.length : "成片用 V" + (select.length - selectedIndex);
   }
-  adopt.title = chosen ? "取消此镜的默认成片" : "设为本镜默认成片，供相邻分镜优先取帧";
+  adopt.title = chosen ? "取消后成片改用最新版本" : "成片、导出和连看都用这一版，相邻分镜也优先从它取帧";
 }
 
 function showTakeDetails(card, tray, request, board, index, cards, panels) {
