@@ -20,7 +20,10 @@ function readPrefs() {
   } catch { return {loop: false, chain: false, snap: true}; }
 }
 
-export function mountShotTransport(desk, clips, signal, {total = 0} = {}) {
+// onExport(range) → Promise<file name> and onReshoot(range, shots) add the selection's actions:
+// buttons in its chip and a menu on right-click inside it (off the shot blocks, whose right-click
+// is the version menu).
+export function mountShotTransport(desk, clips, signal, {total = 0, onExport, onReshoot} = {}) {
   const rail = desk.querySelector(".mv-directory");
   const header = rail?.querySelector(":scope > header");
   const tracks = rail?.querySelector(".studio-tl-tracks");
@@ -30,7 +33,7 @@ export function mountShotTransport(desk, clips, signal, {total = 0} = {}) {
   const prefs = readPrefs();
   let shot = 0, pos = clips[0].start, playing = false, active = null, hold = null, raf = 0, timer = 0, steering = false;
   // mark: the selection, {from, to, kind} with kind seam / lyric / mark.
-  let mark = null, notice = null, noticeTimer = 0;
+  let mark = null, notice = null, noticeTone = "stop", noticeTimer = 0, exporting = false;
   const range = () => mark;
 
   const bar = document.createElement("div");
@@ -43,11 +46,11 @@ export function mountShotTransport(desk, clips, signal, {total = 0} = {}) {
     <span class="studio-tl-clock"><span data-shot-clock></span><span class="studio-tl-total"> / ${stamp(total)}</span></span>
     <span class="studio-tl-inner" data-shot-inner></span>
     <span class="studio-tl-modes">
-      <button type="button" class="secondary" data-shot-loop aria-pressed="false" title="连播关：本镜反复播放；连播开：播完最后一镜后从第一镜重来"><svg aria-hidden="true"><use href="#i-refresh"/></svg>循环</button>
-      <button type="button" class="secondary" data-shot-chain aria-pressed="false" title="播完这一镜接着播下一镜"><svg aria-hidden="true"><use href="#i-film"/></svg>连播</button>
-      <button type="button" class="secondary" data-shot-snap aria-pressed="true" title="吸附开：拖黄线吸到镜头分界，选区两端吸到分界、段落、重音、歌词和节拍 · 按住 Alt 临时关闭"><svg aria-hidden="true"><use href="#i-magnet"/></svg>吸附</button>
+      <button type="button" class="secondary" data-shot-loop aria-pressed="false" title="连播关：本镜反复播放；连播开：播完最后一镜后从第一镜重来"><svg aria-hidden="true"><use href="#i-refresh"/></svg><span class="studio-tl-mode-label">循环</span></button>
+      <button type="button" class="secondary" data-shot-chain aria-pressed="false" title="播完这一镜接着播下一镜"><svg aria-hidden="true"><use href="#i-film"/></svg><span class="studio-tl-mode-label">连播</span></button>
+      <button type="button" class="secondary" data-shot-snap aria-pressed="true" title="吸附开：拖黄线吸到镜头分界，选区两端吸到分界、段落、重音、歌词和节拍 · 按住 Alt 临时关闭"><svg aria-hidden="true"><use href="#i-magnet"/></svg><span class="studio-tl-mode-label">吸附</span></button>
     </span>
-    <span class="studio-tl-range-chip" data-range-chip hidden><span></span><button type="button" class="icon-button" data-range-clear aria-label="清除选区（Esc）" title="清除选区 · Esc"><svg aria-hidden="true"><use href="#i-close"/></svg></button></span>`;
+    <span class="studio-tl-range-chip" data-range-chip hidden><span></span>${onExport ? `<button type="button" class="text-button" data-range-export title="把选区这一段导出为视频 · 画质和缺片处理沿用成片页的设置"><svg aria-hidden="true"><use href="#i-download"/></svg><span>导出</span></button>` : ""}${onReshoot ? `<button type="button" class="text-button" data-range-reshoot><svg aria-hidden="true"><use href="#i-refresh"/></svg><span></span></button>` : ""}<button type="button" class="icon-button" data-range-clear aria-label="清除选区（Esc）" title="清除选区 · Esc"><svg aria-hidden="true"><use href="#i-close"/></svg></button></span>`;
   header.querySelector("h2").after(bar);
   rail.dataset.clock = "shoot";
   // Junction diamonds on the shot lane, and the marked range over all lanes.
@@ -86,8 +89,9 @@ export function mountShotTransport(desk, clips, signal, {total = 0} = {}) {
     const select = cards()[i]?.querySelector("[data-history]");
     return select?.options.length ? "V" + (select.length - select.selectedIndex) : "";
   };
-  const say = (text, seconds = 3) => {
+  const say = (text, seconds = 3, tone = "stop") => {
     notice = text;
+    noticeTone = tone;
     clearTimeout(noticeTimer);
     noticeTimer = setTimeout(() => { notice = null; paint(); }, seconds * 1000);
   };
@@ -126,7 +130,7 @@ export function mountShotTransport(desk, clips, signal, {total = 0} = {}) {
     const pill = overlay.querySelector(".studio-stage-status");
     pill.hidden = !status;
     if (pill.textContent !== status) pill.textContent = status;
-    pill.dataset.kind = notice || failed(shot) || !video ? "stop" : "info";
+    pill.dataset.kind = notice ? noticeTone : failed(shot) || !video ? "stop" : "info";
     const slate = "<b>镜 " + shotNumber(shot) + "</b>" + (video ? " · 成片 " + versionOf(shot) : " · 参考图");
     const slateNode = overlay.querySelector(".studio-stage-slate");
     if (slateNode.innerHTML !== slate) slateNode.innerHTML = slate;
@@ -153,7 +157,46 @@ export function mountShotTransport(desk, clips, signal, {total = 0} = {}) {
     band.style.left = percent(mark.from);
     band.style.width = "calc(" + percent(mark.to) + " - " + percent(mark.from) + ")";
     const what = {seam: "接点", lyric: "歌词"}[mark.kind] || "选区";
-    chip.firstElementChild.textContent = what + " " + stamp(mark.from) + "–" + stamp(mark.to) + " · " + (mark.to - mark.from).toFixed(1) + " 秒" + (prefs.loop ? " · 循环" : "");
+    // The start–end stamps are the first thing to go on a narrow header; the length always stays.
+    const label = chip.firstElementChild, span = stamp(mark.from) + "–" + stamp(mark.to);
+    label.innerHTML = esc(what) + ' <span class="studio-tl-range-span">' + span + ' · </span>' + (mark.to - mark.from).toFixed(1) + " 秒" + (prefs.loop ? " · 循环" : "");
+    label.title = what + " " + span;
+    const exportButton = chip.querySelector("[data-range-export]"), reshoot = chip.querySelector("[data-range-reshoot]");
+    if (exportButton) {
+      exportButton.disabled = !!exporting;
+      exportButton.toggleAttribute("data-busy", !!exporting);
+      exportButton.lastElementChild.textContent = !exporting ? "导出"
+        : exporting.share == null ? "合成中 " + Math.round((performance.now() - exporting.began) / 1000) + " 秒"
+        : "下载 " + Math.round(exporting.share * 100) + "%";
+    }
+    if (reshoot) {
+      const shots = shotsIn(mark);
+      reshoot.lastElementChild.textContent = "重拍 " + shots.length + " 镜";
+      reshoot.title = "打开批量生成，只勾选" + shotList(shots);
+    }
+  }
+  const shotsIn = r => clips.flatMap((clip, i) => clip.end > r.from + END && clip.start < r.to - END ? [i] : []);
+  const shotList = shots => shots.length > 1 ? "镜 " + shotNumber(shots[0]) + "–" + shotNumber(shots.at(-1)) : "镜 " + shotNumber(shots[0]);
+  async function exportMark() {
+    if (exporting || !mark || !onExport) return;
+    // The server cuts and joins first (no measurable share), then the file downloads with a percentage.
+    exporting = {share: null, began: performance.now()};
+    const tick = setInterval(paintRange, 1000);
+    paint();
+    try {
+      say("已导出「" + await onExport({...mark}, share => { exporting.share = share; paintRange(); }) + "」", 5, "done");
+    }
+    catch (error) { say("导出失败：" + error.message, 6); }
+    finally { clearInterval(tick); exporting = false; paint(); }
+  }
+  function reshootMark() {
+    if (mark && onReshoot) onReshoot({...mark}, shotsIn(mark));
+  }
+  function playMark() {
+    if (!mark) return;
+    pos = mark.from;
+    steer(shotAt(pos));
+    start();
   }
 
   function paint() {
@@ -344,7 +387,43 @@ export function mountShotTransport(desk, clips, signal, {total = 0} = {}) {
     else if (button.hasAttribute("data-shot-chain")) { prefs.chain = !prefs.chain; save(); paint(); }
     else if (button.hasAttribute("data-shot-snap")) { prefs.snap = !prefs.snap; save(); paint(); }
     else if (button.hasAttribute("data-range-clear")) markRange(null);
+    else if (button.hasAttribute("data-range-export")) exportMark();
+    else if (button.hasAttribute("data-range-reshoot")) reshootMark();
   }, {signal});
+  // Right-click inside the selection, on the ruler, lyric or audio lane: the same actions.
+  const menu = document.createElement("div");
+  menu.className = "studio-range-menu";
+  menu.popover = "auto";
+  menu.setAttribute("role", "menu");
+  document.body.append(menu);
+  signal.addEventListener("abort", () => menu.remove());
+  tracks.addEventListener("contextmenu", event => {
+    if (!mark || event.target.closest("nav, .studio-tl-seam")) return;
+    const rect = tracks.getBoundingClientRect(), t = (event.clientX - rect.left) / rect.width * total;
+    if (t < mark.from || t > mark.to) return;
+    event.preventDefault();
+    const shots = shotsIn(mark);
+    menu.innerHTML = `<button type="button" role="menuitem" data-menu="play"><svg aria-hidden="true"><use href="#i-play"/></svg>播放选区</button>`
+      + (onExport ? `<button type="button" role="menuitem" data-menu="export" ${exporting ? "disabled" : ""}><svg aria-hidden="true"><use href="#i-download"/></svg>导出选区</button>` : "")
+      + (onReshoot ? `<button type="button" role="menuitem" data-menu="reshoot"><svg aria-hidden="true"><use href="#i-refresh"/></svg>重拍${esc(shotList(shots))}</button>` : "")
+      + `<hr><button type="button" role="menuitem" data-menu="clear"><svg aria-hidden="true"><use href="#i-close"/></svg>清除选区<kbd>Esc</kbd></button>`;
+    menu.showPopover();
+    menu.style.left = Math.min(event.clientX, innerWidth - menu.offsetWidth - 8) + "px";
+    menu.style.top = Math.max(8, Math.min(event.clientY, innerHeight - menu.offsetHeight - 8)) + "px";
+    menu.querySelector("button")?.focus();
+  }, {signal});
+  menu.addEventListener("click", event => {
+    const item = event.target.closest("[data-menu]")?.dataset.menu;
+    if (!item) return;
+    menu.hidePopover();
+    ({play: playMark, export: exportMark, reshoot: reshootMark, clear: () => markRange(null)})[item]();
+  });
+  menu.addEventListener("keydown", event => {
+    if (!["ArrowUp", "ArrowDown"].includes(event.key)) return;
+    const items = [...menu.querySelectorAll("button:not(:disabled)")], at = items.indexOf(document.activeElement);
+    items[(at + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length]?.focus();
+    event.preventDefault();
+  });
   seams.addEventListener("click", event => {
     const seam = event.target.closest("[data-seam]");
     if (!seam) return;

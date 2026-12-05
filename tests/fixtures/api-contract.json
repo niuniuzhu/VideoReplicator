@@ -7088,6 +7088,13 @@
             "minimum": 0.0,
             "title": "Duration",
             "default": 0
+          },
+          "start": {
+            "type": "number",
+            "maximum": 600.0,
+            "minimum": 0.0,
+            "title": "Start",
+            "default": 0
           }
         },
         "additionalProperties": false,

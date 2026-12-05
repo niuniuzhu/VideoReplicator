@@ -81,6 +81,9 @@ export function createWorkspace(board, cards, studio) {
       <p data-empty hidden>没有符合条件的分镜</p>`
     : '<header><h2>分镜目录</h2><select aria-label="筛选分镜"></select></header><p class="muted" data-summary></p><nav aria-label="选择工作分镜"></nav><p data-empty hidden>没有符合条件的分镜</p>';
   shell.prepend(rail);
+  // A touch screen has no Shift: the hint names the long-press instead.
+  if (timeline && !studio.review && matchMedia("(pointer: coarse)").matches)
+    rail.querySelector(".studio-tl-hint").textContent = "长按后拖动：选一段 · 轻点取消";
   rail.querySelector("h2").textContent = timeline ? "时间线 · " + board.clips.length + " 镜" : "分镜目录 · " + board.clips.length;
   if (timeline) {
     const tracks = rail.querySelector(".studio-tl-tracks");
@@ -192,7 +195,7 @@ export function createWorkspace(board, cards, studio) {
       let anchor = null, kind = "mark";
       if (marks && event.shiftKey) anchor = studio.time?.() ?? 0;
       else if (edge) { anchor = edge.fixed; kind = edge.r.kind; }
-      const selecting = anchor != null;
+      let selecting = anchor != null;
       // The ruler and the playhead move it on press; elsewhere a press stays a click until it moves.
       const instant = !selecting && !!event.target.closest(".studio-tl-ruler, .studio-tl-head");
       if (selecting || instant) event.preventDefault();
@@ -206,6 +209,30 @@ export function createWorkspace(board, cards, studio) {
         else scrubTo(marks ? snapped(event, true) : timeAt(event), "start");
       };
       if (instant) begin();
+      // Touch has no Shift: hold still for a moment, then drag to select from where the finger is.
+      // From then on the page must not scroll or show its long-press menu.
+      let hold = 0, holding = false;
+      const still = e => { if (holding) e.preventDefault(); };
+      const noMenu = e => { e.preventDefault(); e.stopPropagation(); };
+      if (marks && !selecting && !instant && event.pointerType !== "mouse") {
+        hold = setTimeout(() => {
+          if (moved) return;
+          holding = selecting = true;
+          anchor = snapped(event);
+          kind = "mark";
+          dragging = true;
+          try { tracks.setPointerCapture(event.pointerId); } catch {}
+          rail.setAttribute("data-scrubbing", "");
+          rail.setAttribute("data-marking", "");
+          guide.hidden = false;
+          guide.style.left = percent(anchor);
+          guide.dataset.label = "拖动选一段";
+          guide.removeAttribute("data-flip");
+          navigator.vibrate?.(15);
+        }, 450);
+        tracks.addEventListener("touchmove", still, {passive: false});
+        tracks.addEventListener("contextmenu", noMenu, {capture: true});
+      }
       const move = e => {
         if (!moved && Math.abs(e.clientX - x0) < 4) return;
         moved = true;
@@ -214,6 +241,9 @@ export function createWorkspace(board, cards, studio) {
         else scrubTo(marks ? snapped(e, true) : timeAt(e));
       };
       const up = e => {
+        clearTimeout(hold);
+        tracks.removeEventListener("touchmove", still);
+        setTimeout(() => tracks.removeEventListener("contextmenu", noMenu, {capture: true}), 0);
         removeEventListener("pointermove", move);
         removeEventListener("pointerup", up);
         removeEventListener("pointercancel", up);
@@ -222,7 +252,8 @@ export function createWorkspace(board, cards, studio) {
         guide.hidden = true;
         const done = e.type === "pointerup";
         if (selecting) {
-          // Shift+click (no drag) selects from the playhead to here; an edge clicked in place stays.
+          // Shift+click (no drag) selects from the playhead to here; an edge clicked in place stays;
+          // a touch held and let go without dragging selects nothing.
           if (done && (moved || event.shiftKey)) studio.markRange(anchor, snapped(e), kind);
           guide.hidden = true;
           swallowClick();

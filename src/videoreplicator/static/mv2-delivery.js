@@ -11,17 +11,30 @@ export function takeOf(card, clip) {
   return takes.get(id) || null;
 }
 
-function bestUpscale(take) {
+export function bestUpscale(take) {
   const jobs = (take.upscales || (take.upscale ? [take.upscale] : [])).filter(job => job.status === "succeeded");
   return jobs.sort((a, b) => Math.min(b.request.target_width, b.request.target_height) -
     Math.min(a.request.target_width, a.request.target_height))[0] || null;
 }
 
-async function postVideo(path, body) {
+// onProgress, if given, hears the download's share (0–1) once the server has the file ready.
+export async function postVideo(path, body, onProgress) {
   const response = await fetch(path, {method: "POST", headers: {"Content-Type": "application/json", "X-VideoReplicator": "1"},
     body: JSON.stringify(body)});
   if (!response.ok) throw Error((await response.json().catch(() => ({}))).detail || "请求失败，请重试");
-  return response.blob();
+  const size = Number(response.headers.get("Content-Length"));
+  if (!onProgress || !size || !response.body) return response.blob();
+  const reader = response.body.getReader(), chunks = [];
+  let received = 0;
+  onProgress(0);
+  for (;;) {
+    const {done, value} = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    received += value.length;
+    onProgress(Math.min(1, received / size));
+  }
+  return new Blob(chunks, {type: response.headers.get("Content-Type") || "video/mp4"});
 }
 
 const span = clip => Math.max(0, clip.end - clip.start);

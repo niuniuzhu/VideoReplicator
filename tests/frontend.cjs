@@ -92,7 +92,7 @@ async function main() {
     (await fs.readFile(path.join(demoMedia,name))).toString('base64'))) : [];
   const mvClips = demoMedia ? await Promise.all(['v1.mp4','v2.mp4'].map(name =>
     fs.readFile(path.join(demoMedia,name)))) : [clipBytes,clipBytes];
-  let exportedIds, junctionIds;
+  let exportedIds, junctionIds, rangeExport, mv2Batch;
   const server = http.createServer(async (req, res) => {
     try {
       const url = new URL(req.url, 'http://localhost');
@@ -138,7 +138,15 @@ async function main() {
         }
         if (url.pathname === '/api/mv/records/mv2_script_fixture/versions/1/batch') {
           res.writeHead(200, {'Content-Type':'application/json'});
-          res.end(JSON.stringify({state:'running', run:{items:[{state:'running', generate:true}]}}));
+          res.end(JSON.stringify(mv2Batch || {state:'running', run:{items:[{state:'running', generate:true}]}}));
+          return;
+        }
+        if (req.method === 'POST' && url.pathname === '/api/videos/export-board') {
+          const chunks = [];
+          for await (const chunk of req) chunks.push(chunk);
+          rangeExport = JSON.parse(Buffer.concat(chunks));
+          res.writeHead(200, {'Content-Type':'video/mp4'});
+          res.end(clipBytes);
           return;
         }
         if (url.pathname === '/api/jobs/activity') {
@@ -1323,7 +1331,8 @@ async function main() {
       assert.ok(await evaluate("document.activeElement.id === 'video-url' && document.activeElement.getAttribute('aria-invalid') === 'true'"));
       await click('source-file'); await click('toggle-import');
       await evaluate("location.hash='#video/video_test'");
-      await until("document.querySelector('[data-seek]') !== null");
+      // The previous pass left this video's analysis in the (hidden) page: wait for the new load to show it.
+      await until("!document.getElementById('detail-view').hidden && document.querySelector('#detail-view [data-seek]') !== null");
       await click('tab-result'); await capture(`analysis-${width}`);
       await evaluate("document.querySelector('[data-jump=analysis-dialogue]').click()");
       assert.equal(await evaluate('document.activeElement.id'), 'analysis-dialogue');
@@ -2416,6 +2425,44 @@ async function main() {
     assert.ok(await evaluate("document.querySelector('[data-range-chip]').hidden"));
     assert.ok(await evaluate(headAt) < 50);
     await evaluate("document.querySelector('[data-range-clear]').click()");
+    // Touch has no Shift: hold still, then drag. A quick touch drag selects nothing.
+    await evaluate(`(() => {${lanePointer} ev('pointerdown',0.2,{target:row,pointerType:'touch'}); ev('pointermove',0.5,{pointerType:'touch'}); ev('pointerup',0.5,{pointerType:'touch'});})()`);
+    assert.ok(await evaluate("document.querySelector('[data-range-chip]').hidden"));
+    await evaluate(`(() => {${lanePointer} ev('pointerdown',0.2,{target:row,pointerType:'touch',altKey:true});})()`);
+    await sleep(550);
+    assert.equal(await evaluate("document.querySelector('.studio-tl-snap').dataset.label"), '拖动选一段');
+    await evaluate(`(() => {${lanePointer} ev('pointermove',0.4,{pointerType:'touch',altKey:true}); ev('pointermove',0.7,{pointerType:'touch',altKey:true}); ev('pointerup',0.7,{pointerType:'touch',altKey:true}); tap(0.7);})()`);
+    [from, to] = await evaluate(band);
+    assert.ok(Math.abs(from - 0.2) < 0.03 && Math.abs(to - 0.7) < 0.03, 'long-press selection: ' + from + '–' + to);
+    await evaluate("document.querySelector('[data-range-clear]').click()");
+    // The selection's actions: 导出 sends exactly the selected stretch, shot by shot.
+    await evaluate("document.querySelector('[data-seam=\"0\"]').click()");
+    const inBand = await evaluate(`(() => {const b=document.querySelector('.studio-tl-range').getBoundingClientRect();
+      return [...document.querySelectorAll('.mv-directory nav button')].map(row => {const r=row.getBoundingClientRect(); return r.right > b.left + 1 && r.left < b.right - 1;});})()`);
+    const inCount = inBand.filter(Boolean).length;
+    assert.ok(inCount >= 2);
+    assert.equal(await evaluate("document.querySelector('[data-range-reshoot]').textContent"), '重拍 ' + inCount + ' 镜');
+    const selected = parseFloat(await evaluate("document.querySelector('[data-range-chip]').firstElementChild.textContent.split(' · ')[1]"));
+    await evaluate("document.querySelector('[data-range-export]').click()");
+    await until("document.querySelector('[data-range-export]').textContent === '导出' && [...document.querySelectorAll('.studio-stage-status')].some(pill => pill.textContent.startsWith('已导出'))");
+    assert.equal(rangeExport.length, inCount);
+    // (The fixture's shots overlap in time, so the pieces don't add up to the selection here.)
+    assert.ok(rangeExport.every(item => item.duration > 0 && item.duration <= selected + 0.01), JSON.stringify(rangeExport));
+    assert.ok(rangeExport.every(item => item.job ? item.start >= 0 : !('start' in item)));
+    // 重拍 opens the batch dialog with only the selection's shots ticked.
+    mv2Batch = {name:'导演', state:'draft', run:null, shots:await evaluate("[...document.querySelectorAll('#mv-output > article')].map(() => ({start:0, end:0.5, image:'', existing:'job_x', active:null}))")};
+    await evaluate("document.querySelector('[data-range-reshoot]').click()");
+    await until("document.querySelectorAll('dialog.batch [name=generate]').length > 2");
+    assert.deepEqual(await evaluate("[...document.querySelectorAll('dialog.batch [name=generate]')].map(input => input.checked)"), inBand);
+    await evaluate("document.querySelector('dialog.batch [data-close]').click()");
+    mv2Batch = null;
+    // Right-click inside the selection, off the shot blocks, offers the same actions.
+    await evaluate(`(() => {const b=document.querySelector('.studio-tl-range').getBoundingClientRect(), wave=document.querySelector('.studio-tl-wave').getBoundingClientRect();
+      document.querySelector('.studio-tl-wave').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:(b.left+b.right)/2,clientY:wave.top+8}));})()`);
+    assert.ok(await evaluate("document.querySelector('.studio-range-menu').matches(':popover-open')"));
+    assert.deepEqual(await evaluate("[...document.querySelectorAll('.studio-range-menu [data-menu]')].map(b => b.dataset.menu)"), ['play', 'export', 'reshoot', 'clear']);
+    await evaluate("document.querySelector('.studio-range-menu [data-menu=clear]').click()");
+    assert.ok(await evaluate("document.querySelector('[data-range-chip]').hidden && !document.querySelector('.studio-range-menu').matches(':popover-open')"));
     // 吸附 (on by default): the dragged playhead snaps to a cut; off, it stays where it is dropped.
     const dragHeadNearCut = `(() => {${lanePointer} const wave=document.querySelector('.studio-tl-wave'), seam=document.querySelector('[data-seam="0"]').getBoundingClientRect();
       const cut=(seam.left+seam.width/2-r.left)/r.width, near=cut+3/r.width;
@@ -2762,14 +2809,18 @@ async function main() {
     directorProject.boards[1] = structuredClone(directorProject.boards[0]);
     const v2Before=reads('/versions/2/videos');
     await evaluate("location.hash='mv-studio/script_fixture/review/2/1'");
+    // Opening the page reads V2's videos twice at once (the stepper's progress and the board's own
+    // subscription); count the opening burst, then the board's 3 s polling must read again.
     for(let i=0;i<60 && reads('/versions/2/videos')===v2Before;i++) await sleep(50);
-    assert.equal(reads('/versions/2/videos'),v2Before+1);
+    await sleep(400);
+    const v2Opened=reads('/versions/2/videos');
+    assert.ok(v2Opened>v2Before);
     const oldReads=reads('/versions/1/videos');
     await evaluate("finishOldSnapshot()");
     await sleep(3400);
     assert.ok(await evaluate("location.hash.endsWith('/review/2/1')"));
     assert.equal(reads('/versions/1/videos'),oldReads);
-    assert.ok(reads('/versions/2/videos')>v2Before+1);
+    assert.ok(reads('/versions/2/videos')>v2Opened, 'V2 keeps polling');
     await evaluate("location.hash='mv-studio/studio_fixture/audio'");
     await until("document.querySelector('.v2-project-title h1')?.textContent === '导演台入口测试'");
     const departed = [reads('/operations'),reads('/versions/2/videos')];
