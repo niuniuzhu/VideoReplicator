@@ -357,7 +357,7 @@ async function main() {
             for await (const chunk of req) chunks.push(chunk);
             batchSubmission = JSON.parse(Buffer.concat(chunks));
             batchFixture.state = 'running';
-            batchFixture.run = {id:'batch_test', model:batchSubmission.model, resolution:batchSubmission.resolution, ratio:batchSubmission.ratio, deflicker:batchSubmission.deflicker,
+            batchFixture.run = {id:'batch_test', model:batchSubmission.model, resolution:batchSubmission.resolution, ratio:batchSubmission.ratio,
               items:batchSubmission.shots.map(shot => ({...shot, state:shot.generate ? 'running' : 'skipped'}))};
           }
           result = batchFixture;
@@ -772,8 +772,8 @@ async function main() {
           assert.equal(firstPosts(), initialPosts);
         }
         await evaluate(`document.querySelector('${firstCard} [data-generate]').click()`);
-        assert.equal(await evaluate(`document.querySelector('${firstCard} [data-deflicker]').value`),'false');
-        await evaluate(`document.querySelector('${firstCard} [data-deflicker]').value='true'; document.querySelector('${firstCard} [data-confirm-version]').click()`);
+        assert.equal(await evaluate(`document.querySelector('${firstCard} [data-deflicker]')`),null);
+        await evaluate(`document.querySelector('${firstCard} [data-confirm-version]').click()`);
         await until("document.querySelector('#mv-output article:nth-of-type(2) [data-history]').value === 'mvvideo0'");
         assert.equal(firstPosts(), initialPosts + 1);
         assert.ok(await evaluate("document.querySelector('#mv-jumps').options[1].text.includes('分镜 2/2 · 已生成')"));
@@ -877,8 +877,6 @@ async function main() {
             if (count === 1) {
               assert.ok(await evaluate(`document.querySelector('.mv-regenerate-dialog:modal') !== null`));
               await capture('regenerate-settings-' + paneWidth);
-              await evaluate(`document.querySelector('${review} [data-deflicker]').scrollIntoView({block:'center'})`);
-              await capture('regenerate-deflicker-' + paneWidth);
             }
           }
           assert.equal(videoPosts(), beforeReview);
@@ -895,7 +893,6 @@ async function main() {
         await evaluate(`document.querySelector('${entry}').click();
           document.querySelector('${review} [data-model]').value='pi-H3';
           document.querySelector('${review} [data-resolution]').value='240p';
-          document.querySelector('${review} [data-deflicker]').value='false';
           document.querySelector('${review} [data-ratio]').value='3:2';
           document.querySelector('${review} [data-frames] [data-remove]').click();
           const confirmVersion=document.querySelector('${review} [data-confirm-version]');
@@ -904,16 +901,12 @@ async function main() {
         assert.equal(videoPosts(), beforeReview + 1);
         assert.equal(mvVideos[0].request.model, 'pi-H3');
         assert.equal(mvVideos[0].request.resolution, '240p');
-        assert.equal(mvVideos[0].request.deflicker, false);
-        assert.equal(mvVideos[0].request.seed, '8486851881558870193');
+        assert.ok(!Object.hasOwn(mvVideos[0].request, 'deflicker'));
+        assert.equal(mvVideos[0].request.random_seed, true);
         assert.equal(mvVideos[0].request.ratio, '3:2');
         const clipResult = "#mv-output article:nth-of-type(2) [data-results]";
         const countBeforeSwitch = videoPosts();
-        for (const [id, resolution, ratio, deflicker, first, last] of [
-          ['mvvideo0','720p','adaptive','true','开场.png','未设置'],
-          ['mvvideo1','240p','3:2','false','未设置','取自分镜 2 · V1 的尾帧'],
-          ['mvvideo0','720p','adaptive','true','开场.png','未设置']
-        ]) {
+        for (const id of ['mvvideo0','mvvideo1','mvvideo0']) {
           await evaluate(`(() => {
             const history = document.querySelector('${clipResult} [data-history]');
             history.value = '${id}';
@@ -922,10 +915,9 @@ async function main() {
           })()`);
           assert.deepEqual(await evaluate(`(() => {
             const panel = document.querySelector('${review}');
-            return [panel.querySelector('[data-resolution]').value, panel.querySelector('[data-ratio]').value,
-              panel.querySelector('[data-deflicker]').value,
+            return [panel.querySelector('[data-model]').value, panel.querySelector('[data-resolution]').value, panel.querySelector('[data-ratio]').value,
               ...[...panel.querySelector('[data-frames]').children].map(slot=>slot.querySelector('[data-frame-caption]')?.textContent || '未设置')];
-          })()`), [resolution,ratio,deflicker,first,last]);
+          })()`), ['pi-H3','240p','3:2','未设置','取自分镜 2 · V1 的尾帧']);
           await evaluate(`document.querySelector('${review} [data-resolution]').value='480p'; document.querySelector('${review} [data-dismiss]').click()`);
           assert.equal(videoPosts(), countBeforeSwitch);
         }
@@ -1028,13 +1020,13 @@ async function main() {
         await until(`document.querySelector('#mv-player-1 video').currentTime > 0`);
         await evaluate(`document.querySelector('#mv-player-1 video').pause()`);
         await evaluate(`document.querySelector('${clipResult} [data-adopt]').click()`);
-        await until(`document.querySelector('${clipResult} [data-adopt]').textContent === '取消选用 V2' && document.querySelector('${clipResult} [data-history]').selectedOptions[0].text.includes('✓ 已选用')`);
+        await until(`document.querySelector('${clipResult} [data-adopt]').textContent === '取消设为成片 V2' && document.querySelector('${clipResult} [data-history]').selectedOptions[0].text.includes('✓ 成片用')`);
         await evaluate(`document.querySelector('${clipResult} [data-adopt]').click()`);
-        await until(`document.querySelector('${clipResult} [data-adopt]').textContent === '选用 V2'`);
+        await until(`document.querySelector('${clipResult} [data-adopt]').textContent === '设为成片 V2'`);
         assert.equal(mvVersions[0].clips[1].selected_video,null);
-        assert.ok(!await evaluate(`document.querySelector('${clipResult} [data-history]').textContent.includes('✓ 已选用')`));
+        assert.ok(!await evaluate(`document.querySelector('${clipResult} [data-history]').textContent.includes('✓ 成片用')`));
         await evaluate(`document.querySelector('${clipResult} [data-adopt]').click()`);
-        await until(`document.querySelector('${clipResult} [data-adopt]').textContent === '取消选用 V2'`);
+        await until(`document.querySelector('${clipResult} [data-adopt]').textContent === '取消设为成片 V2'`);
         assert.equal(mvVersions[0].clips[1].selected_video, 'mvvideo1');
         assert.ok(await evaluate(`document.querySelector('#mv-player-1 video').currentTime > 0.1`));
         await evaluate("document.documentElement.dataset.theme='dark'");
@@ -2070,7 +2062,6 @@ async function main() {
       await evaluate(`{
         ${batchControl('[name=model]')}.value = 'pi-H3';
         ${batchControl('[name=resolution]')}.value = '832p';
-        ${batchControl('[name=deflicker]')}.value = 'false';
         const ending = ${batchControl('[name=ending_seconds]')};
         ending.value = '1.5'; ending.dispatchEvent(new Event('input', {bubbles:true}));
       }`);
@@ -2079,8 +2070,8 @@ async function main() {
       await until(`${batchControl('[data-action]')}?.textContent === '生成中…'`);
       assert.equal(batchSubmission.model, 'pi-H3');
       assert.equal(batchSubmission.resolution, '832p');
-      assert.equal(batchSubmission.deflicker, false);
-      assert.equal(await evaluate(`${batchControl('[name=deflicker]')}.value`), 'false');
+      assert.ok(!Object.hasOwn(batchSubmission, 'deflicker'));
+      assert.equal(await evaluate(batchControl('[name=deflicker]')), null);
       assert.deepEqual(batchSubmission.shots[1], {generate:true, tail:true, motion:true, ending_seconds:1.5});
       await capture('batch-running-' + width);
       batchFixture.state = 'failed';
@@ -2095,6 +2086,32 @@ async function main() {
       await batchClick('[data-close]');
       await until("!document.querySelector('dialog.batch')");
       assert.equal(await evaluate('document.activeElement.id'), 'mv-batch');
+    }
+
+    batchFixture.state = 'done';
+    batchFixture.shots.forEach((shot, i) => { shot.existing = 'take_' + i; });
+    batchFixture.run.items.forEach(item => { item.state = 'done'; });
+    batchFixture.run.resolution = '480p';
+    for (const width of [1440, 768, 375]) {
+      await cdp('Emulation.setDeviceMetricsOverride', {width,height:900,deviceScaleFactor:1,mobile:false});
+      await click('mv-batch');
+      await until(`${batchControl('[data-history]')}?.hidden === false`);
+      const resolution = batchControl('[data-resolution]');
+      const generate = '.shot:last-child [name=generate]';
+      assert.equal(await evaluate(`${resolution}.disabled || ${batchControl('[data-model]')}.disabled || ${batchControl('[data-ratio]')}.disabled`), false);
+      if (width === 1440) {
+        assert.equal(await evaluate(`${resolution}.value`), '480p');
+        assert.equal(await evaluate(`${batchControl('[data-action]')}.disabled`), true);
+        await batchClick(generate);
+        await evaluate(`${resolution}.value = '720p'`);
+      }
+      await batchClick('[data-history]');
+      assert.equal(await evaluate(`${resolution}.disabled && ${resolution}.value === '480p'`), true);
+      await batchClick('[data-action]');
+      assert.equal(await evaluate(`${resolution}.value === '720p' && ${batchControl(generate)}.checked`), true);
+      await capture('batch-regenerate-' + width);
+      await batchClick('[data-close]');
+      await until("!document.querySelector('dialog.batch')");
     }
 
     await evaluate(directoryRows+"[1].click()");
@@ -2204,16 +2221,16 @@ async function main() {
     assert.equal(requests.filter(r => r.path === '/api/catalog/' + catalogItems[1].id).length, 1);
     await evaluate("document.querySelector('.catalog-dialog[open] [data-close]').click()");
     await evaluate("location.hash='mv-studio/script_fixture/refs/needs?v=1'");
-    await until("document.querySelector('.studio-prep [data-pending-filter]:checked') && document.querySelector('[data-missing-count]').textContent==='1'");
+    await until("document.querySelector('.studio-prep-refs [data-pending-filter]:checked') && document.querySelector('[data-missing-count]').textContent==='1'");
     assert.equal(await evaluate("document.querySelectorAll('.studio-need:not([hidden])').length"),1);
     await evaluate("document.querySelector('[data-pending-filter]').click()");
     // Unchecking re-opens the page; wait for the full list (hidden while filtered) so the old page is not counted mid-render.
-    await until("document.querySelector('.studio-prep .v2-slot-list:not([hidden])') && document.querySelector('[data-pending-filter]:not(:checked)') && document.querySelector('.studio-bar #generate-all')?.checkVisibility()");
+    await until("document.querySelector('.studio-prep-refs .v2-slot-list:not([hidden])') && document.querySelector('[data-pending-filter]:not(:checked)') && document.querySelector('.studio-bar #generate-all')?.checkVisibility()");
     assert.equal(await evaluate("document.querySelectorAll('.studio-need:not([hidden])').length"),1);
-    await evaluate("document.querySelector('.studio-prep-side [data-fill]').click()");
-    await until("location.hash.endsWith('/refs?v=1&filter=needs') && document.querySelector('#generate-all')?.checkVisibility()");
-    await evaluate("document.querySelector('.studio-need [data-library]').click()");
-    await until("document.querySelector('dialog.catalog-dialog[open]')");
+    await evaluate("document.querySelector('[data-pending-filter]').click()");
+    await until("location.hash.endsWith('/refs?v=1&filter=needs') && document.querySelector('[data-pending-filter]:checked') && document.querySelector('#generate-all')?.checkVisibility()");
+    // The needs list re-renders once its scripts load; click until the picker opens.
+    await until("document.querySelector('dialog.catalog-dialog[open]') || (document.querySelector('.studio-need [data-library]')?.click(), false)");
     await evaluate("document.querySelector('dialog.catalog-dialog[open] [data-close]').click()");
     await evaluate(`(() => {
       const file=document.querySelector('.studio-need input[type=file]');
@@ -2246,7 +2263,7 @@ async function main() {
     await until("typeof releasePicker === 'function'");
     await evaluate("document.querySelector('dialog[open][aria-label^=为槽位] [data-close]').click()");
     // Closing the picker returns to the 参考图 step of the script.
-    await until("location.hash === '#mv-studio/script_fixture/refs?v=1' && document.querySelector('.studio-prep .v2-slot-list')");
+    await until("location.hash === '#mv-studio/script_fixture/refs?v=1' && document.querySelector('.studio-prep-refs .v2-slot-list')");
     await evaluate("releasePicker()");
     // An empty slot offers generation and library picking right on its card.
     await until("document.querySelector('.v2-slot-card.is-empty .v2-slot-quick [data-op=generate]')");
@@ -2282,22 +2299,17 @@ async function main() {
     await evaluate("document.querySelector('.v2-body .studio-empty-step a').click()");
     await until("document.querySelector('.v2-body .studio-cut #board')");
     assert.equal(await evaluate("document.querySelector('.studio-step[aria-current]').dataset.stepLink"), 'storyboard');
-    // 参考图 keeps its own 切分镜头 form beside the images.
+    // The first cut shows what it needs above the form.
+    assert.equal(await evaluate("document.querySelectorAll('.studio-cut > .studio-checks li').length"), 3);
+    assert.ok(await evaluate("document.querySelector('#board [type=submit]').textContent === '切分镜头' && !document.querySelector('#board .board-note')"));
+    // 参考图 only prepares images; its next step is 分镜, where the cut happens.
     await evaluate("location.hash='mv-studio/script_fixture/refs?v=1'");
-    await until("document.querySelector('.studio-prep .studio-prep-refs .v2-slot-list') && document.querySelector('.studio-prep-side #board')");
+    await until("document.querySelector('.studio-prep-refs .v2-slot-list')");
     assert.equal(await evaluate("document.querySelector('.studio-step[aria-current]').dataset.stepLink"), 'refs');
     assert.equal(await evaluate("document.querySelector('.studio-step-head h2').textContent"), '参考图');
-    // On a phone the 切分镜头 form sits below every image; the head jumps to it (the main action before any shot list).
-    assert.ok(await evaluate("document.querySelector('[data-prep-jump]').checkVisibility() && document.querySelector('[data-prep-jump]').classList.contains('primary')"));
-    await evaluate("document.querySelector('[data-prep-jump]').click()");
-    // The form's title lands near the top, clear of the pinned navigation, with focus on it.
-    assert.ok(await evaluate(`(() => { const title = document.activeElement, rect = title.getBoundingClientRect();
-      const seen = document.elementFromPoint(rect.left + 8, rect.top + rect.height / 2);
-      return title.id === 'prep-board-title' && scrollY > 0 && rect.top < innerHeight / 2 && title.contains(seen); })()`));
-    assert.equal(await evaluate("document.querySelector('[data-prep-jump]').textContent.trim()"), '去切镜');
-    await studioShots('studio-refs', 'refs?v=1', "!!document.querySelector('.studio-prep-side #board')");
-    await cdp('Emulation.setDeviceMetricsOverride', {width:1440,height:900,deviceScaleFactor:1,mobile:false});
-    assert.equal(await evaluate("document.querySelector('[data-prep-jump]').checkVisibility()"), false, 'desktop keeps the form beside the images');
+    assert.equal(await evaluate("document.querySelector('.v2-body #board')"), null);
+    assert.ok(await evaluate("document.querySelector('.studio-step-next').textContent === '下一步：分镜' && document.querySelector('.studio-step-next').hash.endsWith('/storyboard')"));
+    await studioShots('studio-refs', 'refs?v=1', "!!document.querySelector('.studio-prep-refs .v2-slot-list')");
     await cdp('Emulation.setDeviceMetricsOverride', {width:375,height:900,deviceScaleFactor:1,mobile:false});
     directorProject.open_batch_versions = [1];
     directorProject.scripts.push({text:'第二版剧本'});
@@ -2337,8 +2349,97 @@ async function main() {
     }
     await evaluate("document.querySelector('[data-material-back]').click()");
     await until("!document.querySelector('.mv-desk').dataset.material && getComputedStyle(document.querySelector('#mv-output')).display !== 'none'");
-    // Each shot has its own transport under the stage.
-    assert.ok(await evaluate("[...document.querySelectorAll('.studio-shotbar')].some(bar => bar.checkVisibility())"));
+    // Playback lives in the timeline header: no transport under the stage, no song bar in the project head.
+    assert.ok(await evaluate("document.querySelector('.mv-directory > header .studio-tl-transport').checkVisibility()"));
+    assert.equal(await evaluate("document.querySelector('.studio-shotbar')"), null);
+    assert.equal(await evaluate("document.querySelector('#studio-track').checkVisibility()"), false);
+    // On a phone the tracks start folded so they don't cover the picture; the transport stays.
+    assert.ok(await evaluate("document.querySelector('.mv-directory').hasAttribute('data-folded') && !document.querySelector('.studio-tl-scroll').checkVisibility()"));
+    await evaluate("document.querySelector('[data-tl-fold]').click()");
+    assert.ok(await evaluate("document.querySelector('.studio-tl-scroll').checkVisibility()"));
+    // Clicking the timeline moves the playhead and selects the shot under it; 循环 and 连播 are remembered.
+    await evaluate(`(() => {const lane=document.querySelector('.studio-tl-wave'), r=document.querySelector('.studio-tl-tracks').getBoundingClientRect();
+      lane.dispatchEvent(new MouseEvent('click',{bubbles:true,clientX:r.right-2,clientY:r.bottom-4,detail:1}));})()`);
+    assert.equal(await evaluate("document.querySelector('.mv-directory nav button:last-of-type').getAttribute('aria-current')"), 'true');
+    assert.notEqual(await evaluate("document.querySelector('.studio-tl-head').style.left"), '0%');
+    await evaluate("document.querySelector('[data-shot-chain]').click()");
+    assert.equal(await evaluate("JSON.parse(localStorage.getItem('mv2-shoot-playback')).chain"), true);
+    await evaluate("document.querySelector('[data-shot-chain]').click()");
+    // Shift+drag across the lanes marks a range (shown as a chip, not selecting a shot); Esc clears it.
+    assert.equal(await evaluate(`(() => {const tracks=document.querySelector('.studio-tl-tracks'), r=tracks.getBoundingClientRect(), row=document.querySelector('.mv-directory nav button');
+      const ev=(type,x,target)=>(target||tracks).dispatchEvent(new PointerEvent(type,{bubbles:true,cancelable:true,clientX:r.left+r.width*x,clientY:row.getBoundingClientRect().top+4,shiftKey:true,button:0,pointerId:1}));
+      ev('pointerdown',0.05,row); ev('pointermove',0.3); ev('pointerup',0.3);
+      row.dispatchEvent(new MouseEvent('click',{bubbles:true,detail:1}));
+      return !document.querySelector('[data-range-chip]').hidden && document.querySelector('.studio-tl-range').checkVisibility();})()`), true);
+    await evaluate("document.body.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))");
+    assert.ok(await evaluate("document.querySelector('[data-range-chip]').hidden"));
+    // One selection, never played on its own: a junction diamond selects 1 s either side of the cut.
+    const lanePointer = `const tracks=document.querySelector('.studio-tl-tracks'), r=tracks.getBoundingClientRect(), row=document.querySelector('.mv-directory nav button');
+      const ev=(type,x,o={})=>(o.target||tracks).dispatchEvent(new PointerEvent(type,{bubbles:true,cancelable:true,clientX:r.left+r.width*x,clientY:row.getBoundingClientRect().top+4,button:0,pointerId:1,...o}));
+      const tap=x=>row.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,clientX:r.left+r.width*x,clientY:row.getBoundingClientRect().top+4,detail:1}));`;
+    await evaluate("document.querySelector('[data-seam=\"0\"]').click()");
+    assert.match(await evaluate("document.querySelector('[data-range-chip]').textContent"), /^接点 /);
+    assert.equal(await evaluate("document.querySelector('[data-shot-play]').getAttribute('aria-label')"), '播放（空格）');
+    // A plain click on the timeline clears it (and still does what the lane does).
+    await evaluate(`(() => {${lanePointer} ev('pointerdown',0.5,{target:row}); ev('pointerup',0.5); tap(0.5);})()`);
+    assert.ok(await evaluate("document.querySelector('[data-range-chip]').hidden"));
+    // Shift+click selects from the playhead to the click; Shift+drag from the playhead to the pointer, either side.
+    const headAt = "parseFloat(document.querySelector('.studio-tl-head').style.left)";
+    await evaluate(`(() => {${lanePointer} ev('pointerdown',0.1,{target:row}); ev('pointerup',0.1); tap(0.1);})()`);
+    const head0 = await evaluate(headAt);
+    await evaluate(`(() => {${lanePointer} ev('pointerdown',0.6,{target:row,shiftKey:true}); ev('pointerup',0.6,{shiftKey:true}); tap(0.6);})()`);
+    assert.ok(!await evaluate("document.querySelector('[data-range-chip]').hidden"));
+    const band = "(() => {const b=document.querySelector('.studio-tl-range').getBoundingClientRect(), r=document.querySelector('.studio-tl-tracks').getBoundingClientRect(); return [(b.left-r.left)/r.width, (b.right-r.left)/r.width].map(v=>Math.round(v*100)/100);})()";
+    let [from, to] = await evaluate(band);
+    assert.ok(Math.abs(from - head0 / 100) < 0.03 && Math.abs(to - 0.6) < 0.03, from + '–' + to);
+    await evaluate(`(() => {${lanePointer} const wave=document.querySelector('.studio-tl-wave'); ev('pointerdown',0.5,{target:wave}); ev('pointerup',0.5);
+      wave.dispatchEvent(new MouseEvent('click',{bubbles:true,clientX:r.left+r.width*0.5,detail:1}));})()`);
+    const head1 = await evaluate(headAt) / 100;
+    await evaluate(`(() => {${lanePointer} ev('pointerdown',0.7,{target:row,shiftKey:true,altKey:true}); ev('pointermove',0.8,{altKey:true}); ev('pointermove',0.05,{altKey:true}); ev('pointerup',0.05,{altKey:true}); tap(0.05);})()`);
+    [from, to] = await evaluate(band);
+    assert.ok(Math.abs(from - 0.05) < 0.03 && Math.abs(to - head1) < 0.03, 'left of the playhead: ' + from + '–' + to);
+    await evaluate(`(() => {${lanePointer} ev('pointerdown',0.2,{target:row,shiftKey:true,altKey:true}); ev('pointermove',0.8,{altKey:true}); ev('pointerup',0.8,{altKey:true}); tap(0.8);})()`);
+    [from, to] = await evaluate(band);
+    assert.ok(Math.abs(from - head1) < 0.03 && Math.abs(to - 0.8) < 0.03, 'right of the playhead: ' + from + '–' + to);
+    // Dragging a selection edge adjusts it.
+    await evaluate(`(() => {${lanePointer} ev('pointerdown',0.8,{target:row,altKey:true}); ev('pointermove',0.95,{altKey:true}); ev('pointerup',0.95,{altKey:true});})()`);
+    [from, to] = await evaluate(band);
+    assert.ok(Math.abs(from - head1) < 0.03 && Math.abs(to - 0.95) < 0.03, 'edge dragged: ' + from + '–' + to);
+    // A press anywhere on the lanes drags the playhead; the selection stays.
+    await evaluate(`(() => {${lanePointer} ev('pointerdown',0.3,{target:row}); ev('pointermove',0.4); ev('pointermove',0.95); ev('pointerup',0.95); tap(0.95);})()`);
+    assert.ok(Math.abs(await evaluate(headAt) - 95) < 3);
+    assert.ok(!await evaluate("document.querySelector('[data-range-chip]').hidden"));
+    // Only the drag's own click is dropped: a click straight after it counts (clears the selection).
+    // (The drag here ends without a click of its own, as when released outside the timeline.)
+    await evaluate(`(() => {${lanePointer} ev('pointerdown',0.3,{target:row}); ev('pointermove',0.6); ev('pointerup',0.6);
+      ev('pointerdown',0.2,{target:row}); ev('pointerup',0.2); tap(0.2);})()`);
+    assert.ok(await evaluate("document.querySelector('[data-range-chip]').hidden"));
+    assert.ok(await evaluate(headAt) < 50);
+    await evaluate("document.querySelector('[data-range-clear]').click()");
+    // 吸附 (on by default): the dragged playhead snaps to a cut; off, it stays where it is dropped.
+    const dragHeadNearCut = `(() => {${lanePointer} const wave=document.querySelector('.studio-tl-wave'), seam=document.querySelector('[data-seam="0"]').getBoundingClientRect();
+      const cut=(seam.left+seam.width/2-r.left)/r.width, near=cut+3/r.width;
+      ev('pointerdown',0.95,{target:wave}); ev('pointermove',0.9); ev('pointermove',near); ev('pointerup',near);
+      return [cut*100, parseFloat(document.querySelector('.studio-tl-head').style.left)];})()`;
+    assert.equal(await evaluate("document.querySelector('[data-shot-snap]').getAttribute('aria-pressed')"), 'true');
+    let [cutAt, headDrop] = await evaluate(dragHeadNearCut);
+    assert.ok(Math.abs(headDrop - cutAt) < 0.05, 'snapped to the cut: ' + headDrop + ' vs ' + cutAt);
+    await evaluate("document.querySelector('[data-shot-snap]').click()");
+    assert.equal(await evaluate("JSON.parse(localStorage.getItem('mv2-shoot-playback')).snap"), false);
+    [cutAt, headDrop] = await evaluate(dragHeadNearCut);
+    assert.ok(headDrop - cutAt > 0.1, 'free with 吸附 off: ' + headDrop + ' vs ' + cutAt);
+    await evaluate("document.querySelector('[data-shot-snap]').click()");
+    // The listening notes become section bands and accents on the audio lane.
+    assert.deepEqual(await evaluate(`import('/static/mv2-music.js').then(m => {
+      const {sections, accents} = m.parseListening(['概述', '', '00:00–00:14｜低沉的男声独唱，钢琴单音。', '  约 00:08｜弦乐加入', '00:14–00:29｜鼓与贝斯切入'].join(String.fromCharCode(10)));
+      return [sections.map(s => [s.start, s.end, s.label]), accents.map(a => a.time)];})`, true),
+      [[[0, 14, '低沉的男声独唱'], [14, 29, '鼓与贝斯切入']], [8]]);
+    // The "N 版" badge on a shot block opens that shot's versions; picking one shows it.
+    await evaluate("document.querySelector('.mv-directory nav button .studio-take-count').click()");
+    await until("document.querySelector('.studio-version-menu')?.matches(':popover-open')");
+    assert.equal(await evaluate("document.querySelectorAll('.studio-version-menu .studio-version-pick').length"),
+      await evaluate("document.querySelector('#mv-output > article [data-history]').options.length"));
+    await evaluate("document.querySelector('.studio-version-menu').hidePopover()");
     // The global task queue chip opens a drawer listing running jobs and failures.
     jobActivity = {active:[{id:'job_live', kind:'video_generation', status:'running', progress:'生成中', updated_at:new Date().toISOString(),
       target:{mv_record_id:'mv2_script_fixture', version:1, clip_index:0}}], failed:[], counts:{active:1, failed:0}};
@@ -2349,10 +2450,13 @@ async function main() {
     assert.equal(await evaluate("document.querySelector('.activity-row a').hash"), '#mv-studio/script_fixture/board/1/1');
     await evaluate("document.querySelector('#activity-drawer [data-close]').click()");
     jobActivity = {active:[], failed:[], counts:{active:0, failed:0}};
-    // 审片 shows whole-board export settings and a junction for every neighbouring pair.
+    // 成片 plays the whole cut in a program monitor and the delivery column exports. Junctions
+    // and generation stay in 拍摄.
     await evaluate("location.hash='mv-studio/script_fixture/review/1/1'");
-    await until("document.querySelector('.studio-delivery-panel .studio-joins')");
-    assert.equal(await evaluate("document.querySelectorAll('.studio-join').length"), mvVersions[0].clips.length - 1);
+    await until("document.querySelector('.studio-delivery-panel [data-export-board]') && document.querySelector('.studio-program')?.checkVisibility()");
+    assert.equal(await evaluate("document.querySelectorAll('.studio-tl-seam, .studio-joins').length"), 0);
+    assert.equal(await evaluate("document.querySelector('[data-batch], .studio-board-options')"), null);
+    assert.equal(await evaluate("getComputedStyle(document.querySelector('#mv-output')).display"), 'none');
     // 成片 is the last step: the step bar leads back, so its head has no next link.
     assert.equal(await evaluate("document.querySelector('.studio-step-head h2').textContent"), '成片');
     assert.equal(await evaluate("document.querySelector('.studio-step-next')"), null);
@@ -2366,10 +2470,10 @@ async function main() {
     assert.equal(await evaluate("document.querySelector('.studio-step[aria-current]').dataset.stepLink"), 'storyboard');
     assert.ok(await evaluate("document.querySelector('.studio-step-next').hash.endsWith('/board/1')"));
     // With one shot list there is no 切镜历史, so 重新切镜 is a link of its own.
-    assert.ok(await evaluate("!document.querySelector('[data-history=board]') && [...document.querySelectorAll('.studio-step-actions a')].some(a => a.textContent === '重新切镜' && a.hash.endsWith('/refs?v=1'))"));
+    assert.ok(await evaluate("!document.querySelector('[data-history=board]') && [...document.querySelectorAll('.studio-step-actions a')].some(a => a.textContent === '重新切镜' && a.hash.endsWith('/storyboard/1?cut=1'))"));
     await studioShots('studio-storyboard', 'storyboard/1', `document.querySelectorAll('.studio-storyboard .studio-shot-card').length === ${board.clips.length} && ${progressRead}`);
     await studioShots('studio-board', 'board/1', `!!document.querySelector('#mv2-video-workspace:not([hidden]) .mv-directory nav button') && !!document.querySelector('.studio-bin') && ${progressRead}`);
-    await studioShots('studio-review', 'review/1', `!!document.querySelector('.studio-delivery-panel .studio-joins') && ${progressRead}`);
+    await studioShots('studio-review', 'review/1', `!!document.querySelector('.studio-delivery-panel [data-export-board]') && ${progressRead}`);
     // A slot image replaced after cutting marks the shot list: 分镜 warns and its step shows the change.
     {
       // The shot list keeps the image it was cut with; only the slot's current image changes.
@@ -2389,9 +2493,13 @@ async function main() {
     await until("document.querySelector('.studio-picker:popover-open a[aria-current]')?.textContent.trim().startsWith('第 1 稿')");
     assert.equal(await evaluate("document.querySelectorAll('.studio-picker a[href*=\"script?v=\"]').length"), 2);
     await evaluate("document.querySelector('.studio-picker').hidePopover()");
-    // 参考图 cuts a new shot list, preset from the latest one.
-    await evaluate("location.hash='mv-studio/script_fixture/refs?v=1'");
-    await until("document.querySelector('.studio-prep-side #board')");
+    // 重新切镜 opens the cut form on 分镜, preset from the shot list it came from.
+    await evaluate("location.hash='mv-studio/script_fixture/storyboard/1?cut=1'");
+    await until("document.querySelector('.studio-cut #board')");
+    assert.equal(await evaluate("document.querySelector('.studio-step[aria-current]').dataset.stepLink"), 'storyboard');
+    // Its button says it makes a new shot list, and the note beside it says where the current one goes.
+    assert.ok(await evaluate("document.querySelector('#board [type=submit]').textContent === '切成新分镜' && document.querySelector('#board footer .board-note').textContent.includes('切镜历史')"));
+    assert.ok(await evaluate("[...document.querySelectorAll('.studio-step-actions a')].some(a => a.textContent === '返回分镜' && a.hash.endsWith('/storyboard/1'))"));
     const checkedSlots = () => evaluate("[...document.querySelectorAll('#board [name=slot]:checked')].map(input => input.value)");
     assert.deepEqual(await checkedSlots(), ['1']);
     const selectScript = version => evaluate(`document.querySelector('#board [name=version]').value='${version}';
@@ -2424,8 +2532,11 @@ async function main() {
     assert.ok(videoReads() > priorReads, 'An in-place shot change must keep the board subscribed');
 
     await evaluate("location.hash='mv-studio/script_fixture/review/1'");
-    await until(`document.querySelector('.studio-delivery [role=status]')?.textContent.includes('0 / ${board.clips.length} 镜有成片')`);
-    await until("document.querySelector('.studio-board-options .studio-queues [data-queue]')");
+    await until(`document.querySelector('.studio-delivery-panel [data-ready]')?.textContent === '0' && document.querySelector('.studio-delivery-panel [data-of]').textContent === '/ ${board.clips.length} 镜有成片'`);
+    assert.equal(await evaluate("document.querySelectorAll('.studio-gaps a').length"), board.clips.length);
+    assert.ok(await evaluate("document.querySelector('.studio-gaps a').hash.endsWith('/board/1/1')"));
+    // The queue badge stays under the head, as on every step.
+    await until("document.querySelector('.studio-queues [data-queue]')");
     const directorCard = '#mv2-video-workspace article[data-clip-index="1"]';
     const inCard = selector => `document.querySelector(${JSON.stringify(directorCard + ' ' + selector)})`;
     const submitted = path => requests.filter(r => r.method === 'POST' && r.path === path).length;
@@ -2472,10 +2583,12 @@ async function main() {
       await uploadEndFrame("尾帧.png");
       await until(`${inCard(lastSlot + '[data-frame-caption]')}?.textContent === '尾帧.png'`);
     }
-    for (const step of ['board','review']) {
+    // Recovering an interrupted query is a 拍摄 job (成片 only lists the shot); run it once
+    // through 生成视频 and once through the recovery retry.
+    for (const step of ['board', 'retry']) {
       directorVideos = [{id:'director-A',status:'interrupted',created_at:created,request:{clip_index:1}}, ...finished];
-      await evaluate(`location.hash='mv-studio/script_fixture/${step}/1/2'`);
-      await until(`document.querySelector('#mv2-video-workspace${step === 'review' ? '[data-review]' : ':not([data-review])'}:not([hidden])')
+      await evaluate(`location.hash='mv-studio/script_fixture/board/1/2'`);
+      await until(`document.querySelector('#mv2-video-workspace:not([data-review]):not([hidden])')
         && ${inCard('[data-history]')}?.options.length === 2 && ${inCard('[data-recovery-toggle]')}?.checkVisibility()`);
       await evaluate(`${inCard('[data-history]')}.value='mvvideo0'; ${inCard('[data-history]')}.dispatchEvent(new Event('change'))`);
       assert.ok(await evaluate(`${inCard('.mv-desk-player video')}.src.includes('/mvvideo0/video')`));
@@ -2628,7 +2741,7 @@ async function main() {
       for (let i=0; !heldOperation.body && i<60; i++) await sleep(50);
       assert.equal(heldOperation.body?.requirements, '切镜前改写');
       await evaluate(`${inCard('.mv-review-actions [data-dismiss]')}.click(); location.hash='mv-studio/script_fixture/review/1/1'`);
-      await until("document.querySelector('#mv2-video-workspace[data-review]:not([hidden]) article[data-clip-index=\"0\"]')?.checkVisibility()");
+      await until("document.querySelector('#mv2-video-workspace[data-review]:not([hidden]) .studio-program')?.checkVisibility()");
     } finally { finishOld(); }
     await until(`Object.keys(localStorage).some(k => k.startsWith('mv-prompt:mv2_script_fixture:1:1:') && localStorage[k]===${JSON.stringify(lateText)})`);
     assert.ok(!await evaluate(`document.querySelector('article[data-clip-index="0"] [data-run-prompt]').value.includes(${JSON.stringify(lateText)})`));

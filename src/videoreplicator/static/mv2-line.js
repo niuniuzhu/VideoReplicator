@@ -113,7 +113,7 @@ export function historyItems(kind, p, tree, line, url, route) {
   const own = tree.boardsOf(line.script).reverse();
   return `<p>这稿剧本的切镜 · 选一次设为当前</p>` + own.map((n, i) => item("第 " + (own.length - i) + " 次切镜", url(route + "/" + n),
     p.boards[n - 1].clips.length + " 镜" + (tree.stale(n) ? " · 参考图有改动" : ""), n === line.board)).join("")
-    + `<hr>${item("重新切镜", url("refs?v=" + line.script), "在参考图", false, "data-add")}`;
+    + `<hr>${item("重新切镜", url("storyboard/" + line.board + "?cut=1"), "", false, "data-add")}`;
 }
 
 // Shot progress of a shot list comes from its video jobs.

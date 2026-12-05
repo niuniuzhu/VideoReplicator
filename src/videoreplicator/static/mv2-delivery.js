@@ -1,7 +1,8 @@
-// 审片 delivery panel: export the whole board in shot order (choosing upscaled
-// or original takes, and how to fill shots without footage) and check every
-// junction between neighbouring shots.
-function takeOf(card, clip) {
+// 成片 delivery column: how much of the song has footage, which shots are still
+// missing (each links back to 拍摄), and the export. It owns the export settings, so
+// the program monitor shows exactly what the export will contain. Junctions are
+// checked in 拍摄, on its timeline.
+export function takeOf(card, clip) {
   if (card?.dataset.hasVideo !== "true") return null;
   const history = card.querySelector("[data-history]");
   const takes = history?.takes;
@@ -23,67 +24,104 @@ async function postVideo(path, body) {
   return response.blob();
 }
 
-export function mountDelivery(desk, p, v, snapshot, {url}, signal) {
-  let clips = snapshot.clips, images = snapshot.images, exporting = false;
+const span = clip => Math.max(0, clip.end - clip.start);
+// Repaints run on every card mutation; unchanged markup is left alone so focus stays put.
+const drawn = new WeakMap();
+function draw(element, html) {
+  if (drawn.get(element) === html) return;
+  drawn.set(element, html);
+  element.innerHTML = html;
+}
+const FILL = {still: "用参考图静帧", black: "用黑场", skip: "跳过"};
+
+export function mountDelivery(desk, p, v, snapshot, {url}, signal, onChange = () => {}) {
+  let clips = snapshot.clips, images = snapshot.images, exporting = false, list = [];
+  const total = () => Math.max(p.song?.duration || 0, clips.at(-1)?.end || 0) || 1;
   const panel = document.createElement("aside");
   panel.className = "studio-delivery-panel";
   panel.setAttribute("aria-label", "交付");
-  panel.innerHTML = `<section><h2>导出全片</h2>
-      <div class="studio-delivery-fields">
-        <label>画质<select data-export-quality><option value="upscale">优先超分</option><option value="original">全部原片</option></select></label>
-        <label>缺片处理<select data-export-gaps><option value="still">参考图静帧</option><option value="black">黑场</option><option value="skip">跳过</option></select></label></div>
-      <p class="muted" data-export-summary></p>
-      <button type="button" class="primary" data-export-board><svg aria-hidden="true"><use href="#i-download"/></svg>合并导出全片</button>
-      <p role="status" data-export-status></p></section>
-    <section><h2>接点检查 <span data-join-count></span></h2><p class="muted">相邻两镜都有成片时，可预览接点处前后各一秒。</p><div class="studio-joins"></div></section>
-    <dialog class="studio-junction-dialog" aria-labelledby="studio-junction-title"><header class="dialog-heading"><h2 id="studio-junction-title">接点预览</h2>
-      <button type="button" class="secondary" data-close>关闭</button></header><p role="status"></p><video controls playsinline loop hidden></video></dialog>`;
+  panel.innerHTML = `<section class="studio-progress" aria-labelledby="studio-progress-title">
+      <h2 id="studio-progress-title">完成度<small data-coverage></small></h2>
+      <p class="studio-count"><b data-ready></b><span data-of></span></p>
+      <div class="studio-meter" role="img"><i></i></div>
+      <div data-missing></div></section>
+    <section class="studio-export" aria-labelledby="studio-export-title"><h2 id="studio-export-title">导出全片</h2>
+      <label class="studio-export-field">画质<select data-export-quality><option value="upscale">优先超分</option><option value="original">全部原片</option></select></label>
+      <fieldset class="studio-export-field"><legend>缺片处理</legend><div class="studio-seg">
+        ${Object.entries({still: "参考图静帧", black: "黑场", skip: "跳过"}).map(([value, label]) =>
+          `<label><input type="radio" name="mv2-export-gaps" value="${value}"><span>${label}</span></label>`).join("")}</div></fieldset>
+      <p class="studio-export-summary" data-export-summary></p>
+      <button type="button" class="primary" data-export-board><svg aria-hidden="true"><use href="#i-download"/></svg><span>合并导出全片</span></button>
+      <p role="status" data-export-status></p></section>`;
   desk.append(panel);
-  const quality = panel.querySelector("[data-export-quality]"), gaps = panel.querySelector("[data-export-gaps]");
+  const quality = panel.querySelector("[data-export-quality]"), radios = [...panel.querySelectorAll("[name=mv2-export-gaps]")];
   const exportButton = panel.querySelector("[data-export-board]"), status = panel.querySelector("[data-export-status]");
-  const dialog = panel.querySelector("dialog"), player = dialog.querySelector("video");
-  let previewUrl;
-  try {
-    quality.value = localStorage.getItem("mv2-export-quality") || "upscale";
-    gaps.value = localStorage.getItem("mv2-export-gaps") || "still";
-  } catch { /* Defaults stay selected. */ }
+  let saved = {};
+  try { saved = {quality: localStorage.getItem("mv2-export-quality"), gaps: localStorage.getItem("mv2-export-gaps")}; }
+  catch { /* Defaults stay selected. */ }
+  quality.value = saved.quality === "original" ? "original" : "upscale";
+  (radios.find(radio => radio.value === saved.gaps) || radios[0]).checked = true;
+  const gaps = () => radios.find(radio => radio.checked)?.value || "still";
 
   const cards = () => [...desk.querySelectorAll("#mv-output > article")];
-  const takes = () => { const list = cards(); return clips.map((clip, i) => takeOf(list[i], clip)); };
+  const read = () => { const all = cards(); list = clips.map((clip, i) => takeOf(all[i], clip)); };
   const media = take => (quality.value === "upscale" && bestUpscale(take)) || take;
   const imageOf = clip => (clip.image_overrides?.[clip.picture] || images[clip.picture - 1])?.url || "";
-
+  const title = i => desk.querySelectorAll(".mv-directory nav button")[i]?.querySelector(".mv-shot-caption")?.textContent || "参考图 " + clips[i].picture;
+  function stateOf(i) {
+    const card = cards()[i];
+    if (card && !card.querySelector("[data-recovery-toggle]")?.hidden) return ["interrupted", "任务中断"];
+    const state = card?.querySelector("[data-clip-status]")?.dataset.state;
+    if (["running", "loading"].includes(state)) return ["running", "生成中"];
+    if (state === "queued") return ["running", "排队中"];
+    if (["failed", "error"].includes(state)) return ["failed", "生成失败"];
+    return ["idle", "未生成"];
+  }
   function paint() {
-    const list = takes(), ready = list.filter(Boolean).length, missing = clips.length - ready;
-    const fill = {still: "用参考图静帧", black: "用黑场", skip: "跳过"}[gaps.value];
-    panel.querySelector("[data-export-summary]").textContent = clips.length + " 镜 · " + ready + " 镜有成片" +
-      (missing ? " · " + missing + " 镜" + fill : "");
-    exportButton.disabled = exporting || (gaps.value === "skip" && !ready);
-    const joins = panel.querySelector(".studio-joins");
-    panel.querySelector("[data-join-count]").textContent = Math.max(0, clips.length - 1) + " 处";
-    joins.innerHTML = clips.slice(0, -1).map((clip, i) => {
-      const a = list[i], b = list[i + 1];
-      const [state, text] = a && b ? ["ok", "两镜都有成片"] : !a && !b ? ["missing", "两镜都缺片"]
-        : ["half", "镜 " + shotNumber(a ? i + 1 : i) + " 缺片"];
-      return `<div class="studio-join" data-state="${state}"><span class="studio-join-dot" aria-hidden="true"></span>
-        <button type="button" class="text-button" data-join-shot="${i + 1}" title="选中镜 ${shotNumber(i + 1)}"><b>${shotNumber(i)} → ${shotNumber(i + 1)}</b><small>${text} · ${time(clip.end)}</small></button>
-        ${a && b ? `<button type="button" class="secondary" data-join-preview="${i}">预览</button>`
-          : `<a href="${url("board/" + v + "/" + ((a ? i + 1 : i) + 1))}">去拍摄</a>`}</div>`;
-    }).join("");
+    read();
+    const n = clips.length, ready = list.filter(Boolean).length, length = total();
+    const missing = clips.flatMap((clip, i) => list[i] ? [] : [i]);
+    const covered = clips.reduce((sum, clip, i) => sum + (list[i] ? span(clip) : 0), 0);
+    panel.querySelector("[data-coverage]").textContent = "成片覆盖 " + clock(covered) + " / " + clock(length);
+    panel.querySelector("[data-ready]").textContent = ready;
+    panel.querySelector("[data-of]").textContent = "/ " + n + " 镜有成片";
+    const meter = panel.querySelector(".studio-meter");
+    meter.setAttribute("aria-label", "成片覆盖 " + covered.toFixed(1) + " / " + length.toFixed(1) + " 秒");
+    meter.firstElementChild.style.width = (covered / length * 100).toFixed(1) + "%";
+    const mode = gaps();
+    const fresh = !ready ? `<p class="studio-join-rest">${mode === "black" ? "还没有镜头拍出成片。现在导出，得到的是一整段黑场。"
+      : mode === "skip" ? "还没有镜头拍出成片，跳过缺片时没有可导出的画面。" : "还没有镜头拍出成片。现在导出，得到的是一段按歌曲剪好的参考图动态分镜。"}</p>` : "";
+    draw(panel.querySelector("[data-missing]"), fresh + (missing.length
+      ? `<h3>待补 · ${missing.length} 镜</h3><ul class="studio-gaps">${missing.map(i => {
+          const [state, label] = stateOf(i);
+          return `<li data-state="${state}"><button type="button" class="studio-gap-row" data-seek="${clips[i].start}" title="从镜 ${shotNumber(i)} 播放 · ${span(clips[i]).toFixed(1)} 秒">
+            <b>${shotNumber(i)}</b><span>${esc(title(i))}</span><small>${label}</small></button>
+            <a href="${esc(url("board/" + v + "/" + (i + 1)))}" aria-label="去拍摄镜 ${shotNumber(i)}">去拍摄 ›</a></li>`;
+        }).join("")}</ul>`
+      : `<p class="studio-allgood"><svg aria-hidden="true"><use href="#i-check"/></svg>${n} 镜都有成片，导出的全片不含代替画面。</p>`));
+
+    const skipped = mode === "skip" ? missing.reduce((sum, i) => sum + span(clips[i]), 0) : 0;
+    panel.querySelector("[data-export-summary]").textContent = (missing.length
+      ? missing.length + " 镜缺片" + FILL[mode] + "，预览窗里看到的就是导出效果" : n + " 镜都用成片") + " · 时长 " + clock(length - skipped);
+    exportButton.disabled = exporting || (mode === "skip" && !ready);
+    onChange();
   }
 
   async function exportBoard() {
     if (exporting) return;
-    const list = takes();
+    read();
+    const mode = gaps();
     const items = clips.flatMap((clip, i) => {
       if (list[i]) return [{job: media(list[i]).id}];
-      if (gaps.value === "skip") return [];
-      const duration = Math.max(0.1, clip.end - clip.start);
-      return [gaps.value === "still" && imageOf(clip) ? {image: imageOf(clip), duration} : {duration}];
+      if (mode === "skip") return [];
+      const duration = Math.max(0.1, span(clip));
+      return [mode === "still" && imageOf(clip) ? {image: imageOf(clip), duration} : {duration}];
     });
     exporting = true;
     paint();
-    status.textContent = "正在合并 " + items.length + " 个镜头…";
+    const label = exportButton.querySelector("span");
+    label.textContent = "正在合并 " + items.length + " 个镜头…";
+    status.textContent = "";
     try {
       const blob = await postVideo("/api/videos/export-board", items);
       const link = document.createElement("a");
@@ -91,55 +129,43 @@ export function mountDelivery(desk, p, v, snapshot, {url}, signal) {
       link.download = p.name + "_分镜V" + v + ".mp4";
       link.click();
       setTimeout(() => URL.revokeObjectURL(link.href), 60000);
-      status.textContent = "已导出 " + items.length + " 个镜头。";
+      status.dataset.tone = "success";
+      status.textContent = "已导出「" + link.download + "」· " + items.length + " 个镜头";
     } catch (error) {
+      status.dataset.tone = "danger";
       status.textContent = "导出失败：" + error.message;
     } finally {
       exporting = false;
+      label.textContent = "合并导出全片";
       if (panel.isConnected) paint();
     }
   }
 
-  async function previewJoin(i) {
-    const list = takes();
-    if (!list[i] || !list[i + 1]) return;
-    dialog.querySelector("h2").textContent = "接点预览 · 镜 " + shotNumber(i) + " → " + shotNumber(i + 1);
-    const message = dialog.querySelector("[role=status]");
-    message.textContent = "正在准备接点视频…";
-    player.hidden = true;
-    dialog.showModal();
+  const seek = seconds => document.dispatchEvent(new CustomEvent("studio-seek", {detail: {time: seconds}}));
+  panel.addEventListener("change", () => {
     try {
-      const blob = await postVideo("/api/videos/junction-preview", [media(list[i]).id, media(list[i + 1]).id]);
-      if (!dialog.open) return;
-      if (previewUrl) URL.revokeObjectURL(previewUrl);
-      previewUrl = URL.createObjectURL(blob);
-      player.src = previewUrl;
-      player.hidden = false;
-      message.textContent = "";
-      player.play().catch(() => {});
-    } catch (error) { message.textContent = error.message; }
-  }
-
-  panel.addEventListener("change", event => {
-    try {
-      if (event.target === quality) localStorage.setItem("mv2-export-quality", quality.value);
-      if (event.target === gaps) localStorage.setItem("mv2-export-gaps", gaps.value);
+      localStorage.setItem("mv2-export-quality", quality.value);
+      localStorage.setItem("mv2-export-gaps", gaps());
     } catch { /* Preference is optional. */ }
+    status.textContent = "";
     paint();
   }, {signal});
   panel.addEventListener("click", event => {
-    const target = event.target.closest("[data-export-board],[data-join-preview],[data-join-shot],[data-close]");
+    const target = event.target.closest("[data-export-board],[data-seek]");
     if (!target) return;
     if (target.hasAttribute("data-export-board")) exportBoard();
-    else if (target.dataset.joinPreview) previewJoin(Number(target.dataset.joinPreview));
-    else if (target.dataset.joinShot) desk.querySelectorAll(".mv-directory nav button")[Number(target.dataset.joinShot)]?.click();
-    else dialog.close();
+    else seek(Number(target.dataset.seek));
   }, {signal});
-  dialog.addEventListener("close", () => { player.pause(); player.removeAttribute("src"); player.load(); }, {signal});
-  // Takes arrive while the page is open; repaint when a shot gains or loses footage.
-  const observer = new MutationObserver(paint);
-  observer.observe(desk.querySelector("#mv-output"), {subtree: true, attributes: true, attributeFilter: ["data-has-video"]});
-  signal.addEventListener("abort", () => { observer.disconnect(); if (previewUrl) URL.revokeObjectURL(previewUrl); });
+  // Takes, their states and the chosen version change while the page is open.
+  let pending = 0;
+  const schedule = () => { clearTimeout(pending); pending = setTimeout(() => panel.isConnected && paint(), 60); };
+  const observer = new MutationObserver(schedule);
+  observer.observe(desk.querySelector("#mv-output"), {subtree: true, childList: true, attributes: true,
+    attributeFilter: ["data-has-video", "data-state", "hidden"]});
+  signal.addEventListener("abort", () => { observer.disconnect(); clearTimeout(pending); });
   paint();
-  return {snapshot(next) { clips = next.clips; images = next.images; paint(); }};
+  return {
+    snapshot(next) { clips = next.clips; images = next.images; paint(); },
+    takes: () => list, media, gaps, imageOf, title
+  };
 }

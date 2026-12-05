@@ -26,7 +26,6 @@ export function showVideoMetadata(details, request, saved) {
   ]) + group("实际生成参数", [
     [params.model ? "实际模型" : "提交模型", params.model ?? request.model ?? (request.mv_record_id && !request.upscale_of ? "h3" : "")],
     ["分辨率", params.resolution ?? request.resolution], ["画面比例", (params.ratio ?? request.ratio) === "adaptive" ? "自适应" : params.ratio ?? request.ratio],
-    ["去闪烁", params.deflicker == null ? "" : params.deflicker ? "开启" : "关闭"],
     ["比例来源", sources[params.ratio_source] ?? params.ratio_source], ["画布尺寸", dimensions(params)],
     ["原曲起点", withUnit(params.start, "秒")], ["片段时长", withUnit(params.duration, "秒")],
     ["片尾延长", request.ending_seconds ? withUnit(request.ending_seconds, "秒") : ""],
@@ -61,7 +60,9 @@ function markSelected(card, select, adopt, board, clip) {
   const text = oldSlots.length ? "使用替换前的图 " + oldSlots.join("、") : "";
   if (note.textContent !== text) note.textContent = text;
   for (const option of select.options) {
-    const text = option.dataset.label + (option.value === clip.selected_video ? " · ✓ 已选用" : "") +
+    if (option.hasAttribute("data-adopted") !== (option.value === clip.selected_video))
+      option.toggleAttribute("data-adopted", option.value === clip.selected_video);
+    const text = option.dataset.label + (option.value === clip.selected_video ? " · ✓ 成片用" : "") +
       (select.length > 1 ? option.dataset.created : "");
     if (option.text !== text) option.text = text;
   }
@@ -70,17 +71,21 @@ function markSelected(card, select, adopt, board, clip) {
   if (caption && label && caption.textContent !== label) caption.textContent = label;
   const single = card.querySelector("[data-single-version]");
   const chosen = !!select.value && clip.selected_video === select.value;
-  adopt.textContent = chosen ? "取消选用" : "选用";
+  adopt.textContent = chosen ? "取消设为成片" : "设为成片";
   if (select.value) {
     adopt.textContent += " V" + (select.length - select.selectedIndex);
-    adopt.className = chosen ? "secondary" : "primary";
+    // In the director's 拍摄, adopting is urgent only when the take on screen is not the
+    // one the cut uses (the adopted take, else the latest).
+    const used = Array.from(select.options).some(option => option.value === clip.selected_video) ? clip.selected_video : select.options[0]?.value;
+    const settled = chosen || (select.value === used && !!card.closest("#mv2-video-workspace"));
+    adopt.className = settled ? "secondary" : "primary";
     if (select.length === 1 && single.textContent !== select.options[0].text) single.textContent = select.options[0].text;
     const adopted = card.querySelector(".mv-desk-adopted");
     const selectedIndex = Array.from(select.options).findIndex(option => option.value === clip.selected_video);
     adopted.hidden = select.length < 2;
-    adopted.textContent = selectedIndex < 0 ? "未选用 · 默认 V" + select.length : "当前选用 V" + (select.length - selectedIndex);
+    adopted.textContent = selectedIndex < 0 ? "未设成片 · 默认 V" + select.length : "成片用 V" + (select.length - selectedIndex);
   }
-  adopt.title = chosen ? "取消此镜的默认成片" : "设为本镜默认成片，供相邻分镜优先取帧";
+  adopt.title = chosen ? "取消后成片改用最新版本" : "成片、导出和连看都用这一版，相邻分镜也优先从它取帧";
 }
 
 function showTakeDetails(card, tray, request, board, index, cards, panels) {
@@ -205,8 +210,8 @@ export function bindClipTakes(card, tray, board, index, {cards, path, video, seq
     showTakeDetails(card, tray, select.videoRequests.get(select.value), board, index, cards, panels);
   }
   select.onchange = refreshSelection;
-  function updateHistory(videos, failedTake) {
-    select.failedTake = failedTake;
+  function updateHistory(videos, latest) {
+    select.latestGeneration = latest;
     select.takes = new Map(videos.map(job => [job.id, job]));
     if (!videos.length && select.options.length) {
       select.replaceChildren();

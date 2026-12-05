@@ -143,6 +143,6 @@ export function bindClipJobs(card, tray, board, index, options) {
       (job.upscales || [job.upscale]).some(item => ["queued", "running"].includes(item?.status))));
     renderGenerationStatus(card, board.clips[index], index, latest, !!running, videos, options.updateJumpStatus);
     updateRecovery(history, latest, !!running);
-    options.takes.updateHistory(videos, latest?.status === "failed" ? latest : null);
+    options.takes.updateHistory(videos, latest);
   };
 }

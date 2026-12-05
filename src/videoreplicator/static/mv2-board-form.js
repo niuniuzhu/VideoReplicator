@@ -78,7 +78,7 @@ function bindBoardSubmission(form, {post, revision, current}, onSaved) {
   };
 }
 
-export function makeBoardForm(project, page, {previous, sourceScript, onSaved, onCancel}) {
+export function makeBoardForm(project, page, {previous, sourceScript, onSaved, onCancel, submitLabel, note}) {
   const form=document.createElement("form");
   form.id="board";
   if (!onCancel) form.className="board-preparation";
@@ -87,7 +87,7 @@ export function makeBoardForm(project, page, {previous, sourceScript, onSaved, o
     <section class="board-references"><div class="board-reference-heading"><h3>使用的参考图</h3><span data-count></span>
     <a data-fill>补齐参考图</a>${onCancel?"":'<a data-manage>参考图</a>'}</div><div class="v2-grid"></div></section>
     <details class="v2-board-extra" ${previous?.requirements?"open":""}><summary>补充切镜要求</summary><textarea aria-label="补充切镜要求" name="requirements" maxlength="4000">${esc(previous?.requirements)}</textarea></details></div>
-    <footer><span role="status"></span>${onCancel?'<button type="button" class="secondary">取消</button>':""}${submit(onCancel?"生成":"切分镜头")}</footer>`;
+    <footer>${note?`<small class="board-note">${esc(note)}</small>`:""}<span role="status"></span>${onCancel?'<button type="button" class="secondary">取消</button>':""}${submit(submitLabel || (onCancel?"生成":"切分镜头"))}</footer>`;
   if (onCancel) form.querySelector("[type=button]").onclick = onCancel;
   bindReferenceSelection(form, project, previous, page.url, !onCancel);
   bindBoardSubmission(form, page, onSaved);

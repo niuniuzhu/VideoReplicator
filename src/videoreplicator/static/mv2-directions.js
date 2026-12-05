@@ -1,38 +1,89 @@
 import {bind, emptyStep, link, submit} from "./mv2-forms.js";
 import {startScriptWrite} from "./mv2-script.js";
 
+// 方案: one flat list of directions, newest first. Each generation run asks for a
+// chosen number of directions; runs are still stored together because scripts read
+// their shared song interpretation, but the page does not group by them.
+const COUNTS = [1, 2, 3, 4, 5, 6];
+
 export function renderDirections(view,p,{post,go,url,reload,current,line,writeElsewhere}){
-  const batches=(p.direction_batches || []).map((b,i)=>({...b,index:i+1,directions:b.directions.filter(d=>!d.deleted)}))
-    .filter(b=>b.directions.length).reverse();
-  const entries=batches.flatMap(batch=>batch.directions.map(direction=>({batch,direction})));
+  const runs=(p.direction_batches || []).map(b=>({...b,directions:b.directions.filter(d=>!d.deleted)}));
+  const entries=runs.slice().reverse().flatMap(run=>run.directions.map(direction=>({run,direction})));
   const ready=p.lyrics_ready!==false && p.listening;
   const versions=id=>p.scripts.flatMap((s,i)=>s.direction_id===id?[{n:i+1,draft:s.draft}]:[]);
-  const listGroup=b=>`<section><h3>第 ${b.index} 批</h3>${b.directions.map(d=>
-    `<button type="button" data-choice="${esc(d.id)}"><strong>${esc(d.title)}</strong>${line?.direction===d.id?"<small>当前</small>":""}</button>`
-  ).join("")}</section>`;
-  const optionGroup=b=>`<optgroup label="第 ${b.index} 批">${b.directions.map(d=>`<option value="${esc(d.id)}">${esc(d.title)}</option>`).join("")}</optgroup>`;
+  const countKey="mv2-direction-count";
+  let count=Number(localStorage.getItem(countKey));
+  if(!COUNTS.includes(count))count=3;
   view.innerHTML=`<section class="direction-library"><nav class="direction-index" aria-label="方案目录">
-    <header><h2>方案</h2><span>${entries.length}</span>${ready?`<button type="button" class="icon-button" data-generate aria-label="生成方案" title="生成方案"><svg aria-hidden="true"><use href="#i-plus"/></svg></button>`:""}</header>
+    <header><h2>方案</h2><span data-total></span>
+      <button type="button" class="text-button" data-select-mode aria-pressed="false" hidden>选择</button>
+      ${ready?`<button type="button" class="icon-button" data-generate aria-label="生成方案" title="生成方案"><svg aria-hidden="true"><use href="#i-plus"/></svg></button>`:""}</header>
     <div class="direction-task" hidden><span role="status"></span> <button class="secondary" type="button" hidden></button></div>
-    <label class="direction-picker" ${entries.length?"":"hidden"}>选择方案<select>${batches.map(optionGroup).join("")}</select></label>
-    <div class="direction-choices">${batches.map(listGroup).join("")}</div></nav>
+    <div class="direction-bulk" hidden><span role="status" data-picked></span>
+      <button type="button" class="text-button" data-pick-all>全选</button>
+      <button type="button" class="secondary danger" data-delete-picked disabled>删除</button></div>
+    <label class="direction-picker" hidden>选择方案<select></select></label>
+    <div class="direction-choices"></div></nav>
     <article class="direction-reading"></article>
-    <dialog class="studio-draft-dialog" aria-labelledby="direction-title"><h2 id="direction-title">生成方案</h2><form><label>创作要求（可选）
-    <textarea autofocus name="instruction" maxlength="20000" placeholder="留空，根据歌曲构思。"></textarea></label>
-    <div class="v2-tools">${submit("生成 3 个方案")}<button type="button" class="secondary" data-cancel>取消</button></div><p role="status"></p></form></dialog></section>`;
+    <dialog class="studio-draft-dialog" aria-labelledby="direction-title"><h2 id="direction-title">生成方案</h2><form>
+    <fieldset class="direction-count"><legend>方案数量</legend><div class="studio-seg">${COUNTS.map(n=>
+      `<label><input type="radio" name="count" value="${n}"${n===count?" checked":""}><span>${n}</span></label>`).join("")}</div></fieldset>
+    <label>创作要求（可选）<textarea name="instruction" maxlength="20000" placeholder="留空，根据歌曲构思。"></textarea></label>
+    <div class="v2-tools">${submit("生成 "+count+" 个方案")}<button type="button" class="secondary" data-cancel>取消</button></div><p role="status"></p></form></dialog></section>`;
   const reader=view.querySelector(".direction-reading"),picker=view.querySelector(".direction-picker select");
+  const list=view.querySelector(".direction-choices"),bulk=view.querySelector(".direction-bulk");
+  const modeButton=view.querySelector("[data-select-mode]");
   const dialog=view.querySelector("dialog"),cancel=dialog.querySelector("[data-cancel]");
+  const form=dialog.querySelector("form"),submitButton=form.querySelector("[type=submit]");
   const key="mv2-direction-reader-"+p.id, rev=()=>encodeURIComponent(p.updated);
   const taskBox=view.querySelector(".direction-task"),action=taskBox.querySelector("button");
   const seenKey="mv2-direction-task-seen-"+p.id;
-  let timer, epoch=0;
+  const picked=new Set();
+  let timer, epoch=0, selecting=false, shown="";
+
+  function paintList(){
+    view.querySelector("[data-total]").textContent=entries.length;
+    list.innerHTML=entries.map(({direction:d})=>`<div class="direction-row">
+      <input type="checkbox" value="${esc(d.id)}" aria-label="选中 ${esc(d.title)}"${picked.has(d.id)?" checked":""}${selecting?"":" hidden"}>
+      <button type="button" data-choice="${esc(d.id)}" aria-current="${d.id===shown}"><strong>${esc(d.title)}</strong>${line?.direction===d.id?"<small>当前</small>":""}</button></div>`).join("");
+    picker.innerHTML=entries.map(({direction:d})=>`<option value="${esc(d.id)}">${esc(d.title)}</option>`).join("");
+    picker.value=shown;
+    picker.closest("label").hidden=!entries.length;
+    modeButton.hidden=!entries.length;
+    paintBulk();
+  }
+  function paintBulk(){
+    bulk.hidden=!selecting;
+    modeButton.setAttribute("aria-pressed",String(selecting));
+    modeButton.textContent=selecting?"完成":"选择";
+    bulk.querySelector("[data-picked]").textContent=picked.size?"已选 "+picked.size+" 个":"勾选要删除的方案";
+    bulk.querySelector("[data-pick-all]").textContent=picked.size===entries.length?"全不选":"全选";
+    bulk.querySelector("[data-delete-picked]").disabled=!picked.size;
+  }
+  function setSelecting(on){
+    selecting=on;
+    view.querySelector(".direction-library").classList.toggle("is-selecting",on);
+    if(!on)picked.clear();
+    for(const box of list.querySelectorAll("input"))box.hidden=!on;
+    if(!on)for(const box of list.querySelectorAll("input"))box.checked=false;
+    paintBulk();
+  }
+
   const open=(instruction="")=>{
-    dialog.querySelector("textarea").value=instruction;
+    form.elements.instruction.value=instruction;
     dialog.querySelector("[role=status]").textContent="";
     dialog.showModal();
+    form.elements.instruction.focus();
   };
   if(ready)view.querySelector("[data-generate]").onclick=()=>open();
   cancel.onclick=()=>dialog.close();
+  form.addEventListener("change",event=>{
+    if(event.target.name!=="count")return;
+    count=Number(event.target.value);
+    localStorage.setItem(countKey,count);
+    submitButton.textContent="生成 "+count+" 个方案";
+  });
+
   function showTask(task){
     const busy=["queued","running"].includes(task?.status);
     for(const button of view.querySelectorAll("[data-generate],[data-first]"))button.disabled=busy;
@@ -40,32 +91,30 @@ export function renderDirections(view,p,{post,go,url,reload,current,line,writeEl
     action.hidden=true;
     const message=taskBox.querySelector("[role=status]");
     if(!task)return;
+    const n=task.count || 3;
     if(busy){
-      message.textContent=task.status==="queued"?"已排队，等待生成 3 个方案…":"正在生成 3 个方案…";
+      message.textContent=task.status==="queued"?"已排队，等待生成 "+n+" 个方案…":"正在生成 "+n+" 个方案…";
       return;
     }
     if(task.status==="succeeded"){
-      const batch=task.batch && {...task.batch,directions:task.batch.directions.filter(d=>!d.deleted)};
-      if(!batch?.directions.length){taskBox.hidden=true;return;}
-      if(!batches.some(b=>b.job_id===task.id)){
-        batches.unshift(batch);
-        entries.unshift(...batch.directions.map(direction=>({batch,direction})));
-        view.querySelector(".direction-choices").insertAdjacentHTML("afterbegin",listGroup(batch));
-        picker.insertAdjacentHTML("afterbegin",optionGroup(batch));
-        picker.closest("label").hidden=false;
-        picker.value=reader.querySelector(".is-selected[data-direction]")?.dataset.direction || "";
-        view.querySelector(".direction-index header span").textContent=entries.length;
-        if(!reader.querySelector("[data-direction]")){reader.innerHTML='<div class="direction-sheet"><h2>请选择方案</h2></div>';delete reader.dataset.batch;}
+      const run=task.batch && {...task.batch,directions:task.batch.directions.filter(d=>!d.deleted)};
+      taskBox.hidden=true;
+      if(!run?.directions.length)return;
+      if(!runs.some(r=>r.job_id===task.id)){
+        runs.push(run);
+        entries.unshift(...run.directions.map(direction=>({run,direction})));
+        paintList();
       }
-      if(localStorage.getItem(seenKey)===task.id){taskBox.hidden=true;return;}
-      message.textContent=batch.directions.length+" 个新方案已就绪";
-      action.textContent="查看";
-      action.onclick=()=>select(batch.directions[0].id);
-    }else{
-      message.textContent=task.error || "生成任务已中断，可重试。";
-      action.textContent="重试";
-      action.onclick=()=>open(task.instruction);
+      // A finished run opens in the reader once, so new directions need no extra click.
+      if(localStorage.getItem(seenKey)!==task.id){
+        localStorage.setItem(seenKey,task.id);
+        select(run.directions[0].id);
+      }
+      return;
     }
+    message.textContent=task.error || "生成任务已中断，可重试。";
+    action.textContent="重试";
+    action.onclick=()=>open(task.instruction);
     action.hidden=false;
   }
   async function poll(token){
@@ -82,11 +131,11 @@ export function renderDirections(view,p,{post,go,url,reload,current,line,writeEl
     }
     timer=setTimeout(()=>poll(token),1800);
   }
-  bind(dialog.querySelector("form"),async f=>{
+  bind(form,async f=>{
     cancel.disabled=true;
     dialog.oncancel=e=>e.preventDefault();
     try{
-      const task=await post("directions?expected="+rev(),{instruction:f.get("instruction")});
+      const task=await post("directions?expected="+rev(),{instruction:f.get("instruction"),count:Number(f.get("count"))});
       dialog.close();
       if(current()){
         clearTimeout(timer);
@@ -95,79 +144,84 @@ export function renderDirections(view,p,{post,go,url,reload,current,line,writeEl
       }
     }finally{cancel.disabled=false;dialog.oncancel=null;}
   });
+
+  async function removeDirections(ids){
+    const updated=await post("directions/delete?expected="+rev(),{ids});
+    const remaining=entries.filter(e=>!ids.includes(e.direction.id));
+    const index=entries.findIndex(e=>e.direction.id===shown);
+    const next=ids.includes(shown) ? (entries.slice(index+1).find(e=>!ids.includes(e.direction.id)) || remaining.at(-1)) : null;
+    if(next)sessionStorage.setItem(key,next.direction.id);
+    if(view.isConnected)await reload(updated);
+    return {message:ids.length===1?"已删除方案":"已删除 "+ids.length+" 个方案"};
+  }
+
   // One project, one idea: with a script written, another idea goes to a new project.
   const elsewhere=d=>writeElsewhere && line?.direction!==d.id;
-  // One column per direction of a batch: wide screens compare them side by
-  // side, narrow ones show only the selected column.
-  function sheet(batch,d){
+  function show(run,d){
     const used=versions(d.id);
     const facts=[["美术风格",d.visual_style],[p.lyrics?.trim()?"歌词落点":"情绪落点",d.lyric_anchor],["声画落点",d.music_cue]].filter(([,v])=>v);
-    return `<section class="direction-sheet" data-direction="${esc(d.id)}">
+    reader.innerHTML=`<section class="direction-sheet" data-direction="${esc(d.id)}">
       <header><h2>${esc(d.title)}</h2>${line?.direction===d.id?'<span class="badge succeeded direction-current">当前方案</span>':""}<button class="icon-button" type="button" data-delete title="删除方案" aria-label="删除方案 ${esc(d.title)}"><svg aria-hidden="true"><use href="#i-trash"/></svg></button></header>
       <div class="direction-origin">${used.map(v=>link(url("script?v="+v.n),(v.draft?"继续草稿 V":"查看剧本 V")+v.n)).join(" ")}</div>
       <p class="direction-concept">${esc(d.concept)}</p>
       ${elsewhere(d)?`<div class="v2-tools direction-actions"><button type="button" class="primary" data-elsewhere>在新项目中写</button></div><p role="status" data-away-status></p>`
         :`<form data-adopt>${submit(line?.direction===d.id && used.length?"按此方案重写一稿":"用此方案写剧本")}</form>`}
-      <dl>${facts.map(([k,v])=>`<dt>${k}</dt><dd>${esc(v)}</dd>`).join("")}</dl></section>`;
-  }
-  function showBatch(batch){
-    reader.dataset.batch=batch.index;
-    reader.innerHTML=`<div class="direction-batch"><p class="direction-batch-head">第 ${batch.index} 批 · ${batch.directions.length} 个方案</p>
-      ${batch.song_interpretation?`<details class="direction-interpretation"><summary>本批全曲解读</summary><p>${esc(batch.song_interpretation)}</p></details>`:""}
-      <div class="direction-columns">${batch.directions.map(d=>sheet(batch,d)).join("")}</div></div>`;
-    for(const column of reader.querySelectorAll("[data-direction]")){
-      const d=batch.directions.find(x=>x.id===column.dataset.direction);
-      const away=column.querySelector("[data-elsewhere]");
-      if(away)away.onclick=async()=>{
-        away.disabled=true;
-        const status=column.querySelector("[data-away-status]");
-        status.textContent="正在复制项目并按此方案写剧本…";
-        try{await writeElsewhere(d);}catch(error){status.textContent=error.message;away.disabled=false;}
-      };
-      bind(column.querySelector("form"),async()=>{
-        const updated=await post("script-drafts?expected="+rev(),{direction_id:d.id});
-        const version=updated.scripts.length;
-        startScriptWrite.add(p.id+"/"+version);
-        await go("script?v="+version);
-      });
-      column.querySelector("[data-delete]").onclick=()=>confirmDelete("删除方案","从列表移除「"+d.title+"」？已采用此方案的剧本会保留原稿。",async()=>{
-        const updated=await post("directions/"+d.id+"?expected="+rev(),undefined,"DELETE");
-        const index=entries.findIndex(e=>e.direction.id===d.id);
-        const next=entries[index+1] || entries[index-1];
-        if(next)sessionStorage.setItem(key,next.direction.id);
-        if(view.isConnected)await reload(updated);
-        return {message:"已删除方案"};
-      });
-    }
+      <dl>${facts.map(([k,v])=>`<dt>${k}</dt><dd>${esc(v)}</dd>`).join("")}</dl>
+      ${run.song_interpretation?`<details class="direction-interpretation"><summary>全曲解读</summary><p>${esc(run.song_interpretation)}</p></details>`:""}</section>`;
+    const away=reader.querySelector("[data-elsewhere]");
+    if(away)away.onclick=async()=>{
+      away.disabled=true;
+      const status=reader.querySelector("[data-away-status]");
+      status.textContent="正在复制项目并按此方案写剧本…";
+      try{await writeElsewhere(d);}catch(error){status.textContent=error.message;away.disabled=false;}
+    };
+    bind(reader.querySelector("form"),async()=>{
+      const updated=await post("script-drafts?expected="+rev(),{direction_id:d.id});
+      const version=updated.scripts.length;
+      startScriptWrite.add(p.id+"/"+version);
+      await go("script?v="+version);
+    });
+    reader.querySelector("[data-delete]").onclick=()=>confirmDelete("删除方案","从列表移除「"+d.title+"」？已采用此方案的剧本会保留原稿。",()=>removeDirections([d.id]));
   }
   function select(id){
-    const {batch,direction:d}=entries.find(e=>e.direction.id===id) || entries[0];
-    if(batch.job_id && batch===batches[0] && !action.hidden && action.textContent==="查看"){
-      localStorage.setItem(seenKey,batch.job_id);
-      taskBox.hidden=true;
-    }
+    const {run,direction:d}=entries.find(e=>e.direction.id===id) || entries[0];
+    shown=d.id;
     sessionStorage.setItem(key,d.id);
     picker.value=d.id;
-    view.querySelectorAll("[data-choice]").forEach(b=>b.setAttribute("aria-current",String(b.dataset.choice===d.id)));
-    if(reader.dataset.batch!==String(batch.index))showBatch(batch);
-    for(const column of reader.querySelectorAll("[data-direction]")){
-      const selected=column.dataset.direction===d.id;
-      column.classList.toggle("is-selected",selected);
-      const button=column.querySelector("[data-elsewhere]") || column.querySelector("form button");
-      button.classList.toggle("primary",selected);
-      button.classList.toggle("secondary",!selected);
-    }
+    list.querySelectorAll("[data-choice]").forEach(b=>b.setAttribute("aria-current",String(b.dataset.choice===d.id)));
+    show(run,d);
   }
-  // Clicking anywhere in a column (outside its controls) selects that direction.
-  reader.onclick=e=>{
-    const column=e.target.closest("[data-direction]");
-    if(column && !column.classList.contains("is-selected") && !e.target.closest("button,a,summary,form"))select(column.dataset.direction);
-  };
-  view.querySelector(".direction-choices").onclick=e=>{
+
+  list.onclick=e=>{
     const button=e.target.closest("[data-choice]");
-    if(button)select(button.dataset.choice);
+    if(!button)return;
+    if(!selecting)return select(button.dataset.choice);
+    // While choosing, a row toggles its checkbox.
+    const box=button.previousElementSibling;
+    box.checked=!box.checked;
+    box.dispatchEvent(new Event("change",{bubbles:true}));
+  };
+  list.onchange=e=>{
+    if(e.target.type!=="checkbox")return;
+    if(e.target.checked)picked.add(e.target.value); else picked.delete(e.target.value);
+    paintBulk();
+  };
+  modeButton.onclick=()=>setSelecting(!selecting);
+  bulk.querySelector("[data-pick-all]").onclick=()=>{
+    const all=picked.size!==entries.length;
+    picked.clear();
+    if(all)entries.forEach(e=>picked.add(e.direction.id));
+    for(const box of list.querySelectorAll("input"))box.checked=all;
+    paintBulk();
+  };
+  bulk.querySelector("[data-delete-picked]").onclick=()=>{
+    const ids=[...picked];
+    const used=ids.filter(id=>versions(id).length).length;
+    confirmDelete("删除方案","删除选中的 "+ids.length+" 个方案？"+(used?"其中 "+used+" 个已写过剧本，剧本会保留原稿。":"删除后不能恢复。"),()=>removeDirections(ids));
   };
   picker.onchange=()=>select(picker.value);
+
+  paintList();
   if(entries.length){
     select(sessionStorage.getItem(key) || line?.direction);
   }else{

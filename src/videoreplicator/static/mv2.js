@@ -58,10 +58,12 @@ function leaveProjectPage() {
   leaveBoard();
 }
 
+// One sound at a time: a take playing pauses the song and the song pauses takes.
+// The 成片 monitor's muted takes follow the song, so they are left alone.
 document.addEventListener("play", event => {
-  if (transport.hidden) return;
+  if (transport.hidden || event.target.matches?.("[data-follows-track]")) return;
   if (event.target !== track && event.target instanceof HTMLMediaElement) track.pause();
-  if (event.target === track) document.querySelectorAll("#mv2-video-workspace video").forEach(video=>video.pause());
+  if (event.target === track) document.querySelectorAll("#mv2-video-workspace video:not([data-follows-track])").forEach(video=>video.pause());
 }, true);
 document.addEventListener("mv2-leave-workspace", () => {
   if (!location.hash.startsWith("#mv-studio/"+transport.dataset.project+"/")) {
@@ -277,53 +279,31 @@ function showAudio(view, p, {post, go, url, readProject, current}) {
     },
   });
 }
-// 参考图: the script's materials on the left, the storyboard form
-// (which materials to use, shot length) on the right.
-function showBoardPreparation(view, p, page, ver, boardsOf) {
+// 分镜 · 切分镜头: the cut form with what it needs checked above it. It opens on
+// 分镜 when the script has no storyboard yet, and again from 重新切镜.
+function showCut(view, p, page, ver, {previous, own}) {
   const {url, go} = page;
-  const own=boardsOf(ver);
-  const history=own.length?`<p>这稿剧本已经切过 ${own.length} 次镜头。再切一次会成为当前分镜，之前的在分镜的「切镜历史」里。</p>`:"";
-  view.innerHTML=`<div class="studio-prep"><section class="studio-prep-refs" aria-label="准备素材"></section>
-    <aside class="studio-prep-side" aria-labelledby="prep-board-title"><header><h2 id="prep-board-title" tabindex="-1">切分镜头</h2>
-    <p class="muted">按剧本和选中的参考图，把整首歌切成镜头，然后在「分镜」里检查每一镜。</p>
-    ${history?`<div class="studio-prep-history">${history}</div>`:""}</header>
-    <ul class="studio-checks" aria-label="生成前检查"></ul></aside></div>`;
-  const side=view.querySelector(".studio-prep-side");
+  const script=p.scripts[ver-1], doc=script?.document, slots=scriptSlots(p,ver);
+  const lines=p.lyric_ranges?.filter(row=>row.text).length || 0;
+  const references=doc?.references || [];
+  const missing=references.length ? missingReferenceIndices(slots,references).length : 0;
+  const ready=slots.filter(s=>s.asset && !s.asset.missing).length;
   const check=(ok,title,detail,action="")=>`<li class="${ok?"is-ok":"is-missing"}"><svg aria-hidden="true"><use href="#i-${ok?"check":"close"}"/></svg>
     <div><b>${esc(title)}</b><small>${esc(detail)}</small>${action}</div></li>`;
-  function paintChecks(project){
-    const script=project.scripts[ver-1], doc=script?.document, slots=scriptSlots(project,ver);
-    const lines=project.lyric_ranges?.filter(row=>row.text).length || 0;
-    const references=doc?.references || [];
-    const missing=references.length ? missingReferenceIndices(slots,references).length : 0;
-    const ready=slots.filter(s=>s.asset && !s.asset.missing).length;
-    side.querySelector(".studio-checks").innerHTML=[
-      check(!!project.listening && project.lyrics_ready!==false,"歌曲听感与歌词",project.listening?(lines?lines+" 句歌词":"未识别到歌词"):"尚未分析",
-        project.listening && project.lyrics_ready!==false?"":`<a href="${esc(url("audio"))}">去听歌页</a>`),
-      check(!!script && !script.draft,"剧本",doc?doc.sections.length+" 段 · 需要 "+references.length+" 张素材":"按文本剧本生成"),
-      check(references.length?!missing:ready>0,"参考图",references.length?(missing?"还缺 "+missing+" 张":"都已就绪 · "+ready+" 张可用"):(ready?ready+" 张可用":"还没有可用的图"),
-        missing && !page.pendingOnly?`<a href="${esc(url("refs?v="+ver+"&filter=needs"))}">补齐参考图</a>`:"")
-    ].join("");
-  }
-  let form;
-  const mountForm=project=>{
-    paintChecks(project);
-    if(form?.hasAttribute("aria-busy"))return;
-    const next=makeBoardForm(project, page, {sourceScript:ver, previous:project.boards[own.at(-1)-1],
-      onSaved:updated=>go("storyboard/"+updated.boards.length)});
-    if(form)form.replaceWith(next); else side.append(next);
-    form=next;
-  };
-  mountForm(p);
-  return renderReferences(view.querySelector(".studio-prep-refs"), p, {
-    ...page, title:"参考图", n:0,
-    go: s => go(s==="refs" ? "refs?v="+ver+(page.pendingOnly?"&filter=needs":"") : s),
-    url: s => url(s==="refs" ? "refs?v="+ver+(page.pendingOnly?"&filter=needs":"") : s),
-    onReferenceUpdate: fn => page.onReferenceUpdate((version, project) => {
-      fn(version, project);
-      if(project && version===ver)mountForm(project);
-    })
-  });
+  view.innerHTML=`<section class="studio-cut" aria-labelledby="cut-title"><header><h2 id="cut-title">切分镜头</h2>
+    <p class="muted">按剧本和选中的参考图，把整首歌切成镜头。切好后在这一页逐镜检查。</p></header>
+    <ul class="studio-checks" aria-label="切镜前检查">${[
+      check(!!p.listening && p.lyrics_ready!==false,"歌曲听感与歌词",p.listening?(lines?lines+" 句歌词":"未识别到歌词"):"尚未分析",
+        p.listening && p.lyrics_ready!==false?"":`<a href="${esc(url("audio"))}">去听歌页</a>`),
+      check(!!script && !script.draft,"剧本",doc?doc.sections.length+" 段 · 需要 "+references.length+" 张参考图":"按文本剧本生成"),
+      check(references.length?!missing:ready>0,"参考图",references.length?(missing?"还缺 "+missing+" 张 · "+ready+" 张可用":"都已就绪 · "+ready+" 张"):(ready?ready+" 张可用":"还没有可用的图"))
+    ].join("")}</ul></section>`;
+  // A re-cut says, next to its button, that it adds a shot list rather than editing this one.
+  const again=own.length>0;
+  view.querySelector(".studio-cut").append(makeBoardForm(p, page, {sourceScript:ver, previous,
+    submitLabel:again?"切成新分镜":"切分镜头",
+    note:again?"新分镜会成为当前分镜；现有的 "+own.length+" 次切镜留在「切镜历史」里，已拍的视频不受影响。":"",
+    onSaved:updated=>go("storyboard/"+updated.boards.length)}));
 }
 function bindProjectName(p, {post, revision}) {
   const title=root.querySelector(".v2-project-title");
@@ -440,7 +420,8 @@ export async function open(hash, loadedProject) {
   const boardNumber=line.board || 0;
   const board=boardNumber && p.boards[boardNumber-1];
   const slotRevision=()=>revision()+"&version="+owner;
-  localStorage.setItem("mv2-step-"+id,hash.split("/").slice(2).join("/"));
+  // 重新切镜 is a detour; reopening the project goes back to the shot list.
+  localStorage.setItem("mv2-step-"+id,hash.split("/").slice(2).join("/").replace(/\?cut=1$/,""));
   const progress=new Map();
   const status=lineStatus(p,tree,line,progress);
   root.innerHTML=`<header class="studio-head">
@@ -565,8 +546,8 @@ export async function open(hash, loadedProject) {
       }
       return blocked("wand","还没有选方案","剧本按选定的方案来写。","directions","去选方案");
     }
-    const d=line.direction && tree.direction(line.direction);
-    headline({note:script.draft?"草稿 · 写成剧本后才能准备参考图":d?"按方案「"+d.title+"」":"", history:scriptHistory,
+    // The script page names its direction (with a link back) above the sections.
+    headline({note:script.draft?"草稿 · 写成剧本后才能准备参考图":"", history:scriptHistory,
       next:!script.draft && "refs?v="+ver, nextLabel:"下一步：参考图"});
     return renderScript(view, p, ver, {key, needs:false, params, post, go, url, slotRevision, referenceProgress});
   }
@@ -600,16 +581,31 @@ export async function open(hash, loadedProject) {
         backLabel: fromNeeds ? "‹ 返回按剧本补图" : "‹ 返回参考图"
       });
     }
-    headline({next:boardNumber && "storyboard/"+boardNumber, nextLabel:"去分镜", secondary:true});
-    // On narrow screens the 切分镜头 form sits below every image; the head offers a jump to it.
-    stepActions.insertAdjacentHTML("afterbegin",`<button type="button" class="${boardNumber?"secondary":"primary"} studio-prep-jump" data-prep-jump>
-      <svg aria-hidden="true"><use href="#i-down"/></svg>去切镜</button>`);
-    stepActions.querySelector("[data-prep-jump]").onclick=()=>{
-      view.querySelector(".studio-prep-side").scrollIntoView({block:"start"});
-      view.querySelector("#prep-board-title").focus({preventScroll:true});
+    // 参考图 only prepares images; cutting the song into shots happens on 分镜.
+    headline({next:boardNumber?"storyboard/"+boardNumber:"storyboard", nextLabel:"下一步：分镜"});
+    const nextLink=stepActions.querySelector(".studio-step-next");
+    // Missing images don't block the cut, but the way on says so and steps back from primary.
+    const syncNext=project=>{
+      const {usable, missing}=projectTree(project).refs(ver);
+      nextLink.hidden=!usable;
+      nextLink.classList.toggle("primary",!missing);
+      nextLink.classList.toggle("secondary",!!missing);
+      nextLink.firstChild.textContent=missing?"下一步：分镜（还缺 "+missing+" 张）":"下一步：分镜";
+      nextLink.title=missing?"剧本要的参考图还没备齐，也可以先用已有的图切镜":"";
     };
+    syncNext(p);
     if(script.source && !refsInfo.usable)view.insertAdjacentHTML("beforebegin",`<p class="studio-line-note"><svg aria-hidden="true"><use href="#i-doc"/></svg>这是重写的新一稿，参考图按这一稿的清单重新准备。之前的稿子和它的图在剧本的「历史稿」里。</p>`);
-    return showBoardPreparation(view, p, referencePage, ver, tree.boardsOf);
+    view.innerHTML='<section class="studio-prep-refs" aria-label="参考图"></section>';
+    const home="refs?v="+ver+(referencePage.pendingOnly?"&filter=needs":"");
+    return renderReferences(view.firstElementChild, p, {
+      ...referencePage, title:"参考图", n:0,
+      go: s => go(s==="refs" ? home : s),
+      url: s => url(s==="refs" ? home : s),
+      onReferenceUpdate: fn => referencePage.onReferenceUpdate((version, project) => {
+        fn(version, project);
+        if(project && version===ver)syncNext(project);
+      })
+    });
   }
   // 分镜, 拍摄 and 成片 all work on the current shot list.
   if(!board){
@@ -618,11 +614,13 @@ export async function open(hash, loadedProject) {
     if(route!=="storyboard")return blocked("film","还没有切分镜头",stepName[step]+"要先有分镜。先在「分镜」里按剧本把整首歌切成镜头。","storyboard","去切分镜头");
     // The first cut happens right here, so 分镜 is never a page that only points back.
     headline({note:"剧本「"+scriptTitle(script)+"」 · "+refsInfo.ready+" 张参考图可用"});
-    view.innerHTML=`<section class="studio-cut" aria-labelledby="cut-title"><header><h2 id="cut-title">切分镜头</h2>
-      <p class="muted">按剧本和选中的参考图，把整首歌切成镜头。切好后在这一页逐镜检查。</p></header></section>`;
-    view.querySelector(".studio-cut").append(makeBoardForm(p, page, {sourceScript:ver,
-      onSaved:updated=>go("storyboard/"+updated.boards.length)}));
-    return;
+    return showCut(view, p, page, ver, {own:[]});
+  }
+  // 重新切镜: the same form, preset from the shot list it was opened from.
+  if(route==="storyboard" && params.has("cut")){
+    const own=tree.boardsOf(board.script);
+    headline({note:"剧本「"+scriptTitle(script)+"」 · 沿用当前分镜的设置", also:["storyboard/"+boardNumber,"返回分镜"]});
+    return showCut(view, p, page, ver, {previous:board, own});
   }
   const own=tree.boardsOf(board.script);
   if(route!=="review" && Object.hasOwn(board,"script_changes")){
@@ -634,7 +632,7 @@ export async function open(hash, loadedProject) {
       ? `<svg aria-hidden="true"><use href="#i-alert"/></svg><span>切镜之后剧本改过第 ${changes.join("、")} 段，影响镜头 ${shots.map(n=>pad2(n)).join("、") || "（无）"}。可以只按新剧本重写这几镜的描述，已生成的视频不会删除。</span>
         ${shots.length?'<button type="button" class="primary" data-rewrite-shots>重写这几镜</button>':""}<button type="button" class="secondary" data-keep-shots>保持不变</button>`
       : `<svg aria-hidden="true"><use href="#i-alert"/></svg><span>剧本的段落或时间改过，这次切镜对不上新剧本了。可以重新切镜，旧的分镜会留在切镜历史里。</span>
-        <a class="primary" href="${esc(url("refs?v="+board.script))}">重新切镜</a><button type="button" class="secondary" data-keep-shots>保持不变</button>`;
+        <a class="primary" href="${esc(url("storyboard/"+boardNumber+"?cut=1"))}">重新切镜</a><button type="button" class="secondary" data-keep-shots>保持不变</button>`;
     stepHead.after(note);
     const status=document.createElement("span");
     status.setAttribute("role","status");
@@ -666,7 +664,7 @@ export async function open(hash, loadedProject) {
   if(route==="review")headline({note:board.clips.length+" 镜"});
   else if(route==="board")headline({note:shotsNote, next:"review/"+boardNumber, nextLabel:"下一步：成片"});
   // 重新切镜 sits at the end of 切镜历史; with no history yet it gets its own link.
-  else headline({note:shotsNote, history:boardHistory, also:!boardHistory && ["refs?v="+board.script,"重新切镜"],
+  else headline({note:shotsNote, history:boardHistory, also:!boardHistory && ["storyboard/"+boardNumber+"?cut=1","重新切镜"],
     next:"board/"+boardNumber, nextLabel:"下一步：拍摄"});
   if(route==="storyboard"){
     const storyboard=showStoryboard(view, p, tree, boardNumber, page);
@@ -685,6 +683,6 @@ export async function open(hash, loadedProject) {
     step: route, v: boardNumber, ver,
     referenceNumber: detail === "ref" ? Number(path0.split("/")[5]) : undefined,
     initialShot: detail && detail !== "ref" ? Number(detail) - 1 : undefined, queueRequested: params.get("queue") === "1",
-    queueShelf: queues.element, showQueue: queues.show, transport, onSelect: selectShot
+    showQueue: queues.show, onSelect: selectShot
   });
 }

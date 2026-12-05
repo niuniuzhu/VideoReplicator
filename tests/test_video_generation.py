@@ -231,8 +231,8 @@ class VideoGenerationTest(unittest.TestCase):
             self.assertEqual(self.requests[-1].url.path, "/v1/h3/music-video/jobs")
             self.assertNotIn("start", sent)
             self.assertNotIn("duration", sent)
-            self.assertEqual(sent["model"], options.get("model", "pi-H3"))
-            self.assertIs(sent["deflicker"], options.get("deflicker", False))
+            self.assertEqual(sent["model"], options.get("model", "h3"))
+            self.assertNotIn("deflicker", sent)
             self.assertEqual((sent["resolution"], sent["ratio"], sent["seed"]), (resolution, ratio, "42"))
             audio_url = sent["content"][2]["audio_url"]["url"]
             self.assertTrue(audio_url.startswith("data:audio/wav;base64,"))
@@ -601,7 +601,7 @@ class VideoGenerationTest(unittest.TestCase):
             for job in (second, third, retried):
                 request = self.store.job(job)["request"]
                 self.assertEqual(request["model"], "pi-H3")
-                self.assertIs(request["deflicker"], False)
+                self.assertNotIn("deflicker", request)
                 self.assertEqual((request["resolution"], request["ratio"]), ("1080p", "9:16"))
             self.store.update_job(retried,status="succeeded")
             step()

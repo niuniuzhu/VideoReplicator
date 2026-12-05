@@ -369,21 +369,23 @@ export function renderScript(view, p, ver, page) {
       }).join("")}</div></div>`;
     const record=p.scripts[ver-1];
     const adopted=record.adopted_direction || (p.direction_batches || []).flatMap(b=>b.directions).find(d=>d.id===record.direction_id);
-    const sourceInfo=adopted?`<details class="direction-source"><summary>方案原稿 · ${esc(adopted.title)}</summary>${[adopted.concept,adopted.visual_style,adopted.lyric_anchor,adopted.music_cue,record.song_interpretation].filter(Boolean).map(paragraph).join("")}</details>`:"";
+    // The script names the direction it was written from; the direction itself is read on 方案.
+    const directionId=record.direction_id || adopted?.id;
+    const listed=adopted && (p.direction_batches || []).some(b=>b.directions.some(d=>d.id===directionId && !d.deleted));
+    const directionLink=adopted ? `<span class="studio-script-direction">方案 ${listed
+      ? `<a href="${esc(url("directions"))}" data-direction-link="${esc(directionId)}">「${esc(adopted.title)}」 ›</a>`
+      : `「${esc(adopted.title)}」<small>（已从方案列表删除）</small>`}</span>` : "";
     const panels = doc ? [
-      `<div class="studio-director-reader"><header class="v2-ref-heading"><h3>${esc(doc.director.title)}</h3>${editButton("编辑导演方案",0)}</header><div data-reading>${paragraph(doc.director.concept)}<section class="director-style"><h4>美术风格</h4>${paragraph(doc.director.visual_style)}</section></div><div data-inline></div>${sourceInfo}</div>`,
+      "",
       sectionReader,
       needs ? refReader : ""
     ] : legacy && [0,1,2].map(i=>i===2?refReader:`<header class="v2-ref-heading"><h3>${labels[i]}</h3>${editButton("编辑剧本原文",0)}</header><div data-reading>${paragraph(legacy[i+1].trim())}</div><div data-inline></div>`);
     const requestedSection=Number(params.get("section"));
     const hasSection=!needs && Number.isInteger(requestedSection) && requestedSection>0 && requestedSection<=sections.length;
-    // Reference images are prepared in the 参考图 step; the script reads alongside its direction.
-    const modes=[["read","段落剧本"],["direction","方案"]];
-    const toolbar = needs ? "" : `<div class="script-reading-tools" role="group" aria-label="阅读视图">${modes.map(([mode,label])=>
-      `<button type="button" data-reading-mode="${mode}">${label}</button>`).join("")}</div>`;
-    const tabs = needs && doc ? refReader : panels ? toolbar + panels.map((html,i)=>
-      `<section id="doc-panel-${i}" aria-label="${labels[i]}" tabindex="-1" hidden>${html}</section>`).join("") : prose;
-    const kicker = doc && !needs ? `<span class="muted">${sections.length} 段 · 需要 ${references.length} 张参考图</span>` : "";
+    // Reference images are prepared in the 参考图 step; the script page shows the sections.
+    const tabs = needs && doc ? refReader : panels ? panels.map((html,i)=>
+      html && `<section id="doc-panel-${i}" aria-label="${labels[i]}" tabindex="-1" hidden>${html}</section>`).join("") : prose;
+    const kicker = doc && !needs ? `<span class="muted">${sections.length} 段 · 需要 ${references.length} 张参考图</span>${directionLink}` : "";
     view.innerHTML = `<div class="studio-script-layout${needs ? " is-needs" : ""}">
       <article class="v2-script-main">${kicker ? `<div class="v2-script-head">${kicker}</div>` : ""}
       <details class="v2-edit" ${panels?"hidden":""}><summary>编辑此版</summary>
@@ -446,50 +448,10 @@ export function renderScript(view, p, ver, page) {
       if(needs){
         if(!doc)view.querySelector("#doc-panel-2").hidden=false;
       }else{
-        const section=view.querySelector(".v2-script-text");
-        const buttons=[...section.querySelectorAll("[data-reading-mode]")];
-        const wide=matchMedia("(min-width: 1360px)");
-        const extraWide=matchMedia("(min-width: 2200px)");
-        const preferenceKey=key+"-reading-mode";
-        let mode=hasSection?"read":localStorage.getItem(preferenceKey)||"read";
-        if(!modes.some(([m])=>m===mode))mode="read";
-        let readingOffset=0;
-        function update(){
-          const current=mode;
-          const split=wide.matches && current!=="read";
-          section.classList.toggle("is-split",split);
-          section.classList.toggle("is-triple",current==="both");
-          section.querySelector("#doc-panel-1").hidden=!split && current!=="read";
-          section.querySelector("#doc-panel-0").hidden=current!=="both" && current!=="direction";
-          section.querySelector("#doc-panel-2").hidden=current!=="both" && current!=="refs";
-          for(const button of buttons){
-            button.hidden=button.dataset.readingMode==="both" && !extraWide.matches;
-            button.setAttribute("aria-pressed",String(button.dataset.readingMode===current));
-          }
-        }
-        for(const button of buttons)button.onclick=()=>{
-          const next=button.dataset.readingMode;
-          if(next===mode)return;
-          if(!wide.matches && mode==="read")readingOffset=window.scrollY;
-          endInline();
-          mode=next;
-          localStorage.setItem(preferenceKey,mode);
-          update();
-          if(!wide.matches){
-            if(mode==="read")window.scrollTo(0,readingOffset);
-            else section.scrollIntoView({block:"start"});
-          }
-        };
-        function resize(){
-          if(section.isConnected)update();
-          else{
-            wide.removeEventListener("change",resize);
-            extraWide.removeEventListener("change",resize);
-          }
-        }
-        wide.addEventListener("change",resize);
-        extraWide.addEventListener("change",resize);
-        update();
+        view.querySelector("#doc-panel-1").hidden=false;
+        view.querySelector("[data-direction-link]")?.addEventListener("click",event=>{
+          sessionStorage.setItem("mv2-direction-reader-"+p.id,event.currentTarget.dataset.directionLink);
+        });
       }
       if(hasSection){
         chapter.selectedIndex=requestedSection-1;

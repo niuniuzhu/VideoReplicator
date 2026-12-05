@@ -31,8 +31,8 @@ function createClipCard(clip, index, heading) {
         <div class="mv-preview-version">
           <label class="mv-take-picker" hidden>正在预览<select data-history aria-label="正在预览的成片版本"></select></label>
           <span data-single-version hidden></span>
-          <button class="secondary" data-adopt>选用</button>
-          <span class="mv-desk-adopted muted" title="从前镜连看时，依次使用上次连看的选择、已选用版或最新版。"></span>
+          <button class="secondary" data-adopt>设为成片</button>
+          <span class="mv-desk-adopted muted" title="从前镜连看时，依次使用上次连看的选择、设为成片的版本或最新版。"></span>
           <span data-old-images class="muted" hidden></span>
         </div>
         <div class="mv-history-actions">

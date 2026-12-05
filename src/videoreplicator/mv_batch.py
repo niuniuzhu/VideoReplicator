@@ -85,7 +85,7 @@ def start(store, owner, version, body):
             items.append({**choice.model_dump(exclude={"source_job"}), "state": "waiting" if choice.generate else "skipped",
                           "job": None if choice.generate else shot["existing"], "attempt": 1})
         plan = {"id": identifier("batch"), "items": items, "error": "",
-                "model": body.model, "resolution": body.resolution, "ratio": body.ratio, "deflicker": body.deflicker}
+                "model": body.model, "resolution": body.resolution, "ratio": body.ratio}
         con.execute("INSERT OR REPLACE INTO mv_batches VALUES (?,?,?,?)",
                     (owner, version, "running", json.dumps(plan)))
 
@@ -165,7 +165,7 @@ def advance_batches(store, config):
     for row in rows:
         owner, version = row["owner"], row["version"]
         plan = json.loads(row["plan"])
-        output = MVOutputOptions.model_validate({"model": "h3", "deflicker": True, **plan}).model_dump()
+        output = MVOutputOptions.model_validate({"model": "h3", **plan}).model_dump()
         state = "done"
         for index, item in enumerate(plan["items"]):
             if item["state"] in ("done", "skipped"):
