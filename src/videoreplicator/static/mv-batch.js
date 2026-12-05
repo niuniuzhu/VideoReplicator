@@ -18,7 +18,7 @@ export function openBatch(owner, version, clips, trigger = document.getElementBy
   const shots = $("shots");
   const shotTemplate = document.getElementById("mv-batch-shot-template").content.firstElementChild;
   $("output").append(document.getElementById("mv-output-options").content.cloneNode(true));
-  const outputFields = [$("model"), $("resolution"), $("ratio"), $("deflicker")];
+  const outputFields = [$("model"), $("resolution"), $("ratio")];
   const path = "/api/mv/records/" + encodeURIComponent(owner) + "/versions/" + version + "/batch";
   const draftKey = owner + ":" + version;
   const close = () => dialog.close();
@@ -27,8 +27,7 @@ export function openBatch(owner, version, clips, trigger = document.getElementBy
   dialog.onclose = () => {
     window.removeEventListener("hashchange", close);
     clearTimeout(timer);
-    if (editing && board && !busy) drafts.set(draftKey, {choices, model:$("model").value, resolution:$("resolution").value, ratio:$("ratio").value,
-      deflicker:$("deflicker").value === "true", run:board.run?.id, state:board.state});
+    if (editing && board && !busy) saveDraft();
     dialog.remove();
     if (location.hash === hash && trigger.isConnected) trigger.focus({preventScroll:true});
   };
@@ -58,6 +57,10 @@ export function openBatch(owner, version, clips, trigger = document.getElementBy
       ending_seconds: 0
     }));
   }
+  function saveDraft() {
+    drafts.set(draftKey, {choices, model:$("model").value, resolution:$("resolution").value,
+      ratio:$("ratio").value, run:board.run?.id, state:board.state});
+  }
   function summary() {
     const count = choices.filter(s => s.generate).length;
     const items = board.run?.items || [];
@@ -66,10 +69,11 @@ export function openBatch(owner, version, clips, trigger = document.getElementBy
     $("summary").textContent = editing ? count + " 镜待生成 · " + (choices.length-count) + " 镜跳过" :
       (board.state === "failed" ? "队列已暂停" : board.state === "done" ? "队列已完成" : "队列执行中") +
       " · 已生成 " + finished + "/" + count + (current >= 0 ? " · 分镜 " + (current+1) + (items[current].progress?" · "+items[current].progress:"") : "");
-    $("action").textContent = editing ? `生成 ${count} 段视频` : board.state === "failed" ? "从当前镜继续" : board.state === "done" ? "新建队列" :
+    $("action").textContent = editing ? `生成 ${count} 段视频` : board.state === "failed" ? "从当前镜继续" : board.state === "done" ? "配置下一次生成" :
       items[current]?.state === "waiting_source" ? "等待上一镜…" : "生成中…";
     $("action").disabled = busy || (editing ? !count : board.state === "running");
     for (const field of outputFields) field.disabled = busy || !editing;
+    $("history").disabled = busy;
   }
   function syncRow(row, index) {
     const choice = choices[index];
@@ -103,14 +107,14 @@ export function openBatch(owner, version, clips, trigger = document.getElementBy
     }
   });
   function render() {
+    $("history").hidden = !editing || board.state !== "done";
     $("reset").hidden = !editing && board.state !== "failed";
     $("reset").textContent = editing ? "重置选择" : "重新配置队列";
     $("project").textContent = board.name + " · 分镜方案 V" + version;
     $("output").hidden = false;
-    $("model").value = board.run?.model ?? (board.run ? "h3" : "pi-H3");
+    $("model").value = board.run?.model ?? "h3";
     $("resolution").value = board.run?.resolution || "720p";
     $("ratio").value = board.run?.ratio || "adaptive";
-    $("deflicker").value = String(board.run?.deflicker ?? Boolean(board.run));
     $("motion-hint").hidden = !editing || board.shots.length < 2;
     shots.replaceChildren(...board.shots.map((shot, i) => {
       const row = shotTemplate.cloneNode(true);
@@ -143,15 +147,15 @@ export function openBatch(owner, version, clips, trigger = document.getElementBy
     feedback(editing ? "" : board.run.error);
     summary();
   }
-  function load(data) {
+  function load(data, configure = !board) {
     onState?.(data);
     const opening = !board;
     board = data;
     const saved = drafts.get(draftKey);
-    const restore = opening && saved && saved.run === board.run?.id && saved.state === board.state && saved.choices.length === board.shots.length;
+    const restore = configure && saved && saved.run === board.run?.id && saved.state === board.state && saved.choices.length === board.shots.length;
     drafts.delete(draftKey);
     if (restore) { editing = true; choices = saved.choices; }
-    else if (board.run) {editing = false; choices = board.run.items;}
+    else if (board.run && !(configure && board.state === "done")) {editing = false; choices = board.run.items;}
     else draft();
     render();
     if(opening && !editing){
@@ -162,7 +166,6 @@ export function openBatch(owner, version, clips, trigger = document.getElementBy
       $("model").value = saved.model ?? "h3";
       $("resolution").value = saved.resolution;
       $("ratio").value = saved.ratio;
-      $("deflicker").value = String(saved.deflicker);
     }
   }
   async function refresh() {
@@ -172,12 +175,11 @@ export function openBatch(owner, version, clips, trigger = document.getElementBy
   }
   $("action").onclick = async () => {
     if (busy) return;
-    if (!editing && board.state === "done") {draft(); render(); return;}
+    if (!editing && board.state === "done") {load(board, true); return;}
     if (editing && [...shots.querySelectorAll("input")].some(input => !input.reportValidity())) return;
     busy = true; clearTimeout(timer); summary(); shots.inert = true;
     try {
       load(editing ? await request("",{previous:board.run?.id || "",model:$("model").value,resolution:$("resolution").value,ratio:$("ratio").value,
-        deflicker:$("deflicker").value === "true",
         shots:choices.map((shot, i) => {
           if (!shot.generate) return {...shot, ending_seconds:0};
           if (shot.tail && !choices[i-1].generate && board.shots[i-1].active) {
@@ -194,6 +196,13 @@ export function openBatch(owner, version, clips, trigger = document.getElementBy
     finally {busy = false; shots.inert = false; summary();}
   };
   $("reset").onclick = () => { drafts.delete(draftKey); draft(); render(); };
+  $("history").onclick = () => {
+    saveDraft();
+    editing = false;
+    choices = board.run.items;
+    render();
+    $("action").focus();
+  };
   void refresh();
 }
 

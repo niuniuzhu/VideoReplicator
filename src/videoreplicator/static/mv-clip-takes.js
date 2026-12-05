@@ -26,7 +26,6 @@ export function showVideoMetadata(details, request, saved) {
   ]) + group("实际生成参数", [
     [params.model ? "实际模型" : "提交模型", params.model ?? request.model ?? (request.mv_record_id && !request.upscale_of ? "h3" : "")],
     ["分辨率", params.resolution ?? request.resolution], ["画面比例", (params.ratio ?? request.ratio) === "adaptive" ? "自适应" : params.ratio ?? request.ratio],
-    ["去闪烁", params.deflicker == null ? "" : params.deflicker ? "开启" : "关闭"],
     ["比例来源", sources[params.ratio_source] ?? params.ratio_source], ["画布尺寸", dimensions(params)],
     ["原曲起点", withUnit(params.start, "秒")], ["片段时长", withUnit(params.duration, "秒")],
     ["片尾延长", request.ending_seconds ? withUnit(request.ending_seconds, "秒") : ""],
@@ -211,8 +210,8 @@ export function bindClipTakes(card, tray, board, index, {cards, path, video, seq
     showTakeDetails(card, tray, select.videoRequests.get(select.value), board, index, cards, panels);
   }
   select.onchange = refreshSelection;
-  function updateHistory(videos, failedTake) {
-    select.failedTake = failedTake;
+  function updateHistory(videos, latest) {
+    select.latestGeneration = latest;
     select.takes = new Map(videos.map(job => [job.id, job]));
     if (!videos.length && select.options.length) {
       select.replaceChildren();

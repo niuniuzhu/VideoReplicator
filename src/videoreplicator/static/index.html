@@ -751,7 +751,7 @@
     </dialog>
     <template id="mv-output-options">
       <label>生成模型 <select name="model" data-model>
-        <option value="h3">H3 原版（6 步）</option><option value="pi-H3" selected>pi-H3（4 步）</option>
+        <option value="h3" selected>H3 原版（6 步）</option><option value="pi-H3">pi-H3（4 步）</option>
       </select></label>
       <label>分辨率 <select name="resolution" data-resolution>
         <option>240p</option><option>360p</option><option>416p</option><option>480p</option><option>540p</option><option>640p</option>
@@ -760,9 +760,6 @@
       <label>画面比例 <select name="ratio" data-ratio>
         <option value="adaptive">自适应</option><option>16:9</option><option>3:2</option><option>4:3</option><option>1:1</option>
         <option>3:4</option><option>2:3</option><option>9:16</option><option>21:9</option>
-      </select></label>
-      <label>去闪烁 <select name="deflicker" data-deflicker>
-        <option value="true">开启（耗时较长）</option><option value="false" selected>关闭</option>
       </select></label>
     </template>
     <template id="mv-batch-template">
@@ -775,6 +772,7 @@
           <div class="output-options" data-output role="group" aria-label="本批生成参数" hidden></div>
           <p id="batch-motion-hint" data-motion-hint hidden>接尾帧会等待上一镜正在生成的任务完成。延续运镜还会参考上一镜最后 1 秒。</p>
           <p data-error role="alert" hidden></p><button class="text-button" data-reset hidden>重新配置队列</button>
+          <button type="button" class="text-button" data-history hidden>查看上次生成记录</button>
           <div data-shots></div>
         </div>
       </dialog>

@@ -156,8 +156,7 @@ def build_mv_request(store, request, app, prompts=None):
             else:
                 content.append({"type": kind, kind: {"url": url}})
     body = {"model": request.get("model", "h3"), "content": content,
-            "resolution": request["resolution"], "ratio": request["ratio"],
-            "deflicker": request.get("deflicker", True)}
+            "resolution": request["resolution"], "ratio": request["ratio"]}
     seed = request.get("seed", snapshot.get("seed"))
     if seed:
         if int(seed) >= 2**64:

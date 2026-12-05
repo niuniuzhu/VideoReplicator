@@ -96,7 +96,7 @@ def video_job_request(store, current, record_id, version, clip_index, body):
     settings = current.model("video")
     request = {"mv_record_id": record_id, "version": version, "clip_index": clip_index,
                "base_url": settings["base_url"].rstrip("/"), "resolution": body.resolution,
-               "model": body.model, "ratio": body.ratio, "deflicker": body.deflicker}
+               "model": body.model, "ratio": body.ratio}
     if body.source_job_id:
         source = store.job(body.source_job_id)
         previous = source["request"]

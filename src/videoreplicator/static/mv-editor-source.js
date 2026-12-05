@@ -47,7 +47,7 @@ function bindGenerationParameters(review, clip, isLast, defaultSeed, picker, dra
   ending.oninput = showEnding;
   const reuseSeed = review.querySelector("[data-reuse-seed]");
   const resetters = [];
-  for (const [key,label] of [["model","生成模型"],["resolution","分辨率"],["ratio","画面比例"],["deflicker","去闪烁"]]) {
+  for (const [key,label] of [["model","生成模型"],["resolution","分辨率"],["ratio","画面比例"]]) {
     const field = review.querySelector("[data-"+key+"]");
     const undo = document.createElement("button");
     undo.type = "button";
@@ -70,19 +70,18 @@ function bindGenerationParameters(review, clip, isLast, defaultSeed, picker, dra
     resetters.push(undo);
   }
   review.querySelector("[data-frames]").addEventListener("framechange",() => {draft.dirty = true;});
-  function restore(settings, settingsSource, sourceLabel) {
-    const seed = String(settings.result_seed ?? settings.seed ?? defaultSeed ?? "");
+  function restore(settings, sourceLabel, repeatLast) {
+    const seed = String(settings.seed ?? settings.result_seed ?? defaultSeed ?? "");
     const inherit = reuseSeed.options[1];
     inherit.disabled = !seed;
     inherit.value = seed || "inherit";
     const version = sourceLabel.match(/V\d+/)?.[0];
     inherit.textContent = version ? "沿用 " + version + " 的种子" : "沿用来源种子";
-    reuseSeed.selectedIndex = seed ? 1 : 0;
-    review.querySelector("[data-model]").value = settings.remote_metadata?.effective_params?.model ?? settings.model ?? (settingsSource ? "h3" : "pi-H3");
+    reuseSeed.selectedIndex = seed && !(repeatLast && settings.seed == null) ? 1 : 0;
+    review.querySelector("[data-model]").value = settings.model ?? settings.remote_metadata?.effective_params?.model ?? "h3";
     review.querySelector("[data-resolution]").value = settings.resolution || "720p";
     review.querySelector("[data-ratio]").value = settings.ratio || "adaptive";
-    review.querySelector("[data-deflicker]").value = String(settings.remote_metadata?.effective_params?.deflicker ?? settings.deflicker ?? Boolean(settingsSource));
-    for (const field of review.querySelectorAll("[data-model],[data-resolution],[data-ratio],[data-deflicker]")) field.dataset.original = field.value;
+    for (const field of review.querySelectorAll("[data-model],[data-resolution],[data-ratio]")) field.dataset.original = field.value;
     picker.restore(settings);
     ending.value = settings.ending_seconds || 0;
     showEnding();
@@ -94,7 +93,6 @@ function bindGenerationParameters(review, clip, isLast, defaultSeed, picker, dra
       resolution:review.querySelector("[data-resolution]").value,
       ratio:review.querySelector("[data-ratio]").value,
       model:review.querySelector("[data-model]").value,
-      deflicker:review.querySelector("[data-deflicker]").value === "true",
       ...endingParams()
     };
   }
@@ -109,11 +107,12 @@ export function bindEditorSource(review, board, index, select, {picker, referenc
   let activeSource, settingsSource;
   const isLast = index === board.clips.length - 1;
   const parameters = bindGenerationParameters(review, clip, isLast, board.seed, picker, draft);
-  function loadSource(promptTake = null) {
+  function loadSource(promptTake = null, repeatLast = false) {
     activeSource = source.value;
     const request = select.videoRequests?.get(activeSource) || {};
-    settingsSource = activeSource || (board.image_history ? select.value : "");
-    const settings = select.videoRequests?.get(settingsSource) || {};
+    const previous = select.latestGeneration;
+    settingsSource = activeSource || (previous?.status === "succeeded" ? previous.id : "");
+    const settings = (activeSource ? request : previous?.request) || {};
     const expectedEdit = clip.edit_number || 0;
     let baseline = (!fixedImages && request.clip_inputs) || {
       prompt:clip.revisions?.at(-1) ?? clip.prompt, images:references.defaultPhotos(), excluded_images:clip.excluded_images
@@ -127,7 +126,7 @@ export function bindEditorSource(review, board, index, select, {picker, referenc
     caption.textContent = [single ? (activeSource ? "基于" : "") + source.selectedOptions[0].text : "", fallback].filter(Boolean).join(" · ");
     caption.hidden = !caption.textContent || !select.options.length;
     references.reset(baseline);
-    parameters.restore(settings, settingsSource, source.selectedOptions[0].text);
+    parameters.restore(settings, source.selectedOptions[0].text, !!previous && (repeatLast || !activeSource));
     draft.dirty = restoredDraft;
     versions.expectedEdit = expectedEdit;
     onLoad();
@@ -139,7 +138,7 @@ export function bindEditorSource(review, board, index, select, {picker, referenc
     const request = select.videoRequests?.get(source.value);
     const lines = [
       "切换参数来源到「" + target + "」？",
-      fixedImages ? "载入生成参数，使用本镜的图和默认提示词。" : "本次生成的分镜提示词、参考图、分辨率、画面比例、去闪烁、种子设置、首尾帧及延续运镜设置" + (isLast ? "、片尾延长时间" : "") + "都会重新载入。"
+      fixedImages ? "载入生成参数，使用本镜的图和默认提示词。" : "本次生成的分镜提示词、参考图、分辨率、画面比例、种子设置、首尾帧及延续运镜设置" + (isLast ? "、片尾延长时间" : "") + "都会重新载入。"
     ];
     if (source.value && !request?.clip_inputs) lines.push("该版本未记录提示词和参考图，这两项将使用当前分镜的默认内容。");
     if (draft.dirty) lines.push("继续切换会覆盖本次尚未保存的修改。");
@@ -147,11 +146,13 @@ export function bindEditorSource(review, board, index, select, {picker, referenc
     else source.value = activeSource;
   };
   function prepare(resume) {
-    source.replaceChildren(new Option("当前分镜",""), ...Array.from(select.options,o => {
+    const latest = select.latestGeneration;
+    source.replaceChildren(new Option(latest ? "当前分镜 · 上次生成参数" : "当前分镜",""), ...Array.from(select.options,o => {
       const parts = (o.dataset.label || o.text).split(" · ");
       return new Option([parts[0], ...parts.filter(p => p.includes(":"))].join(" · "),o.value);
     }));
-    source.value = resume ? activeSource : fixedImages || board.image_history ? "" : select.value;
+    const useLastTake = !fixedImages && !board.image_history && latest?.status === "succeeded";
+    source.value = resume ? activeSource : useLastTake ? latest.id : "";
     const sourceField = source.closest("[data-source-field]");
     const changeSource = sourceField.querySelector("details");
     changeSource.open = false;
@@ -159,7 +160,7 @@ export function bindEditorSource(review, board, index, select, {picker, referenc
     (changeSource.hidden ? sourceField : changeSource).append(source.parentElement);
     sourceField.hidden = !select.options.length;
     sourceField.querySelector("[data-source-caption]").hidden = changeSource.hidden;
-    if (!resume) loadSource(select.failedTake || (!source.value && board.image_history ? select.takes?.get(select.value) : null));
+    if (!resume) loadSource(latest?.status === "failed" || board.image_history ? latest : null, true);
   }
   function generationSettings() {
     return {

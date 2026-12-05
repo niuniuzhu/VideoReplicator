@@ -6934,12 +6934,7 @@
               "pi-H3"
             ],
             "title": "Model",
-            "default": "pi-H3"
-          },
-          "deflicker": {
-            "type": "boolean",
-            "title": "Deflicker",
-            "default": false
+            "default": "h3"
           },
           "resolution": {
             "type": "string",
@@ -7727,12 +7722,7 @@
               "pi-H3"
             ],
             "title": "Model",
-            "default": "pi-H3"
-          },
-          "deflicker": {
-            "type": "boolean",
-            "title": "Deflicker",
-            "default": false
+            "default": "h3"
           },
           "resolution": {
             "type": "string",
