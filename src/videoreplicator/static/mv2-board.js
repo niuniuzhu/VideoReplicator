@@ -2,6 +2,7 @@ import {img, link, selectedImageCaption} from "./mv2-forms.js";
 import {displayBoard, mvElement} from "./mv-results.js";
 import {createMVTasks} from "./mv-tasks.js";
 import {openBatch} from "./mv-batch.js";
+import {exportRange} from "./mv2-range-export.js";
 import {mountMaterials} from "./mv2-materials.js";
 import {mountShotTransport} from "./mv2-transport.js";
 import {mountShotMarks} from "./mv2-shoot-marks.js";
@@ -159,7 +160,11 @@ export async function renderBoard(view, p, page, {step, v, ver, referenceNumber,
       materials.shot(shot);
       if(materialApi)materials.connect(materialApi);
       shotBar=mountShotTransport(desk, record.snapshot.clips, mounted.signal,
-        {total:Math.max(p.song?.duration || 0, record.snapshot.clips.at(-1)?.end || 0)});
+        {total:Math.max(p.song?.duration || 0, record.snapshot.clips.at(-1)?.end || 0),
+          // The selection's actions: export exactly that stretch; reshoot its shots in the batch dialog.
+          onExport:(range, progress)=>exportRange(desk, {clips:record.snapshot.clips, images:record.snapshot.images, name:p.name}, range, progress),
+          onReshoot:(range, shots)=>openBatch(record.id, v, record.snapshot.clips, tools.querySelector("[data-batch]") || document.body,
+            data=>showQueue(v,data), {only:new Set(shots)})});
       shotBar.shot(shot);
       mountTakeStrips(desk, {recordId:record.id, clips:record.snapshot.clips, images:record.snapshot.images}, mounted.signal);
       mountShotMarks(desk, record.snapshot.clips, mounted.signal);

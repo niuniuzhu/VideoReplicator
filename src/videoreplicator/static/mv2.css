@@ -790,6 +790,20 @@
 .studio-tl-range-chip:not([hidden]) { display:inline-flex; align-items:center; gap:2px; margin-inline-start:var(--space-2); padding-inline-start:var(--space-2); border:1px solid var(--brand-fill); border-radius:var(--radius-control); background:var(--tint); color:var(--brand); font-size:var(--text-small); white-space:nowrap }
 #mv2-video-workspace .studio-tl-range-chip .icon-button { width:22px; min-width:22px; height:22px; min-height:22px; border:0; background:none; color:inherit }
 #mv2-video-workspace .studio-tl-range-chip .icon-button svg { width:12px; height:12px }
+/* The selection's actions sit in its chip, divided from the label; the same ones open on right-click. */
+#mv2-video-workspace .studio-tl-range-chip .text-button { display:inline-flex; align-items:center; gap:3px; min-height:22px; padding:0 var(--space-2); border:0; border-inline-start:1px solid color-mix(in srgb, var(--brand-fill) 40%, transparent); border-radius:0; color:var(--brand); font-size:var(--text-small); font-weight:600; white-space:nowrap }
+#mv2-video-workspace .studio-tl-range-chip .text-button:first-of-type { margin-inline-start:var(--space-1) }
+#mv2-video-workspace .studio-tl-range-chip .text-button:hover:not(:disabled) { background:color-mix(in srgb, var(--brand-fill) 16%, transparent) }
+#mv2-video-workspace .studio-tl-range-chip .text-button svg { width:12px; height:12px }
+#mv2-video-workspace .studio-tl-range-chip .icon-button { border-inline-start:1px solid color-mix(in srgb, var(--brand-fill) 40%, transparent); border-radius:0 }
+.studio-range-menu { position:fixed; inset:auto; min-width:11rem; margin:0; padding:var(--space-1); border:1px solid var(--control-line); border-radius:var(--radius); background:var(--card); color:var(--ink); box-shadow:0 12px 32px #0000004d }
+.studio-range-menu button { display:flex; align-items:center; gap:var(--space-2); width:100%; min-height:30px; padding:0 var(--space-2); border:0; border-radius:var(--radius-control); background:none; color:inherit; font-size:var(--text-label); font-weight:400; text-align:start }
+.studio-range-menu button:hover:not(:disabled), .studio-range-menu button:focus-visible { background:var(--hover-bg); outline:none }
+.studio-range-menu button:disabled { color:var(--faint) }
+.studio-range-menu svg { width:14px; height:14px; color:var(--muted) }
+.studio-range-menu kbd { margin-inline-start:auto; color:var(--faint); font:var(--text-small) var(--font-mono) }
+.studio-range-menu hr { margin:var(--space-1) 0; border:0; border-top:1px solid var(--line) }
+.studio-stage-status[data-kind=done] { border:1px solid var(--success) }
 /* Version menu: the "N 版" badge on a shot block opens it; right-click on the block too. */
 .mv-directory[data-clock] .studio-take-count { padding:0 3px; border-radius:3px; cursor:pointer }
 .mv-directory[data-clock] .studio-take-count:hover { background:var(--hover-bg); color:var(--ink) }
@@ -897,6 +911,15 @@
 .mv-directory[data-clock] .studio-tl-transport, .mv-directory[data-clock] .studio-tl-zoom { flex:none }
 .mv-directory[data-clock] .studio-tl-zoom button { white-space:nowrap }
 .mv-directory:has([data-range-chip]:not([hidden])) .studio-tl-hint { display:none }
+/* Narrow headers: the mode toggles go icon-only (name kept for assistive tech and in the tooltip). */
+@media(max-width:1180px){
+  .studio-tl-range-span { display:none }
+  .studio-tl-mode-label { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap }
+  #mv2-video-workspace .studio-tl-modes button { padding:0 var(--space-1) }
+}
+#mv2-video-workspace .studio-tl-range-chip [data-busy] svg { display:none }
+#mv2-video-workspace .studio-tl-range-chip [data-busy]::before { content:""; width:9px; height:9px; border:1.5px solid color-mix(in srgb, var(--brand-fill) 35%, transparent); border-top-color:var(--brand); border-radius:50%; animation:studio-spin 900ms linear infinite }
+@media (prefers-reduced-motion:reduce) { #mv2-video-workspace .studio-tl-range-chip [data-busy]::before { animation:none } }
 .studio-tl-legend [data-k=standin]::before { border-radius:2px; background:repeating-linear-gradient(135deg,var(--control-line) 0 2px,var(--surface-subtle) 2px 4px) }
 .studio-tl-legend [data-k=seam]::before { border-radius:1px; background:var(--success); transform:rotate(45deg) }
 .studio-workspace[data-review] .mv-directory nav button { border-color:var(--control-line); cursor:text }

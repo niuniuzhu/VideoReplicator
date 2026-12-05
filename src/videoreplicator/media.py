@@ -101,6 +101,27 @@ def placeholder_clip(folder, index, duration, app, image=None, size=(1280, 720))
     return dest
 
 
+def trim_clip(path, folder, index, start, duration, app):
+    """Part of a take, start..start+duration seconds in. A take that ends sooner holds its last
+    frame and goes silent, as the shot plays on the timeline."""
+    info = probe(path, app)
+    width, height = (info[k] + info[k] % 2 for k in ("width", "height"))
+    start = min(start, max(0, info["duration"] - 0.05))  # past the end: the last frame
+    command = ffmpeg_input(path, app, start)
+    audio = "0:a:0"
+    if not info["has_audio"]:
+        command += ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"]
+        audio = "1:a:0"
+    dest = folder / f"trim-{index}.mp4"
+    run(command + ["-t", f"{duration:.3f}", "-map", "0:v:0", "-map", audio, "-vf",
+        f"tpad=stop_mode=clone:stop_duration={duration:.3f},"
+        f"scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,"
+        "setsar=1,fps=30,format=yuv420p", "-af", "apad",
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "17", "-c:a", "aac", "-ac", "2", "-ar", "48000",
+        str(dest)], timeout=600)
+    return dest
+
+
 def join_clips(paths, folder, app):
     """Build one downloadable MP4 inside an export-specific temporary directory."""
     streams = []

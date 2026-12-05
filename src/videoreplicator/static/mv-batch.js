@@ -11,7 +11,9 @@ export async function readBatchProgress(board, options) {
 
 const drafts = new Map();
 
-export function openBatch(owner, version, clips, trigger = document.getElementById("mv-batch"), onState) {
+// only: a Set of shot indexes to tick (拍摄's 重拍选区); the rest start skipped. It applies
+// unless a queue is running, which the dialog then shows as usual.
+export function openBatch(owner, version, clips, trigger = document.getElementById("mv-batch"), onState, {only} = {}) {
   const hash = location.hash;
   const dialog = document.getElementById("mv-batch-template").content.firstElementChild.cloneNode(true);
   const $ = name => dialog.querySelector("[data-" + name + "]");
@@ -152,6 +154,12 @@ export function openBatch(owner, version, clips, trigger = document.getElementBy
     const opening = !board;
     board = data;
     const saved = drafts.get(draftKey);
+    if (only && opening && board.state !== "running") {
+      drafts.delete(draftKey);
+      draft();
+      choices.forEach((choice, i) => { choice.generate = only.has(i) && !board.shots[i].active; });
+      return render();
+    }
     const restore = configure && saved && saved.run === board.run?.id && saved.state === board.state && saved.choices.length === board.shots.length;
     drafts.delete(draftKey);
     if (restore) { editing = true; choices = saved.choices; }

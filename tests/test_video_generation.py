@@ -118,6 +118,16 @@ class VideoGenerationTest(unittest.TestCase):
             self.assertAlmostEqual(float(info["format"]["duration"]), 1.7, delta=0.2)
             video = next(t for t in info["streams"] if t["codec_type"] == "video")
             self.assertEqual((video["width"], video["height"]), (96, 54))
+        # A stretch of the timeline: the tail of one take, a gap, and more than the next take holds
+        # (its last frame is held), so the export lasts exactly as long as the stretch.
+        stretch = [{"job": jobs[0], "start": 0.2, "duration": 0.4}, {"duration": 0.3}, {"job": jobs[1], "start": 0, "duration": 0.9}]
+        response = self.api.post("/api/videos/export-board", json=stretch)
+        self.assertEqual(response.status_code, 200, response.text if response.status_code != 200 else "")
+        output.write_bytes(response.content)
+        info = json.loads(subprocess.check_output(["ffprobe", "-v", "error", "-show_format", "-show_streams",
+                                                   "-of", "json", str(output)]))
+        self.assertAlmostEqual(float(info["format"]["duration"]), 1.6, delta=0.15)
+        self.assertTrue(any(t["codec_type"] == "audio" for t in info["streams"]))
         only_stills = self.api.post("/api/videos/export-board", json=[{"duration": 0.4, "image": still}, {"duration": 0.4}])
         self.assertEqual(only_stills.status_code, 200)
         for bad in ([], [{"duration": 0}], [{"duration": 0.5, "image": "/api/assets/x"}]):

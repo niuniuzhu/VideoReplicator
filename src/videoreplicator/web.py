@@ -1,6 +1,8 @@
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 import hashlib
 import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Lock
@@ -84,7 +86,9 @@ class ClipEdit(ClipInputs):
 class BoardExportItem(BaseModel, extra="forbid"):
     job: str | None = Field(None, max_length=64)
     image: str | None = Field(None, max_length=512)
+    # With a job, a duration keeps only start..start+duration of its take (a range export).
     duration: float = Field(0, ge=0, le=600)
+    start: float = Field(0, ge=0, le=600)
 
 
 class MVName(BaseModel):
@@ -491,7 +495,8 @@ def register_video_routes(app, config, service, submission_lock):
 
     @app.post("/api/videos/export-board", tags=["视频库"])
     def export_board(items: list[BoardExportItem]):
-        """Join a whole board in shot order; shots without footage become stills or black."""
+        """Join shots in order; shots without footage become stills or black. An item with footage
+        and a duration is cut to that part of its take, so a stretch of the timeline exports exactly."""
         if not items or len(items) > 200:
             raise ValueError("请选择 1–200 个要导出的镜头")
         temp = TemporaryDirectory(dir=service.store.root)
@@ -506,10 +511,13 @@ def register_video_routes(app, config, service, submission_lock):
             if footage:
                 first = media.probe(next(iter(footage.values()))[1], config.app)
                 size = (first["width"], first["height"])
-            sources = []
+            # Check every item first, then encode the pieces side by side: each is one ffmpeg run.
+            tasks = []
             for i, item in enumerate(items):
                 if i in footage:
-                    sources.append(footage[i][1])
+                    tasks.append((lambda i=i, item=item: media.trim_clip(
+                        footage[i][1], folder, i, item.start, item.duration, config.app))
+                        if item.duration > 0 else (lambda path=footage[i][1]: path))
                     continue
                 if item.duration <= 0:
                     raise ValueError(f"第 {i + 1} 个缺片占位需要时长")
@@ -523,7 +531,10 @@ def register_video_routes(app, config, service, submission_lock):
                     _, data = mv_records_store.get_media(service.store, parts[4], unquote(parts[6]))
                     image = folder / f"still-{i}"
                     image.write_bytes(data)
-                sources.append(media.placeholder_clip(folder, i, item.duration, config.app, image, size))
+                tasks.append(lambda i=i, item=item, image=image: media.placeholder_clip(
+                    folder, i, item.duration, config.app, image, size))
+            with ThreadPoolExecutor(max_workers=max(1, min(4, (os.cpu_count() or 2) // 2))) as pool:
+                sources = list(pool.map(lambda task: task(), tasks))
             key = json.dumps([item.model_dump() for item in items]).encode()
             with submission_lock("export", key) as acquired:
                 if not acquired:
