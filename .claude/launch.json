@@ -26,6 +26,15 @@
         "127.0.0.1"
       ],
       "port": 8791
+    },
+    {
+      "name": "app-no-worker",
+      "runtimeExecutable": ".venv/Scripts/python.exe",
+      "runtimeArgs": [
+        "-c",
+        "import sys,uvicorn; sys.path.insert(0,'src'); from videoreplicator.web import create_app; uvicorn.run(create_app('config.toml', start_worker=False), host='127.0.0.1', port=8766)"
+      ],
+      "port": 8766
     }
   ]
 }
