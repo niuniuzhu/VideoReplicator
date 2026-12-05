@@ -1,0 +1,6 @@
+# Text files are LF in the repository and in every working copy, whatever core.autocrlf says.
+# Git still detects binaries (images, videos, fonts) by content and leaves them alone.
+* text=auto eol=lf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
