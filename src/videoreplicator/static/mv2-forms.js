@@ -49,7 +49,7 @@ export function bind(target, work) {
       status.setAttribute("role", "status");
       form.append(status);
     }
-    status.textContent = "正在处理…";
+    status.textContent = form.dataset.pending || "正在处理…";
     try {
       await work(new FormData(form));
       status.textContent = "已完成";

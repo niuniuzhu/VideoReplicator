@@ -41,7 +41,7 @@ export function resolveLine(p, tree, route, arg, params) {
 export const sameLine = (a, b) => (a?.direction || null) === (b?.direction || null)
   && (a?.script || null) === (b?.script || null) && (a?.board || null) === (b?.board || null);
 
-export const scriptTitle = record => record?.document?.director?.title
+export const scriptTitle = record => record?.document?.title
   || (record?.text || "").replace(/【[^】]*】/g, "").trim().split(/\n/)[0].slice(0, 24) || "未命名";
 
 // state: done | partial | todo | warn | locked
@@ -53,7 +53,7 @@ export function lineStatus(p, tree, line, progress) {
   const known = line.board && progress.get(line.board);
   const status = {};
   status.audio = !p.song ? {state: "todo", sub: "上传歌曲"}
-    : !p.listening || p.lyrics_ready === false ? {state: "partial", sub: "待分析"}
+    : !p.listening || p.lyrics_ready === false || !p.song_structure ? {state: "partial", sub: "待分析"}
     : {state: "done", sub: time(p.song.duration)};
   const direction = line.direction && tree.direction(line.direction);
   status.directions = direction ? {state: "done", sub: direction.title}
@@ -107,7 +107,8 @@ export function historyItems(kind, p, tree, line, url, route) {
     const direction = line.direction && tree.direction(line.direction);
     return `<p>剧本历史 · 选一稿设为当前</p>` + list.map(n => {
       const s = p.scripts[n - 1];
-      return item("第 " + n + " 稿 · " + (s.draft ? "草稿" : scriptTitle(s)), url(route + "?v=" + n), "", n === line.script);
+      const target = s.draft && route === "refs" ? "script" : route;
+      return item("第 " + n + " 稿 · " + (s.draft ? "草稿" : scriptTitle(s)), url(target + "?v=" + n), "", n === line.script);
     }).join("") + (direction && !direction.deleted ? `<hr>${item("按「" + direction.title + "」重写一稿", url("directions"), "", false, `data-add data-direction="${esc(direction.id)}"`)}` : "");
   }
   const own = tree.boardsOf(line.script).reverse();

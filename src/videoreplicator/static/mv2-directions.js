@@ -2,18 +2,30 @@ import {bind, emptyStep, link, submit} from "./mv2-forms.js";
 import {startScriptWrite} from "./mv2-script.js";
 
 // 方案: one flat list of directions, newest first. Each generation run asks for a
-// chosen number of directions; runs are still stored together because scripts read
-// their shared song interpretation, but the page does not group by them.
+// chosen number of directions in one MV format (个人演唱, 叙事…), or lets the director
+// recommend the format; runs are still stored together because scripts read their
+// shared song interpretation, but the page does not group by them.
 const COUNTS = [1, 2, 3, 4, 5, 6];
+const AUTO = "auto";
 
-export function renderDirections(view,p,{post,go,url,reload,current,line,writeElsewhere}){
+export async function renderDirections(view,p,{post,go,url,reload,current,line,writeElsewhere,formats:loadFormats}){
+  // Formats whose prompt file is broken are left out and listed, so the rest stay usable.
+  let formats=[], problems=[], labels={};
+  try{({formats,problems,direction_fields:labels}=await loadFormats());}catch{}
+  const label=(key,fallback)=>labels?.[key] || fallback;
+  if(!current())return;
+  const formatName=key=>formats.find(f=>f.key===key)?.label || "";
   const runs=(p.direction_batches || []).map(b=>({...b,directions:b.directions.filter(d=>!d.deleted)}));
   const entries=runs.slice().reverse().flatMap(run=>run.directions.map(direction=>({run,direction})));
-  const ready=p.lyrics_ready!==false && p.listening;
+  const ready=p.lyrics_ready!==false && p.listening && p.song_structure;
   const versions=id=>p.scripts.flatMap((s,i)=>s.direction_id===id?[{n:i+1,draft:s.draft}]:[]);
   const countKey="mv2-direction-count";
   let count=Number(localStorage.getItem(countKey));
   if(!COUNTS.includes(count))count=3;
+  const formatKey="mv2-direction-format";
+  let format=localStorage.getItem(formatKey);
+  if(format!==AUTO && !formats.some(f=>f.key===format))format=AUTO;
+  const formatChoice=(key,label,summary)=>`<label><input type="radio" name="format" value="${key}"${key===format?" checked":""}><span><b>${esc(label)}</b><small>${esc(summary)}</small></span></label>`;
   view.innerHTML=`<section class="direction-library"><nav class="direction-index" aria-label="方案目录">
     <header><h2>方案</h2><span data-total></span>
       <button type="button" class="text-button" data-select-mode aria-pressed="false" hidden>选择</button>
@@ -25,7 +37,12 @@ export function renderDirections(view,p,{post,go,url,reload,current,line,writeEl
     <label class="direction-picker" hidden>选择方案<select></select></label>
     <div class="direction-choices"></div></nav>
     <article class="direction-reading"></article>
-    <dialog class="studio-draft-dialog" aria-labelledby="direction-title"><h2 id="direction-title">生成方案</h2><form>
+    <dialog class="studio-draft-dialog direction-dialog" aria-labelledby="direction-title"><h2 id="direction-title">生成方案</h2><form>
+    ${formats.length?`<fieldset class="direction-formats"><legend>MV 类型</legend>
+      ${formatChoice(AUTO,"让导演推荐","根据歌曲判断适合的类型，再按这个类型出方案")}
+      ${formats.map(f=>formatChoice(f.key,f.label,f.summary)).join("")}</fieldset>`:""}
+    ${problems.length?`<div class="direction-format-problems" role="note"><p>${problems.length} 个类型的提示词文件有误，暂不可用。修正 prompts 目录中的文件后刷新页面即可恢复。</p>
+      <ul>${problems.map(x=>`<li>${esc(x.message)}</li>`).join("")}</ul></div>`:""}
     <fieldset class="direction-count"><legend>方案数量</legend><div class="studio-seg">${COUNTS.map(n=>
       `<label><input type="radio" name="count" value="${n}"${n===count?" checked":""}><span>${n}</span></label>`).join("")}</div></fieldset>
     <label>创作要求（可选）<textarea name="instruction" maxlength="20000" placeholder="留空，根据歌曲构思。"></textarea></label>
@@ -43,9 +60,12 @@ export function renderDirections(view,p,{post,go,url,reload,current,line,writeEl
 
   function paintList(){
     view.querySelector("[data-total]").textContent=entries.length;
-    list.innerHTML=entries.map(({direction:d})=>`<div class="direction-row">
+    list.innerHTML=entries.map(({run,direction:d})=>{
+      const brief=run.instruction?.trim();
+      return `<div class="direction-row">
       <input type="checkbox" value="${esc(d.id)}" aria-label="选中 ${esc(d.title)}"${picked.has(d.id)?" checked":""}${selecting?"":" hidden"}>
-      <button type="button" data-choice="${esc(d.id)}" aria-current="${d.id===shown}"><strong>${esc(d.title)}</strong>${line?.direction===d.id?"<small>当前</small>":""}</button></div>`).join("");
+      <button type="button" data-choice="${esc(d.id)}" aria-current="${d.id===shown}"><span class="direction-row-text"><strong>${esc(d.title)}</strong>${formatName(d.format)?`<span>${esc(formatName(d.format))}</span>`:""}${brief?`<span class="direction-row-brief" title="${esc(brief)}">${esc(brief)}</span>`:""}</span>${line?.direction===d.id?"<small>当前</small>":""}</button></div>`;
+    }).join("");
     picker.innerHTML=entries.map(({direction:d})=>`<option value="${esc(d.id)}">${esc(d.title)}</option>`).join("");
     picker.value=shown;
     picker.closest("label").hidden=!entries.length;
@@ -69,8 +89,9 @@ export function renderDirections(view,p,{post,go,url,reload,current,line,writeEl
     paintBulk();
   }
 
-  const open=(instruction="")=>{
+  const open=(instruction="",chosen)=>{
     form.elements.instruction.value=instruction;
+    if(chosen && form.elements.format)form.elements.format.value=chosen;
     dialog.querySelector("[role=status]").textContent="";
     dialog.showModal();
     form.elements.instruction.focus();
@@ -78,6 +99,11 @@ export function renderDirections(view,p,{post,go,url,reload,current,line,writeEl
   if(ready)view.querySelector("[data-generate]").onclick=()=>open();
   cancel.onclick=()=>dialog.close();
   form.addEventListener("change",event=>{
+    if(event.target.name==="format"){
+      format=event.target.value;
+      localStorage.setItem(formatKey,format);
+      return;
+    }
     if(event.target.name!=="count")return;
     count=Number(event.target.value);
     localStorage.setItem(countKey,count);
@@ -93,7 +119,8 @@ export function renderDirections(view,p,{post,go,url,reload,current,line,writeEl
     if(!task)return;
     const n=task.count || 3;
     if(busy){
-      message.textContent=task.status==="queued"?"已排队，等待生成 "+n+" 个方案…":"正在生成 "+n+" 个方案…";
+      const kind=task.format===AUTO?"（先判断类型）":formatName(task.format)?"「"+formatName(task.format)+"」":"";
+      message.textContent=(task.status==="queued"?"已排队，等待生成 ":"正在生成 ")+n+" 个"+kind+"方案…";
       return;
     }
     if(task.status==="succeeded"){
@@ -114,7 +141,7 @@ export function renderDirections(view,p,{post,go,url,reload,current,line,writeEl
     }
     message.textContent=task.error || "生成任务已中断，可重试。";
     action.textContent="重试";
-    action.onclick=()=>open(task.instruction);
+    action.onclick=()=>open(task.instruction,task.format);
     action.hidden=false;
   }
   async function poll(token){
@@ -135,7 +162,8 @@ export function renderDirections(view,p,{post,go,url,reload,current,line,writeEl
     cancel.disabled=true;
     dialog.oncancel=e=>e.preventDefault();
     try{
-      const task=await post("directions?expected="+rev(),{instruction:f.get("instruction"),count:Number(f.get("count"))});
+      const task=await post("directions?expected="+rev(),{instruction:f.get("instruction"),count:Number(f.get("count")),
+        ...(f.get("format")?{format:f.get("format")}:{})});
       dialog.close();
       if(current()){
         clearTimeout(timer);
@@ -159,15 +187,29 @@ export function renderDirections(view,p,{post,go,url,reload,current,line,writeEl
   const elsewhere=d=>writeElsewhere && line?.direction!==d.id;
   function show(run,d){
     const used=versions(d.id);
-    const facts=[["美术风格",d.visual_style],[p.lyrics?.trim()?"歌词落点":"情绪落点",d.lyric_anchor],["声画落点",d.music_cue]].filter(([,v])=>v);
+    // Format fields read as a compact grid; the shared facts keep the label list below it.
+    const facets=(d.facets || []).filter(f=>f.text);
+    const facts=[...(d.performance_share?[[label("performance_share","表演占比"),"约 "+d.performance_share+"%，其余为叙事"]]:[]),
+      [label("look","画面面貌"),d.look],[p.lyrics?.trim()?label("lyric_anchor","歌词落点"):"情绪落点",d.lyric_anchor],
+      [label("music_cue","声画落点"),d.music_cue]].filter(([,v])=>v);
+    const kind=formatName(d.format);
+    const pick=run.recommendation?.format===d.format && run.recommendation.reason;
+    const instruction=run.instruction?.trim();
+    const timeline=d.timeline?.length?`<section class="direction-timeline" aria-labelledby="timeline-${esc(d.id)}"><h3 id="timeline-${esc(d.id)}">时间轴</h3>
+      <ol>${d.timeline.map(t=>`<li><span class="studio-time">${esc(t.time_range)}</span><b>${esc(t.part)}</b><p>${esc(t.plan)}</p></li>`).join("")}</ol></section>`:"";
     reader.innerHTML=`<section class="direction-sheet" data-direction="${esc(d.id)}">
+      ${kind?`<p class="direction-kind">${esc(kind)}${pick?"<span> · 导演推荐</span>":""}</p>`:""}
       <header><h2>${esc(d.title)}</h2>${line?.direction===d.id?'<span class="badge succeeded direction-current">当前方案</span>':""}<button class="icon-button" type="button" data-delete title="删除方案" aria-label="删除方案 ${esc(d.title)}"><svg aria-hidden="true"><use href="#i-trash"/></svg></button></header>
+      ${pick?`<p class="direction-why">${esc(pick)}</p>`:""}
       <div class="direction-origin">${used.map(v=>link(url("script?v="+v.n),(v.draft?"继续草稿 V":"查看剧本 V")+v.n)).join(" ")}</div>
+      ${instruction?`<div class="direction-instruction"><span class="direction-instruction-label">创作要求</span><p>${esc(instruction)}</p></div>`:""}
       <p class="direction-concept">${esc(d.concept)}</p>
       ${elsewhere(d)?`<div class="v2-tools direction-actions"><button type="button" class="primary" data-elsewhere>在新项目中写</button></div><p role="status" data-away-status></p>`
         :`<form data-adopt>${submit(line?.direction===d.id && used.length?"按此方案重写一稿":"用此方案写剧本")}</form>`}
-      <dl>${facts.map(([k,v])=>`<dt>${k}</dt><dd>${esc(v)}</dd>`).join("")}</dl>
-      ${run.song_interpretation?`<details class="direction-interpretation"><summary>全曲解读</summary><p>${esc(run.song_interpretation)}</p></details>`:""}</section>`;
+      ${facets.length?`<dl class="direction-facets">${facets.map(f=>`<div><dt>${esc(f.label)}</dt><dd>${esc(f.text)}</dd></div>`).join("")}</dl>`:""}
+      <dl class="direction-facts">${facts.map(([k,v])=>`<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>
+      ${timeline}
+      ${run.song_interpretation?`<details class="direction-interpretation"><summary>${esc(label("song_interpretation","全曲解读"))}</summary><p>${esc(run.song_interpretation)}</p></details>`:""}</section>`;
     const away=reader.querySelector("[data-elsewhere]");
     if(away)away.onclick=async()=>{
       away.disabled=true;

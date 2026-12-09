@@ -1,0 +1,181 @@
+{
+ "script": [
+  {
+   "key": "title",
+   "label": "标题"
+  },
+  {
+   "key": "concept",
+   "label": "导演构想"
+  }
+ ],
+ "section": [
+  {
+   "key": "title",
+   "label": "段落标题"
+  },
+  {
+   "key": "time_range",
+   "label": "歌曲时间"
+  },
+  {
+   "key": "narrative",
+   "label": "段落内容"
+  },
+  {
+   "key": "characters",
+   "label": "出场人物"
+  },
+  {
+   "key": "location",
+   "label": "地点"
+  },
+  {
+   "key": "props",
+   "label": "道具"
+  },
+  {
+   "key": "cue",
+   "label": "声画落点"
+  }
+ ],
+ "look": [
+  {
+   "key": "photographic",
+   "label": "实拍"
+  },
+  {
+   "key": "medium",
+   "label": "画面媒介"
+  },
+  {
+   "key": "palette",
+   "label": "色调"
+  },
+  {
+   "key": "light",
+   "label": "光线基调"
+  },
+  {
+   "key": "texture",
+   "label": "质感"
+  },
+  {
+   "key": "period",
+   "label": "年代与地域"
+  }
+ ],
+ "shoot": [
+  {
+   "key": "camera",
+   "label": "镜头语言"
+  }
+ ],
+ "character": [
+  {
+   "key": "kind",
+   "label": "种类",
+   "options": [
+    "人物",
+    "人形虚构角色",
+    "动物",
+    "非人形虚构角色"
+   ]
+  },
+  {
+   "key": "age",
+   "label": "年龄段"
+  },
+  {
+   "key": "ethnicity",
+   "label": "族裔与肤色"
+  },
+  {
+   "key": "face",
+   "label": "脸部特征"
+  },
+  {
+   "key": "build",
+   "label": "体型"
+  },
+  {
+   "key": "hair",
+   "label": "发型"
+  },
+  {
+   "key": "wardrobe",
+   "label": "服装与配饰"
+  },
+  {
+   "key": "refs",
+   "label": "参考依赖"
+  }
+ ],
+ "group": [
+  {
+   "key": "members",
+   "label": "成员"
+  },
+  {
+   "key": "styling",
+   "label": "造型"
+  },
+  {
+   "key": "refs",
+   "label": "参考依赖"
+  }
+ ],
+ "location": [
+  {
+   "key": "shape",
+   "label": "画幅",
+   "options": [
+    "横向",
+    "纵向"
+   ]
+  },
+  {
+   "key": "space",
+   "label": "空间"
+  },
+  {
+   "key": "layout",
+   "label": "布局与陈设"
+  },
+  {
+   "key": "landmarks",
+   "label": "标志物"
+  },
+  {
+   "key": "light",
+   "label": "光线"
+  },
+  {
+   "key": "refs",
+   "label": "参考依赖"
+  }
+ ],
+ "prop": [
+  {
+   "key": "shape",
+   "label": "画幅",
+   "options": [
+    "横向",
+    "纵向",
+    "紧凑"
+   ]
+  },
+  {
+   "key": "form",
+   "label": "形制"
+  },
+  {
+   "key": "material",
+   "label": "材质与颜色"
+  },
+  {
+   "key": "details",
+   "label": "细节"
+  }
+ ]
+}

@@ -1,22 +1,14 @@
 import {missingReferenceIndices, scriptSlots} from "./mv2-script.js";
 
-// The data behind a project's versions: ideas (导演方案) → scripts (revisions keep
-// their source's idea) → shot lists (each freezes the images it was cut with).
+// The data behind a project's versions: ideas (导演方案) → scripts (each written from
+// one idea) → shot lists (each freezes the images it was cut with).
 // The desk shows one working copy at a time; this derives what it needs.
 
 export function projectTree(p) {
   const directions = new Map();
   (p.direction_batches || []).forEach((batch, b) => batch.directions.forEach(d => directions.set(d.id, {...d, batch: b + 1})));
   const scriptAt = n => p.scripts[n - 1];
-  // A revision belongs to the direction of the script it was revised from.
-  const directionId = n => {
-    for (let seen = 0, s = scriptAt(n); s && seen < 50; seen++) {
-      const id = s.direction_id || s.adopted_direction?.id;
-      if (id) return id;
-      s = s.source ? scriptAt(s.source) : null;
-    }
-    return null;
-  };
+  const directionId = n => scriptAt(n)?.direction_id || null;
   const direction = id => directions.get(id) || (() => {
     const n = p.scripts.findIndex((_, i) => directionId(i + 1) === id) + 1;
     return n ? {id, title: scriptAt(n).adopted_direction?.title || "已删除的方案", deleted: true, batch: 0} : null;

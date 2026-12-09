@@ -19,15 +19,19 @@ from PIL import Image, UnidentifiedImageError
 from pydantic import BaseModel, Field
 
 from . import media, mv_records
-from .mv2_dependencies import Dependency, PLAN_RULE, validate_edges, plan_existing, reference_number, dependency_assets
 from .models import ModelClient
 from .music_listening import request_analysis
 from .mv import MVInput, generate_mv_prompt, picture_content, rewrite_clip_content, song_lyrics, source_sections
-from .mv2_projects import (COMPOSITIONS, ProjectBusy, Projects, adapt_for_display, adapt_old_reference,
-                           composition_type, item, load, requested_slot_version, slot_indices)
+from .mv2_projects import ProjectBusy, Projects, adapt_for_display, item, load, requested_slot_version, set_picture, slot_indices
 from .mv_clip import sync_vocal_revision, validate_prompt
 from .mv_records import uploaded_frame
-from .storage import now, read_json, write_json
+from .mv2_formats import (AUTO, FormatKey, batch_model, direction_format, direction_prompt, direction_rules, format_of, formats,
+                          pick_model, pick_prompt, public_formats, stored_direction, PICK_SECTIONS)
+from .mv2_frames import FRAME_RATIOS, first_frame_request
+from .mv2_song import analyze_structure
+from .mv2_script import (board_rules, document_text, edited_document, film_brief, picture_subjects,
+                         public_fields, reference_prompt, variant_prompt, write_script)
+from .storage import now, write_json
 
 
 class Name(BaseModel):
@@ -38,99 +42,8 @@ class Upload(Name):
     data: str
 
 
-class Direction(BaseModel):
-    title: str = Field(min_length=1)
-    concept: str = Field(min_length=1)
-    visual_style: str = Field(min_length=1)
-
-
-class StoryParagraph(BaseModel):
-    title: str = ""
-    narrative: str = Field(min_length=1)
-
-
-class DirectionOption(Direction):
-    lyric_anchor: str = Field(min_length=1, description="一个可见的行动或画面变化怎样表达全曲主旨；纯音乐写情绪落点")
-    music_cue: str = Field(min_length=1, description="一处具体的声画落点")
-
-
 DIRECTION_COUNT = 6
-
-
-class DirectionBatch(BaseModel):
-    song_interpretation: str = Field(min_length=1, description="本次各方案共用的全曲解读，包含主要表达与情绪变化")
-    directions: list[DirectionOption] = Field(min_length=1, max_length=DIRECTION_COUNT)
-
-
-class ScriptSection(StoryParagraph):
-    time_range: str = ""
-
-
-SubjectType = Literal["人物", "人形虚构角色", "多人组合", "完整场景", "动物", "非人形虚构角色", "场景", "道具"]
-AspectRatio = Literal["16:9", "9:16", "1:1"]
 IMAGE_SIZES = {"16:9": "1536x864", "9:16": "864x1536", "1:1": "1024x1024"}
-
-
-class Reference(BaseModel):
-    dependencies: list[Dependency] | None = None
-    subject_type: SubjectType | None = None
-    aspect_ratio: AspectRatio | None = None
-    layout: str | None = None
-    category: Literal["角色", "场景", "道具"]
-    name: str = Field(min_length=1, max_length=255)
-    description: str = Field(min_length=1, max_length=4000)
-
-
-class ScriptDocument(BaseModel):
-    director: Direction
-    sections: list[ScriptSection] = Field(min_length=1)
-    references: list[Reference] = Field(min_length=1, max_length=9)
-
-    def as_text(self):
-        d = self.director
-        paragraphs = ["【导演方案】", d.title, d.concept, d.visual_style, "【段落剧本】"]
-        paragraphs.extend("\n".join(filter(None, [" ".join(filter(None, (s.time_range, s.title))), s.narrative])) for s in self.sections)
-        paragraphs.append("【建议参考图】")
-        paragraphs.extend(f"{r.category}｜{r.name}\n{r.description}" for r in self.references)
-        return "\n\n".join(paragraphs)
-
-
-class ReferenceDescription(BaseModel):
-    description: str = Field(min_length=1, max_length=3200)
-
-
-class PlannedReference(ReferenceDescription):
-    dependencies: list[Dependency] = Field(max_length=9, description=PLAN_RULE)
-    name: str = Field(min_length=1, max_length=255)
-    subject_type: SubjectType
-    shape: Literal["横向", "纵向", "紧凑"]
-
-    def resolve(self, prompts):
-        subject = composition_type(self.subject_type, self.name, self.description)
-        category = "场景" if subject == "完整场景" else subject if subject in ("场景", "道具") else "角色"
-        ratio = "16:9"
-        if subject in COMPOSITIONS:
-            layout, template = COMPOSITIONS[subject]
-            if subject == "完整场景" and self.shape == "纵向":
-                ratio = "9:16"
-        elif category == "角色":
-            humanoid = subject in ("人物", "人形虚构角色")
-            layout, template = ("人物五视图", "human") if humanoid else ("生物多视图", "creature")
-        else:
-            layout, template = ("完整环境图", "environment") if category == "场景" else ("单件白底图", "object")
-            if self.shape == "纵向":
-                ratio = "9:16"
-            elif category == "道具" and self.shape == "紧凑":
-                ratio = "1:1"
-        framing = prompts["mv-ref-" + template].format(ratio=ratio)
-        return Reference(dependencies=self.dependencies, name=self.name, category=category, subject_type=subject, aspect_ratio=ratio,
-                         layout=layout, description=self.description.rstrip() + "\n\n" + framing)
-
-
-class PlannedScript(BaseModel):
-    director: Direction
-    sections: list[StoryParagraph] = Field(min_length=1)
-    references: list[PlannedReference] = Field(min_length=1, max_length=9)
 
 
 class SlotRequest(Name):
@@ -145,21 +58,19 @@ class DirectionRequest(BaseModel):
 
 class DirectionsRequest(DirectionRequest):
     count: int = Field(default=3, ge=1, le=DIRECTION_COUNT)
+    format: FormatKey | Literal["auto"] = AUTO
 
 
 class DirectionIds(BaseModel):
     ids: list[UUID] = Field(min_length=1, max_length=500)
 
 
-class DraftRequest(DirectionRequest):
-    direction_id: UUID | None = None
+class DraftRequest(BaseModel):
+    direction_id: UUID
 
 
-class ScriptRequest(DirectionRequest):
-    direction_id: UUID | None = None
-    document: ScriptDocument | None = None
-    source: int | None = Field(default=None, ge=1)
-    text: str | None = Field(default=None, min_length=1, max_length=20000)
+class ScriptRequest(BaseModel):
+    direction_id: UUID
 
 
 class PictureRequest(BaseModel):
@@ -167,6 +78,16 @@ class PictureRequest(BaseModel):
     upload: Upload | None = None
     instruction: str = Field(default="", max_length=4000)
     script: int | None = Field(default=None, ge=1)
+    vary: bool = False
+
+
+class ReferenceVariant(BaseModel):
+    appearance: str = Field(min_length=1, description="改写后的外观设定段落（不含构图版式与解释说明）")
+
+
+class FrameRequest(BaseModel):
+    """The shape of a shot's first frame; with an adaptive video ratio it also sets the video's shape."""
+    ratio: Literal[FRAME_RATIOS] = "16:9"
 
 
 class BoardRequest(BaseModel):
@@ -185,21 +106,109 @@ class CurrentLine(BaseModel):
 
 
 def script_direction(project, number):
-    """A revision belongs to the direction of the script it was revised from."""
-    seen = set()
-    while number and number not in seen and 1 <= number <= len(project["scripts"]):
-        seen.add(number)
-        script = project["scripts"][number - 1]
-        direction = script.get("direction_id") or (script.get("adopted_direction") or {}).get("id")
-        if direction:
-            return direction
-        number = script.get("source")
+    """The direction a script was written from."""
+    if number and 1 <= number <= len(project["scripts"]):
+        return project["scripts"][number - 1].get("direction_id")
     return None
+
+
+def script_format(prompts, project, number):
+    """The MV format of the direction a script was written from."""
+    return direction_format(prompts, item(project["scripts"], number).get("adopted_direction"))
 
 
 def move_line(project, script=None, board=None):
     """New work becomes the current line: its script, that script's direction and storyboard."""
     project["current"] = dict(direction=script_direction(project, script), script=script, board=board)
+
+
+def dependent_names(project, slot):
+    """Names of script references in the same version that depend on this slot."""
+    script_no = slot.get("script") or 1
+    if script_no < 1 or script_no > len(project["scripts"]):
+        return []
+    refs = project["scripts"][script_no - 1].get("document", {}).get("references", [])
+    name = slot.get("name")
+    return [r["name"] for r in refs if name in (r.get("depends_on") or ())]
+
+
+VARIATION_CUES = (
+    "更换明显不同的整体造型剪裁与轮廓感，跳出原描述里的色彩惯性",
+    "探索更有辨识度的个人气质、发型氛围或器物时代工艺感",
+    "采用与原描述明显区分的协调色系与材质质感组合",
+    "在贴合整体氛围的前提下，尝试更利落现代的款式线条与细节取舍",
+    "在贴合整体氛围的前提下，尝试更柔和松弛、富有生活气息的款式质感",
+    "在贴合整体氛围的前提下，尝试更具视觉记忆点与设计感的单品组合",
+    "换一种明显不同的表面材质、色调明度与造型重心",
+    "保持品类与核心定位不变，改用全新选角气质或截然不同的经典款式",
+)
+
+
+def vary_reference_instruction(config, folder, project, owner, slot, instruction):
+    """Rewrite only the appearance block into a fresh visual variation while preserving framing & direction."""
+    parts = instruction.split("\n\n", 1)
+    appearance = parts[0].strip()
+    tail = parts[1] if len(parts) > 1 else ""
+    if not appearance:
+        return instruction
+    script_rec = project["scripts"][owner - 1] if owner and owner <= len(project["scripts"]) else {}
+    direction = script_rec.get("adopted_direction") or {}
+    subject = {"场景": "地点", "多人组合": "群体", "道具": "道具"}.get(
+        slot.get("subject_type"), "生物" if slot.get("layout") == "生物多视图" else "人物")
+    spec = variant_prompt(config.prompts)
+    rewrite_cfg = dict(config.model("rewrite"))
+    params = dict(rewrite_cfg.get("parameters", {}))
+    params.setdefault("temperature", 1.0)
+    rewrite_cfg["parameters"] = params
+    rewrite_cfg["system_prompt"] = spec.section("任务")
+    payload = {
+        "subject": subject,
+        "name": slot.get("name", ""),
+        "appearance": appearance,
+        "direction": {
+            "title": direction.get("title", ""),
+            "concept": direction.get("concept", ""),
+            "look": direction.get("look", ""),
+            "user_instruction": script_rec.get("instruction", ""),
+        },
+        "exploration_cue": random.choice(VARIATION_CUES),
+    }
+    client = ModelClient(config, "rewrite", folder, settings=rewrite_cfg)
+    result = client.chat_result("mv2-ref-variant", [{"type": "text", "text": json.dumps(payload, ensure_ascii=False)}], ReferenceVariant)
+    varied = result.appearance.strip()
+    if not varied:
+        return instruction
+    return f"{varied}\n\n{tail}" if tail else varied
+
+
+def slot_reference_inputs(project, owner, number, slot, prompts):
+    """Automatically resolve earlier filled slots declared in the 设定 dependencies for visual consistency."""
+    version_slots = [project["slots"][i] for i in slot_indices(project, owner)]
+    refs = project["scripts"][owner - 1].get("document", {}).get("references", []) if owner <= len(project["scripts"]) else []
+    planned = refs[slot["reference"] - 1] if slot.get("reference") and slot["reference"] <= len(refs) else None
+    if planned is None:
+        planned = next((r for r in refs if r.get("name") == slot.get("name")), None)
+    dep_names = list(planned.get("depends_on") or ()) if planned else []
+    if not dep_names:
+        return []
+    chosen, seen = [], set()
+    for dep_name in dep_names:
+        for pos, dep in enumerate(version_slots, 1):
+            if pos == number or pos in seen:
+                continue
+            if dep.get("name") == dep_name and dep.get("asset") and not dep["asset"].get("missing"):
+                seen.add(pos)
+                chosen.append(dep)
+                break
+    if not chosen:
+        return []
+    layouts = reference_prompt(prompts)
+    subject = {"场景": "地点", "多人组合": "群体", "道具": "道具"}.get(
+        slot.get("subject_type"), "生物" if slot.get("layout") == "生物多视图" else "人物")
+    use_text = (planned.get("dependency_use")
+                or layouts.sections.get(f"{subject}·依赖", "").strip()
+                or "严格保持这张输入参考图中对象的外观与细节一致。")
+    return [dict(asset_id=dep["asset"]["id"], name=dep["name"], use=use_text) for dep in chosen]
 
 
 class CopyRequest(Name):
@@ -211,19 +220,14 @@ def copied_project(source, name, numbers=(), boards=False):
     """A new project sharing the source's song analysis, with the given scripts, their images and
     (with boards) their shot lists. Shot lists are copied without their videos, which stay in the source."""
     clone = lambda value: json.loads(json.dumps(value))
-    keep = ("song", "listening", "lyrics", "lyric_ranges", "direction_batches")
+    keep = ("song", "listening", "lyrics", "lyric_ranges", "song_structure", "direction_batches")
     project = dict(id=uuid4().hex, name=name, updated=now(), stage="待选导演方案" if source["listening"] else "待生成听感",
                    scripts=[], slots=[], boards=[], **{k: clone(source[k]) for k in keep if k in source})
     numbers = [n for n in numbers if 1 <= n <= len(source["scripts"])]
     renumber = {old: new for new, old in enumerate(numbers, 1)}
     slot_ids = {}
     for old in numbers:
-        script = clone(source["scripts"][old - 1])
-        direction = script_direction(source, old)
-        script["source"] = renumber.get(script.get("source"))
-        if direction and not script.get("direction_id"):
-            script["direction_id"] = direction
-        project["scripts"].append(script)
+        project["scripts"].append(clone(source["scripts"][old - 1]))
         for slot in source["slots"]:
             if slot.get("script") == old:
                 copy = dict(clone(slot), script=renumber[old], slot_id=uuid4().hex)
@@ -248,8 +252,7 @@ def copied_project(source, name, numbers=(), boards=False):
 
 
 class ScriptEdit(BaseModel):
-    document: ScriptDocument | None = None
-    text: str | None = Field(default=None, min_length=1, max_length=20000)
+    document: dict
 
 
 def changed_sections(old, new):
@@ -266,9 +269,7 @@ class ShotEdit(BaseModel):
 
 
 def board_sections(script, duration):
-    document = script.get("document")
-    if not document:
-        return [dict(start=0, end=duration, title="剧本原文", narrative=script["text"])]
+    document = script["document"]
     if not any(section.get("time_range") for section in document["sections"]):
         return [dict(section, number=n) for n, section in enumerate(document["sections"], 1)]
     sections = []
@@ -293,27 +294,6 @@ def board_sections(script, duration):
     return sections
 
 
-def reference_prompt(config, folder, slot, script, prompt):
-    previous = slot.get("description")
-    adapt_old_reference(slot, config.prompts)
-    if prompt == previous:
-        prompt = slot["description"]
-    slot_description = prompt
-    if script and slot.get("layout") and prompt == slot.get("description"):
-        base, separator, framing = prompt.rpartition("\n\n")
-        if separator and re.search(r"(?:\d+\s*秒[后前起处]|\d{1,2}:\d{2})", base):
-            settings = dict(config.model("rewrite"), system_prompt=config.prompts["mv-ref-description"])
-            content = [{"type": "text", "text": json.dumps({"references": [{
-                "name": slot["name"], "subject_type": slot.get("subject_type"), "description": base
-            }]}, ensure_ascii=False)}]
-            static = ModelClient(config, "rewrite", folder, settings=settings).chat_result(
-                "mv-ref-description", content, ReferenceDescription)
-            if slot.get("subject_type") == "多人组合":
-                framing = config.prompts["mv-ref-ensemble"].format(ratio=slot["aspect_ratio"])
-            prompt = static.description.rstrip() + separator + framing
-    return slot_description, prompt
-
-
 def prepare_slot_image(data, mime, white_background):
     try:
         with Image.open(io.BytesIO(data)) as img:
@@ -335,32 +315,46 @@ def prepare_slot_image(data, mime, white_background):
     return width, height, data
 
 
+def pick_format(config, folder, brief):
+    """Let the director recommend a format when the user left it open."""
+    spec = pick_prompt(config.prompts)
+    rules = "\n\n".join(spec.section(h) for h in PICK_SECTIONS)
+    client = ModelClient(config, "rewrite", folder, settings=dict(config.model("rewrite"), system_prompt=rules))
+    ask = {k: brief[k] for k in ("duration_seconds", "music_listening", "lyrics", "lyric_ranges", "instruction") if k in brief}
+    if brief.get("song_structure"):
+        ask["song_structure"] = brief["song_structure"]
+    usable = formats(config.prompts)
+    if not usable:
+        raise ValueError("所有 MV 类型的提示词文件都有误，请先修正 prompts/mv2-format-*.txt")
+    ask["formats"] = [dict(key=f.key, name=f.label, summary=f.summary) for f in usable.values()]
+    return client.chat_result("mv2-format", [{"type": "text", "text": json.dumps(ask, ensure_ascii=False)}], pick_model(usable, spec))
+
+
 def generate_direction_batch(request, config, folder, job_id):
     projects = Projects(config)
     pid = UUID(request["project_id"])
-    brief = request["brief"]
-    prompt = (
-        "你是 MV 导演。先通读完整歌词，结合听感，用两句话概括全曲的主要表达，以及从开头到结尾的情绪或态度。"
-        "结合前后文理解结尾，保留歌词中的犹豫、矛盾和未解决之处。氛围或意象型歌曲可以围绕情绪、重复或意象构思；"
-        "歌词稀少时结合音乐结构，纯音乐以听感为依据。\n"
-        "按 count 生成相应数量的中文导演方案，共用这份歌曲解读，并保留用户明确的创作要求。每个方案给出标题，用两三句话写清"
-        "开头的处境、中间的变化和最后的画面。也可以写表演、空间或视觉意象的发展。简述视觉风格。"
-        "歌词落点须点明哪个具体动作或画面变化承载全曲的主要表达；只引用一句歌词不足以说明关联。"
-        "纯音乐写情绪落点。声画落点须来自给定听感，写清音乐变化时画面发生什么。\n"
-        "creative_angles 是本次随机抽取的切入角度，每个方案各以其中一个作为构思起点，不必在文中点明；"
-        "与用户的创作要求或歌曲明显不合时，以用户要求和歌曲为准。\n"
-        "previous_concepts 仅用于识别旧方案的具体事件、关键行动与收束方式。歌曲主题、情绪和用户指定的元素"
-        "可以反复出现。同一次生成的各个故事或视觉过程也应明显不同，只替换职业、场地或道具不算新构想。"
-        "交稿前逐一检查：若与歌曲的联系只剩一句歌词、一个道具或一次踩点，重构该方案。"
-        "只返回共同解读和 count 个完成的候选，不输出检查过程。")
-    client = ModelClient(config, "rewrite", folder, settings=dict(config.model("rewrite"), system_prompt=prompt))
-    batch = client.chat_result("mv2-directions", [{"type": "text", "text": json.dumps(brief, ensure_ascii=False)}], DirectionBatch)
+    brief = dict(request["brief"])
+    count = brief.get("count", 3)
+    recommendation = None
+    if brief.get("format", "narrative") == AUTO:
+        pick = pick_format(config, folder, brief)
+        recommendation = pick.model_dump()
+        brief["format"] = pick.format
+    fmt = format_of(config.prompts, brief.get("format", "narrative"))
+    brief["creative_angles"] = creative_angles(count, fmt)
+    brief["previous_concepts"] = recent_concepts(brief.get("previous_concepts", []), fmt.key)
+    spec = direction_prompt(config.prompts)
+    client = ModelClient(config, "rewrite", folder, settings=dict(config.model("rewrite"), system_prompt=direction_rules(spec, fmt)))
+    asked = dict(brief, format=fmt.label)
+    batch = client.chat_result("mv2-directions", [{"type": "text", "text": json.dumps(asked, ensure_ascii=False)}],
+                               batch_model(fmt, count, spec))
     # Generation runs are still stored together: scripts read the shared interpretation and instruction.
-    directions = [dict(d.model_dump(), id=uuid4().hex) for d in batch.directions[:brief.get("count", 3)]]
+    directions = [dict(stored_direction(fmt, d), id=uuid4().hex) for d in batch.directions[:count]]
     def append(project, _folder):
         project.setdefault("direction_batches", []).append({
             "job_id": job_id, "version": request.get("version"), "instruction": brief["instruction"],
-            "song_interpretation": batch.song_interpretation, "directions": directions,
+            "format": fmt.key, "recommendation": recommendation,
+            "song_interpretation": brief["song_structure"]["interpretation"], "directions": directions,
         })
         if not project["scripts"]:
             project["stage"] = "已有导演方案"
@@ -391,46 +385,50 @@ def data_url(mime, data):
     return f"data:{mime};base64," + base64.b64encode(data).decode()
 
 
+def lyric_brief(p):
+    """Timed lyrics when there are any (edits keep their text current); the plain text only otherwise."""
+    ranges = p.get("lyric_ranges") or []
+    return {"lyric_ranges": ranges} if ranges else {"lyrics": p["lyrics"], "lyric_ranges": []}
+
+
 def song_brief(p, instruction):
     if not p["listening"]:
         raise ValueError("请先生成听感")
     if "lyrics" not in p:
         raise ValueError("请先到听歌页识别歌词")
-    return {"duration_seconds": p["song"]["duration"], "music_listening": p["listening"],
-            "lyrics": p["lyrics"], "lyric_ranges": p.get("lyric_ranges", []), "instruction": instruction}
+    brief = {"duration_seconds": p["song"]["duration"], "music_listening": p["listening"], **lyric_brief(p),
+             "instruction": instruction}
+    if p.get("song_structure"):
+        brief["song_structure"] = p["song_structure"]
+    return brief
 
 
 PREVIOUS_CONCEPT_LIMIT = 12
 
-CREATIVE_ANGLES = (
-    "旁观者视角：故事由一个不在核心关系里的人看到", "倒叙：从结局画面开始，逐步回到起因",
-    "循环结构：结尾回到开头的场景，但意义已经改变", "一镜到底感：在单一连续空间里推进",
-    "表演型：以歌手或舞者的身体表演为主线", "意象型：一个反复出现的物件或自然现象承载情绪变化",
-    "时间跨度：同一个人或地点跨越多年的变化", "双线并行：两条看似无关的线在结尾交汇",
-    "极简空间：只用一个封闭空间和极少人物", "超现实：现实规则在某个时刻被打破",
-    "群像：多个陌生人各自的片段拼成同一种情绪", "反差：画面情绪与歌词表面意思相反，到落点才揭示",
-    "视角对调：后半段换成对方或另一方的立场", "纪实感：像偶然记录下的真实生活片段",
-    "季节或天气变化作为情绪推进的骨架", "舞台与现实交替：表演空间和故事空间互相渗透",
-)
-
-
-def creative_angles(count=3):
+def creative_angles(count, fmt):
     """Random starting points for one generation run, so new directions are pushed apart without relying on history alone."""
-    return random.sample(CREATIVE_ANGLES, count)
+    return random.sample(fmt.angles, min(count, len(fmt.angles)))
 
 
-def previous_concepts(p):
-    """Recent stories already tried in this project, so a new batch of directions avoids repeating them.
+def recent_concepts(pairs, key):
+    """The most recent concepts a batch of this format should avoid, oldest first. Filtered by format
+    before the limit is applied, so a run of other formats cannot crowd this format's ideas out; only the
+    most recent are kept so the brief stays short and later batches are not boxed in by every idea tried."""
+    kept = [concept for fmt, concept in pairs if fmt == key]
+    return list(dict.fromkeys(reversed(kept)))[:PREVIOUS_CONCEPT_LIMIT][::-1]
 
-    Deleted directions are no longer off-limits, and only the most recent concepts are sent so the
-    brief stays short and later batches are not boxed in by every idea ever tried."""
-    stories = [d["concept"] for batch in p.get("direction_batches", []) for d in batch["directions"]
+
+def previous_concepts(p, key=None):
+    """Ideas already tried in this project as [format, concept] pairs, oldest first. Deleted directions are
+    no longer off-limits. With a format, only that format's most recent ones are kept; without one (the
+    director picks the format later) all are kept, and recent_concepts trims them once the format is known."""
+    stories = [(d["format"], d["concept"]) for batch in p.get("direction_batches", []) for d in batch["directions"]
                if not d.get("deleted")]
-    for script in p["scripts"]:
-        director = (script.get("document") or {}).get("director") or {}
-        if not script.get("draft"):
-            stories.append(director.get("concept") or script["text"][:1000])
-    return list(dict.fromkeys(reversed(stories)))[:PREVIOUS_CONCEPT_LIMIT][::-1]
+    stories += [(s["adopted_direction"]["format"], s["document"]["concept"]) for s in p["scripts"] if not s.get("draft")]
+    if key:
+        stories = [(f, c) for f, c in stories if f == key]
+    latest = list(dict.fromkeys(reversed(stories)))
+    return [list(s) for s in (latest[:PREVIOUS_CONCEPT_LIMIT] if key else latest)[::-1]]
 
 
 def library_direction(p, did):
@@ -439,14 +437,6 @@ def library_direction(p, did):
             if direction["id"] == did.hex and not direction.get("deleted"):
                 return batch, direction
     raise ValueError("导演方案已移除或不存在")
-
-
-def document_text(document):
-    validate_edges([r.dependencies or [] for r in document.references])
-    text = document.as_text()
-    if len(text) > 20000:
-        raise ValueError("剧本超过两万字，请缩短后重试")
-    return text
 
 
 def mark_script_changes(p, version, script):
@@ -468,41 +458,23 @@ def mark_script_changes(p, version, script):
                 board["sections"][n - 1] = sections[n - 1]
 
 
-def plan_script(config, folder, p, body, version):
-    """Have the writer model plan a script from the song, optionally following a chosen direction.
-    Returns the document with the direction batch and direction it followed (or None)."""
-    brief = song_brief(p, body.instruction)
-    settings = dict(config.model("rewrite"), system_prompt="\n\n".join(
-        (config.prompts["mv-script"], config.prompts["mv-ref-description"], PLAN_RULE)))
-    batch = direction = None
-    if body.direction_id:
-        draft = item(p["scripts"], version) if version else {}
-        if draft.get("adopted_direction"):
-            if draft["direction_id"] != body.direction_id.hex:
-                raise ValueError("请选择当前草稿已采用的方案")
-            selected = draft, draft["adopted_direction"]
-        else:
-            selected = next(((batch, d) for batch in p.get("direction_batches", [])
-                             if batch.get("version") == version
-                             for d in batch["directions"] if d["id"] == body.direction_id.hex and not d.get("deleted")), None)
-        if selected is None:
-            raise ValueError("此导演方案不属于当前剧本版本")
-        batch, direction = selected
-        brief.update(instruction=batch["instruction"], selected_direction=direction)
-        settings["system_prompt"] += "\n按 selected_direction 展开正文和参考素材，保留其标题、核心行动、结局、视觉风格与声画落点。"
-        if batch.get("song_interpretation"):
-            brief["song_interpretation"] = batch["song_interpretation"]
-            settings["system_prompt"] += "以本轮全曲解读为依据，在正文中用具体行动或视觉变化兑现所选方案的歌词或情绪落点。"
-    client = ModelClient(config, "rewrite", folder, settings=settings)
-    content = [{"type": "text", "text": json.dumps(brief, ensure_ascii=False)}]
-    plan = client.chat_result("mv-script", content, PlannedScript)
-    document = ScriptDocument(director=plan.director, sections=[ScriptSection(**s.model_dump()) for s in plan.sections],
-                              references=[r.resolve(config.prompts) for r in plan.references])
-    return document, batch, direction
+def plan_script(config, folder, p, version):
+    """Write the draft's script from the direction it adopted: sections, then the 设定 and its pictures."""
+    draft = item(p["scripts"], version)
+    direction = draft.get("adopted_direction")
+    if not draft.get("draft") or not direction:
+        raise ValueError("请先在方案页采用一个方案")
+    fmt = direction_format(config.prompts, direction)
+    if fmt is None:
+        raise ValueError("方案的 MV 类型已不存在，请重新生成方案")
+    brief = song_brief(p, draft.get("instruction", ""))
+    return write_script(config, folder, brief, direction, fmt, fmt.bible_facets)
 
 
-def analyze_song(config, files, pid, p, folder):
-    """Fill in the missing listening notes and lyrics in parallel, saving each as soon as it arrives."""
+def analyze_song(config, files, pid, p, folder, fresh=False):
+    """Fill in the missing listening notes and lyrics in parallel, saving each as soon as it arrives, then
+    the song analysis that needs both. fresh listens again: the new report replaces the old one only once it
+    arrives, and the song analysis made from the old report is redone."""
     if not p["song"]:
         raise ValueError("请先上传音频")
 
@@ -521,7 +493,7 @@ def analyze_song(config, files, pid, p, folder):
     errors = []
     with ThreadPoolExecutor(max_workers=2) as pool:
         tasks = {}
-        if not p["listening"]:
+        if not p["listening"] or fresh:
             tasks[pool.submit(listening)] = "听感分析"
         if "lyrics" not in p:
             tasks[pool.submit(lyrics)] = "歌词识别"
@@ -532,10 +504,18 @@ def analyze_song(config, files, pid, p, folder):
                 errors.append(f"{tasks[task]}失败：{exc}")
                 continue
             p.update(result, updated=now())
-            if p["listening"] and "lyrics" in p and not p["scripts"]:
-                p["stage"] = "待写剧本"
+            if fresh and "listening" in result:
+                p.pop("song_structure", None)
             # Keep each completed result even if its sibling fails or the service stops.
             write_json(files.path(pid), p)
+    if p["listening"] and "lyrics" in p and not p.get("song_structure"):
+        try:
+            p.update(song_structure=analyze_structure(config, folder, p), updated=now())
+            if not p["scripts"] and not p.get("direction_batches"):
+                p["stage"] = "待选导演方案"
+            write_json(files.path(pid), p)
+        except (ValueError, RuntimeError, OSError) as exc:
+            errors.append(f"歌曲分析失败：{exc}")
     if errors:
         raise ValueError("；".join(errors))
 
@@ -569,7 +549,7 @@ class Desk:
             job = store.job(row[0])
         return {"id": job["id"], "status": job["status"], "error": job["error"],
                 "instruction": job["request"]["brief"]["instruction"], "count": job["request"]["brief"].get("count", 3),
-                "first_direction": job["result_id"]}
+                "format": job["request"]["brief"].get("format", "narrative"), "first_direction": job["result_id"]}
 
     def write_copy(self, pid, project):
         """Write a copied project next to the source, with the source's audio files."""
@@ -587,7 +567,7 @@ class Desk:
 
     def project_view(self, pid):
         """The project as the desk shows it: latest shot prompts from the workspace and missing assets marked."""
-        p = adapt_for_display(self.files.read(pid), self.config.prompts)
+        p = adapt_for_display(self.files.read(pid))
         owner = workspace_owner(pid)
         checked = {}
         with self.catalog.store.connect() as db:
@@ -602,7 +582,8 @@ class Desk:
                             clip["prompt"] = current["revisions"][-1]
                             if current.get("plan"):
                                 clip["plan"] = current["plan"]
-            for slot in [*p["slots"], *(r for b in p["boards"] for r in b["refs"])]:
+            frames = (c["opening_frame"] for b in p["boards"] for c in b["clips"] if c.get("opening_frame"))
+            for slot in [*p["slots"], *(r for b in p["boards"] for r in b["refs"]), *frames]:
                 asset = slot.get("asset")
                 if not asset:
                     continue
@@ -623,40 +604,15 @@ class Desk:
         if meta["source"] != "生成":
             raise KeyError("上传图片没有生图提示词")
         snapshot = self.assets / (aid.hex + ".prompt.txt")
-        if snapshot.is_file():
-            return {"prompt": snapshot.read_bytes().decode("utf-8")}
+        if not snapshot.is_file():
+            raise KeyError("未找到这张图片的生图提示词")
+        return {"prompt": snapshot.read_bytes().decode("utf-8")}
 
-        # Early assets predate prompt snapshots. Generation and asset creation
-        # were serialized by the origin project's lock.
-        folder = self.files.path(UUID(meta["project"])).parent
-        calls = (read_json(path) for path in (folder / "calls").glob("*.json"))
-        latest = max((call for call in calls if call.get("tag") == "mv-reference"
-                      and call["started_at"] <= meta["created"]),
-                     key=lambda call: call["started_at"], default=None)
-        if latest and latest["status"] == "succeeded":
-            prompt = (latest["request"].get("json") or latest["request"]["data"])["prompt"]
-            size = (self.assets / aid.hex).stat().st_size
-            marker = f"[image omitted; {(size + 2) // 3 * 4} characters]"
-            images = (latest.get("response") or {}).get("data") or []
-            if (meta["instruction"] in prompt and images
-                    and images[0].get("b64_json") == marker):
-                return {"prompt": prompt}
-        raise KeyError("未找到这张图片对应的原始生图记录")
-
-    def generate_slot_image(self, p, folder, slot, owner, body):
-        """Generate a slot's reference picture, feeding in the pictures it depends on.
-        Returns the slot's new description, the prompt sent, the PNG and its input pictures."""
+    def generate_image(self, folder, prompt, ratio, inputs=()):
+        """One picture from the image model, sized to the ratio. inputs are catalog pictures to hold to,
+        each a dict with asset_id, name and use; they are listed after the prompt and sent with it.
+        Returns the prompt as sent and the PNG."""
         config = self.config
-        if not body.instruction.strip():
-            raise ValueError("请填写生图提示词")
-        if body.script:
-            item(p["scripts"], body.script)
-        slot_description, prompt = reference_prompt(config, folder, slot, body.script, body.instruction)
-        script = item(p["scripts"], owner) if p["scripts"] else {}
-        refs = (script.get("document") or {}).get("references", [])
-        if reference_number(slot, refs) and len(refs) > 1:
-            plan_existing(config, folder, script)
-        inputs = dependency_assets(script, [p["slots"][i] for i in slot_indices(p, owner)], slot)
         settings = None
         files = []
         if inputs:
@@ -666,21 +622,19 @@ class Desk:
                 row, pixels = self.asset_bytes(source["asset_id"])
                 if len(pixels) > config.app.max_model_file_mb * 1024**2:
                     raise ValueError("参考图超过模型文件大小上限")
-                ext = row["mime"].split("/")[-1]
-                files.append(("image[]", (source["asset_id"] + "." + ext, pixels, row["mime"])))
+                files.append(("image[]", (source["asset_id"] + "." + row["mime"].split("/")[-1], pixels, row["mime"])))
                 prompt += f"\n输入图{index}「{source['name']}」：{source['use']}"
         client = ModelClient(config, "image", folder, settings=settings)
         parameters = dict(client.settings.get("parameters", {}))
-        if slot.get("aspect_ratio"):
-            parameters.pop("aspect_ratio", None)
-            parameters.pop("resolution", None)
-            parameters["size"] = IMAGE_SIZES[slot["aspect_ratio"]]
+        parameters.pop("aspect_ratio", None)
+        parameters.pop("resolution", None)
+        parameters["size"] = IMAGE_SIZES[ratio]
         payload = {**parameters, "model": client.settings["model"], "prompt": prompt, "n": 1}
         raw = client.request("mv-reference", **({"data": payload, "files": files} if files else {"json": payload}))
-        return slot_description, prompt, base64.b64decode(raw["data"][0]["b64_json"], validate=True), inputs
+        return prompt, base64.b64decode(raw["data"][0]["b64_json"], validate=True)
 
-    def add_slot_asset(self, p, name, mime, data, meta):
-        """Store an uploaded or generated slot picture in the catalog; returns its metadata."""
+    def add_asset(self, p, name, mime, data, meta):
+        """Store an uploaded or generated picture in the catalog; returns its metadata."""
         aid = uuid4().hex
         meta = dict(id=aid, name=name, width=meta.pop("width"), height=meta.pop("height"), mime=mime,
                     created=now(), project=p["id"], **meta)
@@ -730,6 +684,24 @@ class Desk:
                     p["boards"][v - 1]["refs"][i]["asset"] = json.loads(json.dumps(asset))
             self.files.change(pid, save, touch=False)
 
+    def set_workspace_frame(self, pid, version, number, asset):
+        """Give the shooting workspace the shot's first frame (or take it away), if the workspace exists."""
+        owner, store = workspace_owner(pid), self.catalog.store
+        with store.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                snapshot = mv_records.read_board(db, owner, version)
+            except KeyError:
+                return
+            clip = item(snapshot["clips"], number)
+            if asset:
+                row, data = self.catalog.bytes(db, asset["id"])
+                key = store.save_mv_media(db, owner, row["mime"], data, asset["name"])
+                clip["first_frame"] = dict(name=asset["name"], url=f"/api/mv/records/{owner}/media/{key}", planned=True)
+            else:
+                clip.pop("first_frame", None)
+            mv_records.save_board(db, owner, version, snapshot)
+
     def board_images(self, refs):
         images = []
         for ref in refs:
@@ -774,7 +746,18 @@ class Desk:
                         images.append({"name": asset["name"], "url": f"/api/mv/records/{owner}/media/{asset['id']}"})
                     else:
                         images.append(media_entry(asset["name"], row["mime"], data))
-                snapshot = dict(song=track, images=images, clips=board["clips"], duration=song["duration"],
+                clips = []
+                for clip in board["clips"]:
+                    clip = dict(clip)
+                    frame = clip.pop("opening_frame", None)
+                    if frame:
+                        try:
+                            row, data = self.catalog.bytes(db, frame["asset"]["id"])
+                            clip["first_frame"] = dict(media_entry(frame["asset"]["name"], row["mime"], data), planned=True)
+                        except (KeyError, ValueError):
+                            pass  # A first frame deleted from the library is simply not used.
+                    clips.append(clip)
+                snapshot = dict(song=track, images=images, clips=clips, duration=song["duration"],
                                 strategy=board.get("strategy", "planned"), max_shot=board.get("max_shot", 15),
                                 seed="", listening_version=0, writer_model=board.get("writer_model"),
                                 sections=board.get("sections", []), script_version=board["script"],
@@ -792,6 +775,16 @@ def register(app, config, catalog):
     project_files = desk.files
 
     # Projects
+
+    @router.get("/formats")
+    def format_list():
+        """MV formats a direction batch can be generated in."""
+        return public_formats(config.prompts)
+
+    @router.get("/fields")
+    def field_list():
+        """Labels of the script and 设定 fields, as the prompt files name them."""
+        return public_fields(config.prompts)
 
     @router.get("/projects")
     def projects():
@@ -824,16 +817,16 @@ def register(app, config, catalog):
             script = item(p["scripts"], version)
             if script.get("draft"):
                 raise ValueError("请先将草稿写成剧本")
-            if body.document is not None:
-                text = document_text(body.document)
-                script["document"] = body.document.model_dump()
-            elif body.text is not None:
-                text = body.text
-            else:
-                raise ValueError("剧本内容为空")
-            if not text.strip():
-                raise ValueError("剧本内容为空")
-            script["text"] = text
+            fmt = script_format(config.prompts, p, version)
+            old_refs = script["document"].get("references", [])
+            script["document"] = edited_document(config.prompts, fmt, script["document"], body.document, fmt.bible_facets)
+            new_index = {r["name"]: idx for idx, r in enumerate(script["document"]["references"], 1)}
+            for idx in slot_indices(p, version):
+                s = p["slots"][idx]
+                num = s.get("reference")
+                if num and num <= len(old_refs) and old_refs[num - 1]["name"] in new_index:
+                    s["reference"] = new_index[old_refs[num - 1]["name"]]
+            script["text"] = document_text(script["document"], config.prompts)
             mark_script_changes(p, version, script)
         return project_files.change(pid, save, expected)
 
@@ -921,8 +914,8 @@ def register(app, config, catalog):
         return FileResponse(project_files.path(pid).parent / song["file"])
 
     @router.post("/projects/{pid}/listen")
-    def listen(pid: UUID):
-        return project_files.change(pid, lambda p, folder: analyze_song(config, project_files, pid, p, folder))
+    def listen(pid: UUID, redo: bool = False):
+        return project_files.change(pid, lambda p, folder: analyze_song(config, project_files, pid, p, folder, redo))
 
     @router.put("/projects/{pid}/lyrics")
     def edit_lyrics(pid: UUID, expected: str, lines: list[str]):
@@ -935,6 +928,9 @@ def register(app, config, catalog):
             cleaned = [line.strip() for line in lines]
             for row, text in zip(ranges, cleaned):
                 row["text"] = text
+            if p["lyrics"] != "\n".join(cleaned):
+                # The song's sections are aligned to the lyrics; they are made again from the edited lines.
+                p.pop("song_structure", None)
             p["lyrics"] = "\n".join(cleaned)
         return project_files.change(pid, save, expected)
 
@@ -959,9 +955,19 @@ def register(app, config, catalog):
             if version is not None and not item(p["scripts"], version).get("draft"):
                 raise ValueError("只有草稿可以生成候选方案")
             brief = song_brief(p, body.instruction)
-            brief["previous_concepts"] = previous_concepts(p)
+            if "song_structure" not in brief:
+                raise ValueError("请先在歌曲页完成歌曲分析")
+            brief["previous_concepts"] = previous_concepts(p, None if body.format == AUTO else body.format)
             brief["count"] = body.count
-            brief["creative_angles"] = creative_angles(body.count)
+            brief["format"] = body.format
+            # A format whose prompt file is broken is refused here, before a job is queued.
+            if body.format == AUTO and not formats(config.prompts):
+                raise ValueError("所有 MV 类型的提示词文件都有误，请先修正 prompts/mv2-format-*.txt")
+            if body.format == AUTO:
+                pick_prompt(config.prompts)
+            if body.format != AUTO:
+                format_of(config.prompts, body.format)
+            direction_prompt(config.prompts)
             job = catalog.store.enqueue("mv2_directions", {"project_id": pid.hex, "version": version, "brief": brief})
         return desk.direction_status(pid, job)
 
@@ -986,17 +992,15 @@ def register(app, config, catalog):
     @router.post("/projects/{pid}/script-drafts")
     def create_draft(pid: UUID, body: DraftRequest, expected: str, version: int | None = None):
         def save(p, folder):
-            song_brief(p, body.instruction)
-            draft = dict(draft=True, text="", instruction=body.instruction)
-            if body.direction_id:
-                batch, direction = library_direction(p, body.direction_id)
-                draft.update(direction_id=direction["id"], adopted_direction=dict(direction),
-                             instruction=batch["instruction"], song_interpretation=batch.get("song_interpretation", ""))
+            batch, direction = library_direction(p, body.direction_id)
+            song_brief(p, batch["instruction"])
+            draft = dict(draft=True, text="", direction_id=direction["id"], adopted_direction=dict(direction),
+                         instruction=batch["instruction"], song_interpretation=batch.get("song_interpretation", ""))
             if version is None:
                 p["scripts"].append(draft)
             else:
                 old = item(p["scripts"], version)
-                if not old.get("draft") or old.get("direction_id") or not body.direction_id:
+                if not old.get("draft") or old.get("direction_id"):
                     raise ValueError("请选择尚未采用方案的草稿")
                 p["scripts"][version-1] = draft
             move_line(p, version or len(p["scripts"]))
@@ -1004,52 +1008,17 @@ def register(app, config, catalog):
         return project_files.change(pid, save, expected)
 
     @router.post("/projects/{pid}/scripts")
-    def script(pid: UUID, body: ScriptRequest, expected: str | None = None, version: int | None = None):
+    def script(pid: UUID, body: ScriptRequest, version: int, expected: str | None = None):
+        """Write the draft's script from the direction it adopted."""
         def save(p, folder):
-            if version is not None and (not item(p["scripts"], version).get("draft") or not body.direction_id
-                                        or body.source or body.text is not None or body.document is not None):
-                raise ValueError("请选择当前草稿的导演方案")
-            if not p["listening"]:
-                raise ValueError("请先生成听感")
-            if body.source:
-                item(p["scripts"], body.source)
-            text, document, batch, direction = body.text, body.document, None, None
-            planned = text is None and document is None
-            if planned:
-                document, batch, direction = plan_script(config, folder, p, body, version)
-            if document is not None:
-                text = document_text(document)
-            if not text.strip():
-                raise ValueError("剧本内容为空")
-            record = dict(text=text, source=body.source, document=document.model_dump() if document else None)
-            if planned and direction is not None:
-                record["direction_id"] = body.direction_id.hex
-                record["adopted_direction"] = dict(direction)
-                record["song_interpretation"] = batch.get("song_interpretation", "")
-            elif body.source:
-                parent = item(p["scripts"], body.source)
-                record.update({k: parent[k] for k in ("direction_id", "adopted_direction", "song_interpretation") if k in parent})
-            if version is None:
-                p["scripts"].append(record)
-            else:
-                p["scripts"][version - 1] = record
-            move_line(p, version or len(p["scripts"]))
-            p["stage"] = f"已有剧本 V{version or len(p['scripts'])}"
-        return project_files.change(pid, save, expected)
-
-    @router.post("/projects/{pid}/scripts/{version}/dependencies")
-    def prepare_dependencies(pid: UUID, version: int, expected: str):
-        return project_files.change(pid, lambda p, folder: plan_existing(config, folder, item(p["scripts"], version)), expected)
-
-    @router.put("/projects/{pid}/scripts/{version}/dependencies/{number}/{edge}/{source}")
-    def confirm_dependency(pid: UUID, version: int, number: int, edge: int, source: int, expected: str):
-        def save(p, folder):
-            script = item(p["scripts"], version)
-            ref = item(script["document"]["references"], number)
-            options = item(ref["dependencies"], edge)["sources"]
-            if source not in options:
-                raise ValueError("请选择清单中的候选参考图")
-            script.setdefault("dependency_choices", {})[f"{number}.{edge-1}"] = source
+            draft = item(p["scripts"], version)
+            if not draft.get("draft") or draft.get("direction_id") != body.direction_id.hex:
+                raise ValueError("请选择当前草稿已采用的方案")
+            document = plan_script(config, folder, p, version)
+            p["scripts"][version - 1] = dict(text=document_text(document, config.prompts), document=document,
+                                             **{k: draft[k] for k in ("direction_id", "adopted_direction", "instruction", "song_interpretation")})
+            move_line(p, version)
+            p["stage"] = f"已有剧本 V{version}"
         return project_files.change(pid, save, expected)
 
     # Reference slots and assets
@@ -1061,25 +1030,14 @@ def register(app, config, catalog):
             if len(slot_indices(p, owner)) >= 9 or not body.name.strip():
                 raise ValueError("请填写槽位名称，最多 9 个槽位")
             slot = dict(name=body.name.strip(), description=body.description, script=owner, asset=None)
-            if body.script:
-                doc = item(p["scripts"], body.script).get("document") or {}
-                refs = doc.get("references", [])
-                if body.reference:
-                    item(refs, body.reference)
-                for ref_number, ref in enumerate(refs, 1):
-                    if body.reference and body.reference != ref_number:
-                        continue
-                    resolved = ref.copy()
-                    adapt_old_reference(resolved, config.prompts)
-                    if ref["name"] == body.name and body.description in (ref["description"], resolved["description"]):
-                        slot["reference"] = ref_number
-                        slot.update({k: resolved[k] for k in ("subject_type", "aspect_ratio", "layout", "description") if resolved.get(k)})
-                        break
-                if body.reference and slot.get("reference") != body.reference:
+            if body.reference:
+                ref = item(item(p["scripts"], owner)["document"]["references"], body.reference)
+                if ref["name"] != slot["name"]:
                     raise ValueError("参考图清单已更新，请刷新后重试")
-            if body.asset:
-                slot["asset"] = desk.selected_asset(body.asset)
+                slot.update(reference=body.reference, **{k: ref[k] for k in ("subject_type", "aspect_ratio", "layout", "description")})
             p["slots"].append(slot)
+            if body.asset:
+                set_picture(p, slot, desk.selected_asset(body.asset))
         return project_files.change(pid, add, expected)
 
     @router.post("/projects/{pid}/slots/{number}/move/{position}")
@@ -1100,12 +1058,20 @@ def register(app, config, catalog):
             slot = project["slots"][item(slot_indices(project, version), number)]
             if slot["asset"] and slot["asset"]["id"] != aid.hex:
                 raise ValueError("此槽位的图片已更换，请刷新后再操作")
+            deps = dependent_names(project, slot)
+            if deps:
+                raise ValueError(f"「{slot['name']}」被 {'、'.join(deps)} 依赖，不能清空图片，请直接重新生成或换图")
             slot["asset"] = None
+            slot.pop("dep_assets", None)
         return project_files.change(pid, remove, expected)
 
     @router.delete("/projects/{pid}/slots/{number}")
     def delete_slot(pid: UUID, number: int, expected: str, version: int | None = None):
         def remove(project, folder):
+            slot = project["slots"][item(slot_indices(project, version), number)]
+            deps = dependent_names(project, slot)
+            if deps:
+                raise ValueError(f"「{slot['name']}」被 {'、'.join(deps)} 依赖，不能删除槽位")
             del project["slots"][item(slot_indices(project, version), number)]
         return project_files.change(pid, remove, expected)
 
@@ -1130,27 +1096,31 @@ def register(app, config, catalog):
             owner = requested_slot_version(p, version, body.script)
             slot = p["slots"][item(slot_indices(p, owner), number)]
             if body.asset:
-                slot["asset"] = desk.selected_asset(body.asset)
+                set_picture(p, slot, desk.selected_asset(body.asset))
                 return
             if body.upload:
                 if len(body.upload.data) > config.app.max_model_file_mb * 1024**2 * 4/3 + 100:
                     raise ValueError("图片超过大小限制")
                 mime, data = uploaded_frame(body.upload.data)
                 width, height, data = prepare_slot_image(data, mime, False)
-                slot["asset"] = desk.add_slot_asset(p, body.upload.name, mime, data, dict(
-                    width=width, height=height, script=body.script, source="上传", instruction=body.instruction))
+                set_picture(p, slot, desk.add_asset(p, body.upload.name, mime, data, dict(
+                    width=width, height=height, script=body.script, source="上传", instruction=body.instruction)))
                 return
-            slot_description, prompt, data, inputs = desk.generate_slot_image(p, folder, slot, owner, body)
+            instruction = body.instruction.strip()
+            if not instruction:
+                raise ValueError("请填写生图提示词")
+            inputs = slot_reference_inputs(p, owner, number, slot, config.prompts)
+            send_instruction = vary_reference_instruction(config, folder, p, owner, slot, instruction) if body.vary else instruction
+            prompt, data = desk.generate_image(folder, send_instruction, slot.get("aspect_ratio") or "16:9", inputs)
             white_background = slot.get("layout") in ("人物五视图", "生物多视图", "单件白底图")
             width, height, data = prepare_slot_image(data, "image/png", white_background)
             meta = dict(width=width, height=height, script=body.script, source="生成", instruction=prompt)
-            if inputs:
-                meta["reference_inputs"] = inputs
-            slot["asset"] = desk.add_slot_asset(p, slot["name"], "image/png", data, meta)
-            slot["description"] = slot_description
+            dep_assets = {src["name"]: src["asset_id"] for src in inputs}
+            set_picture(p, slot, desk.add_asset(p, slot["name"], "image/png", data, meta), dep_assets=dep_assets)
+            slot["description"] = instruction
         project_files.change(pid, choose, expected)
         desk.sync_shot_images(pid)
-        return adapt_for_display(project_files.read(pid), config.prompts)
+        return adapt_for_display(project_files.read(pid))
 
     # Shot lists
 
@@ -1169,17 +1139,19 @@ def register(app, config, catalog):
             song = p["song"]
             images = desk.board_images(refs)
             sections = board_sections(script, song["duration"])
-            script_brief = dict(sections=sections, requirements=body.requirements,
-                                rules=config.prompts["mv2-board-plan"])
+            fmt = script_format(config.prompts, p, body.script)
+            script_brief = dict(sections=sections, requirements=body.requirements, rules=board_rules(config.prompts, fmt),
+                                film=film_brief(config.prompts, script["document"], refs))
+            if p.get("song_structure"):
+                script_brief["song_structure"] = p["song_structure"]
             request = MVInput(duration=song["duration"], max_shot=body.max_shot, strategy="planned",
                               instruction="",
                               images=images, image_names=[r["asset"]["name"] for r in refs],
                               pcm=base64.b64encode((folder / "audio.pcm").read_bytes()).decode(),
                               song_name=song["name"])
-            if script.get("document"):
-                script_brief["director"] = script["document"]["director"]
-            bindings = [dict(picture=i, slot=r["name"], subject_type=r.get("subject_type"),
-                             selected_asset=r["asset"]["name"]) for i, r in enumerate(refs, 1)]
+            subjects = picture_subjects(script["document"], refs)
+            bindings = [dict(picture=i, slot=r["name"], subject_type=r.get("subject_type"), selected_asset=r["asset"]["name"],
+                             **({"subject": subjects[i - 1]} if subjects[i - 1] else {})) for i, r in enumerate(refs, 1)]
             clips = generate_mv_prompt(config, request, call_folder=folder, listening_text=p["listening"],
                                        reference_bindings=bindings, script_brief=script_brief,
                                        transcript=([p["lyrics"]], p.get("lyric_ranges", [])) if "lyrics" in p else None)
@@ -1227,16 +1199,50 @@ def register(app, config, catalog):
         refs = board["refs"]
         sections = source_sections(board, shot)
         duration = Decimal(str(shot["end"])) - Decimal(str(shot["start"]))
+        fmt = script_format(config.prompts, project, board["script"])
         brief = dict(number=number, duration_seconds=float(duration), audio_duration_seconds=float(duration),
                      shot_start=shot["start"], shot_end=shot["end"], current_prompt=body.prompt,
                      primary_picture=shot["picture"], source_sections=sections,
                      script_context="" if sections else item(project["scripts"], board["script"])["text"],
-                     script_rules=config.prompts["mv2-shot-rewrite"], direction=board.get("requirements", ""),
+                     script_rules=config.prompts["mv2-shot-rewrite"] + (f"\n【类型：{fmt.label}】{fmt.board_rules}" if fmt else ""),
+                     direction=board.get("requirements", ""),
+                     film=film_brief(config.prompts, item(project["scripts"], board["script"])["document"], refs),
                      music_listening=board.get("listening", ""), rewrite_requirements=body.requirements)
         content = [dict(type="text", text=json.dumps(brief, ensure_ascii=False)),
                    *picture_content(config, desk.board_images(refs), [r["asset"]["name"] for r in refs])]
         prompt = rewrite_clip_content(config, {**board, "strategy": board.get("strategy", "planned")},
                                       number-1, duration, len(refs), [], content, project_files.path(pid).parent)
         return {"prompt": prompt}
+
+    @router.post("/projects/{pid}/boards/{version}/shots/{number}/first-frame")
+    def first_frame(pid: UUID, version: int, number: int, body: FrameRequest):
+        """Make the shot's first frame from its reference pictures; takes that name no first frame start from it."""
+        project = project_files.read(pid)
+        board = item(project["boards"], version)
+        clip = item(board["clips"], number)
+        script = item(project["scripts"], board["script"])
+        prompt, inputs = first_frame_request(config.prompts, script["document"], board, clip, body.ratio)
+        if not inputs:
+            raise ValueError("这个镜头的参考图已缺失，请先重新切镜或补图")
+        prompt, data = desk.generate_image(project_files.path(pid).parent, prompt, body.ratio, inputs)
+        width, height, data = prepare_slot_image(data, "image/png", False)
+        asset = desk.add_asset(project, f"分镜 V{version} · 镜 {number} 首帧", "image/png", data, dict(
+            width=width, height=height, script=board["script"], source="生成", instruction=prompt))
+
+        def save(p, folder):
+            target = item(p["boards"], version)
+            item(target["clips"], number)["opening_frame"] = dict(
+                asset={k: asset[k] for k in ("id", "name", "mime", "width", "height")}, prompt=prompt)
+            target["frame_ratio"] = body.ratio
+            desk.set_workspace_frame(pid, version, number, asset)
+        return project_files.change(pid, save)
+
+    @router.delete("/projects/{pid}/boards/{version}/shots/{number}/first-frame")
+    def remove_first_frame(pid: UUID, version: int, number: int, expected: str):
+        """Stop starting the shot's takes from its first frame; the picture stays in the library."""
+        def save(p, folder):
+            item(item(p["boards"], version)["clips"], number).pop("opening_frame", None)
+            desk.set_workspace_frame(pid, version, number, None)
+        return project_files.change(pid, save, expected)
 
     app.include_router(router)

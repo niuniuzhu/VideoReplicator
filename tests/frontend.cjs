@@ -65,16 +65,23 @@ async function main() {
     id: String(index + 1).padStart(32, "0"), name, missing: true, origins: ["剧本"],
     sources: [], locations: [], width: 20, height: 15, mime: "image/png",
   }));
-  const scriptRef = {name:"主角", category:"角色", description:"站在门前"};
+  const scriptRef = {name:"主角", category:"角色", subject_type:"人物", layout:"人物五视图", aspect_ratio:"16:9",
+    description:"主角\n发型：短发\n\n站在门前", entity:{list:"characters", name:"主角"}};
+  const scriptFields = JSON.parse(await fs.readFile(path.join(__dirname, 'fixtures', 'mv2-fields.json'), 'utf8'));
   const boardSubmissions = [];
   const directorGenerations = [];
   let failFrameList = false;
   let directorVideos = [];
   const directorProject = {
     id:"script_fixture", name:"剧本补图", updated:created, listening:"前奏", song:null,
-    boards:[], slots:[], scripts:[{text:"测试剧本", document:{
-      director:{title:"归来", concept:"等待", visual_style:"写实"},
-      sections:[{title:"门前", narrative:"主角归来"}], references:[scriptRef],
+    song_structure:{interpretation:"归来", sections:[{time_range:"0:00-0:01.5", part:"主歌", summary:"出门"}, {time_range:"0:01.5-0:04", part:"副歌", summary:"回家"}]},
+    boards:[], slots:[], scripts:[{text:"测试剧本", direction_id:"d".repeat(32), adopted_direction:{id:"d".repeat(32), title:"归来", format:"narrative"}, document:{
+      title:"归来", concept:"等待",
+      sections:[{title:"门前", time_range:"", narrative:"主角归来", characters:["主角"], location:"", props:[], cue:""}],
+      bible:{look:{photographic:true, medium:"真人实拍的写实摄影", palette:"暖灰", light:"黄昏侧光", texture:"细颗粒", period:"当代"},
+        shoot:{camera:"固定机位"}, characters:[{name:"主角", kind:"人物", age:"三十岁", ethnicity:"东亚", face:"方脸",
+        build:"中等", hair:"短发", wardrobe:"灰夹克"}], groups:[], locations:[], props:[]},
+      references:[scriptRef],
     }}],
   };
   let mvName = '雨夜街口';
@@ -118,6 +125,11 @@ async function main() {
             url.pathname.endsWith('/videos') ? [] : {};
           res.writeHead(200, {'Content-Type':'application/json'});
           res.end(JSON.stringify(data));
+          return;
+        }
+        if (url.pathname === '/api/mv2/fields') {
+          res.writeHead(200, {'Content-Type':'application/json'});
+          res.end(JSON.stringify(scriptFields));
           return;
         }
         const scriptProjectPath = '/api/mv2/projects/script_fixture';
@@ -2255,9 +2267,13 @@ async function main() {
     await until("document.querySelector('#generate-all')?.checkVisibility()");
     await click('generate-all');
     await until("document.querySelector('#ref-batch-confirm[open]')");
+    assert.ok(await evaluate("document.querySelector('#ref-batch-confirm p').textContent.includes('主角')"));
     await evaluate("document.querySelector('#ref-batch-confirm [data-choice=all]').click()");
     await until("document.querySelector('[data-complete]')?.checkVisibility() && document.querySelector('[data-missing-count]').textContent==='0'");
     assert.equal(directorProject.updated, 'image-created');
+    assert.ok(await evaluate("document.querySelector('[data-ref-batch][data-state=done]')?.checkVisibility() && document.querySelector('[data-ref-batch] .studio-ref-chip[data-state=done]')"));
+    await evaluate("document.querySelector('[data-ref-batch] [data-batch-dismiss]').click()");
+    assert.equal(await evaluate("document.querySelector('[data-ref-batch]').hidden"), true);
     directorProject.slots.push({...scriptRef, name:'空槽位', script:1, asset:null});
     await evaluate(`(() => {
       const original = window.fetch;
@@ -2274,8 +2290,16 @@ async function main() {
     // Closing the picker returns to the 参考图 step of the script.
     await until("location.hash === '#mv-studio/script_fixture/refs?v=1' && document.querySelector('.studio-prep-refs .v2-slot-list')");
     await evaluate("releasePicker()");
-    // An empty slot offers generation and library picking right on its card.
+    // An empty slot offers generation and library picking right on its card without overlapping caption or brief.
     await until("document.querySelector('.v2-slot-card.is-empty .v2-slot-quick [data-op=generate]')");
+    assert.equal(await evaluate(`(() => {
+      const card = document.querySelector('.v2-slot-card.is-empty');
+      const quick = card.querySelector('.v2-slot-quick').getBoundingClientRect();
+      const label = card.querySelector('.v2-slot-label').getBoundingClientRect();
+      const brief = card.querySelector('.v2-slot-brief')?.getBoundingClientRect();
+      const box = card.getBoundingClientRect();
+      return quick.bottom <= label.top + 1 && (!brief || quick.bottom <= brief.top + 1) && quick.bottom <= box.bottom + 1;
+    })()`), true);
     await evaluate("document.querySelector('.v2-slot-card.is-empty .v2-slot-quick [data-op=generate]').click()");
     await until("document.querySelector('#ref-form[open] #generate')");
     await evaluate("document.querySelector('#ref-form').close()");
@@ -2324,6 +2348,17 @@ async function main() {
     directorProject.scripts.push({text:'第二版剧本'});
     directorProject.slots.push({...scriptRef, name:'另一角色', script:1, asset:directorProject.slots[0].asset},
       {...scriptRef, script:2, asset:{id:'missing', name:'缺图', missing:true}});
+    // Enlarged reference view supports prev/next icon buttons (skipping empty slots) and ArrowLeft/ArrowRight keys.
+    await evaluate("location.hash='mv-studio/script_fixture/refs/1?v=1'");
+    await until("document.querySelector('.v2-ref-nav .v2-ref-counter')?.textContent === '1 / 2'");
+    assert.equal(await evaluate("document.querySelector('.v2-ref-pager [data-ref-prev]').disabled"), true);
+    assert.ok(await evaluate("document.querySelector('.v2-ref-pager [data-ref-next]').tagName === 'BUTTON' && !document.querySelector('.v2-ref-pager [data-ref-next]').disabled && !!document.querySelector('button.v2-ref-arrow.is-next')"));
+    await evaluate("document.querySelector('.v2-ref-pager [data-ref-next]').click()");
+    await until("location.hash.endsWith('/refs/3?v=1') && document.querySelector('.v2-ref-counter')?.textContent === '2 / 2'");
+    assert.equal(await evaluate("document.querySelector('.v2-ref-pager [data-ref-next]').disabled"), true);
+    assert.ok(await evaluate("!document.querySelector('.v2-ref-pager [data-ref-prev]').disabled && !!document.querySelector('button.v2-ref-arrow.is-prev')"));
+    await evaluate("document.dispatchEvent(new KeyboardEvent('keydown', {key:'ArrowLeft', bubbles:true}))");
+    await until("location.hash.endsWith('/refs/1?v=1') && document.querySelector('.v2-ref-counter')?.textContent === '1 / 2'");
     directorProject.boards = [{script:1, refs:[directorProject.slots[0]], clips:board.clips}];
     await evaluate("location.hash='mv-studio/script_fixture/board/1/1'");
     await until("document.querySelector('#mv2-video-workspace:not([hidden]) .mv-directory nav button')");
@@ -2481,6 +2516,10 @@ async function main() {
       const {sections, accents} = m.parseListening(['概述', '', '00:00–00:14｜低沉的男声独唱，钢琴单音。', '  约 00:08｜弦乐加入', '00:14–00:29｜鼓与贝斯切入'].join(String.fromCharCode(10)));
       return [sections.map(s => [s.start, s.end, s.label]), accents.map(a => a.time)];})`, true),
       [[[0, 14, '低沉的男声独唱'], [14, 29, '鼓与贝斯切入']], [8]]);
+    // With a song analysis its sections, not the listening notes', are the bands on the audio lane.
+    assert.deepEqual(await evaluate("[...document.querySelectorAll('.studio-tl-section')].map(b => b.textContent)"), ['主歌', '副歌']);
+    assert.deepEqual(await evaluate(`import('/static/mv2-music.js').then(m => m.songSections({sections:[{time_range:'0:00-0:02.52', part:'前奏', summary:'键盘'}, {time_range:'0:02.52 – 1:05', part:'主歌 1', summary:'雨'}]}).map(s => [s.start, s.end, s.label]))`, true),
+      [[0, 2.52, '前奏'], [2.52, 65, '主歌 1']]);
     // The "N 版" badge on a shot block opens that shot's versions; picking one shows it.
     await evaluate("document.querySelector('.mv-directory nav button .studio-take-count').click()");
     await until("document.querySelector('.studio-version-menu')?.matches(':popover-open')");

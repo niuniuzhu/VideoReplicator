@@ -391,6 +391,10 @@ class Store:
                             return existing
                 else:
                     self._require_available_clip(con, request, {role: True for role, *_ in frame_images if isinstance(role, int)})
+                    if "first_frame" not in request and all(role != "first_frame" for role, *_ in frame_images):
+                        planned = self._planned_first_frame(con, request)
+                        if planned:
+                            request["first_frame"] = planned
             elif kind in ("story", "rewrite", "asset"):
                 con.execute("BEGIN IMMEDIATE")
                 self._validate_story_job(con, kind, request)
@@ -436,6 +440,15 @@ class Store:
                 request.get("clip_index")) != (owner, version, index):
             raise KeyError("找不到此分镜的来源成片")
         return request
+
+    @staticmethod
+    def _planned_first_frame(con, request):
+        """The first frame made for the shot on the director desk's storyboard, used when a take names none."""
+        if "mv_record_id" not in request:
+            return None
+        row = con.execute("SELECT snapshot FROM mv_versions WHERE record_id=? AND number=?",
+                          (request["mv_record_id"], request["version"])).fetchone()
+        return get_clip(json.loads(row[0]), request["clip_index"]).get("first_frame") if row else None
 
     @staticmethod
     def _require_available_clip(con, request, picture_changes=None):

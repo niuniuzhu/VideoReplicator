@@ -444,6 +444,80 @@
         }
       }
     },
+    "/api/mv2/formats": {
+      "get": {
+        "operationId": "format_list_api_mv2_formats_get",
+        "parameters": [
+          {
+            "name": "x-videoreplicator",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "1",
+              "title": "X-Videoreplicator"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/mv2/fields": {
+      "get": {
+        "operationId": "field_list_api_mv2_fields_get",
+        "parameters": [
+          {
+            "name": "x-videoreplicator",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "1",
+              "title": "X-Videoreplicator"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/mv2/projects": {
       "get": {
         "operationId": "projects_api_mv2_projects_get",
@@ -1055,6 +1129,16 @@
             }
           },
           {
+            "name": "redo",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Redo"
+            }
+          },
+          {
             "name": "x-videoreplicator",
             "in": "header",
             "required": false,
@@ -1522,6 +1606,15 @@
             }
           },
           {
+            "name": "version",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Version"
+            }
+          },
+          {
             "name": "expected",
             "in": "query",
             "required": false,
@@ -1535,22 +1628,6 @@
                 }
               ],
               "title": "Expected"
-            }
-          },
-          {
-            "name": "version",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "integer"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Version"
             }
           },
           {
@@ -1574,163 +1651,6 @@
             }
           }
         },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/mv2/projects/{pid}/scripts/{version}/dependencies": {
-      "post": {
-        "operationId": "prepare_dependencies_api_mv2_projects__pid__scripts__version__dependencies_post",
-        "parameters": [
-          {
-            "name": "pid",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "format": "uuid",
-              "title": "Pid"
-            }
-          },
-          {
-            "name": "version",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "title": "Version"
-            }
-          },
-          {
-            "name": "expected",
-            "in": "query",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Expected"
-            }
-          },
-          {
-            "name": "x-videoreplicator",
-            "in": "header",
-            "required": false,
-            "schema": {
-              "type": "string",
-              "default": "1",
-              "title": "X-Videoreplicator"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/mv2/projects/{pid}/scripts/{version}/dependencies/{number}/{edge}/{source}": {
-      "put": {
-        "operationId": "confirm_dependency_api_mv2_projects__pid__scripts__version__dependencies__number___edge___source__put",
-        "parameters": [
-          {
-            "name": "pid",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "format": "uuid",
-              "title": "Pid"
-            }
-          },
-          {
-            "name": "version",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "title": "Version"
-            }
-          },
-          {
-            "name": "number",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "title": "Number"
-            }
-          },
-          {
-            "name": "edge",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "title": "Edge"
-            }
-          },
-          {
-            "name": "source",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "title": "Source"
-            }
-          },
-          {
-            "name": "expected",
-            "in": "query",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Expected"
-            }
-          },
-          {
-            "name": "x-videoreplicator",
-            "in": "header",
-            "required": false,
-            "schema": {
-              "type": "string",
-              "default": "1",
-              "title": "X-Videoreplicator"
-            }
-          }
-        ],
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -2604,6 +2524,153 @@
             }
           }
         },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/mv2/projects/{pid}/boards/{version}/shots/{number}/first-frame": {
+      "post": {
+        "operationId": "first_frame_api_mv2_projects__pid__boards__version__shots__number__first_frame_post",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "version",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Version"
+            }
+          },
+          {
+            "name": "number",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Number"
+            }
+          },
+          {
+            "name": "x-videoreplicator",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "1",
+              "title": "X-Videoreplicator"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FrameRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "remove_first_frame_api_mv2_projects__pid__boards__version__shots__number__first_frame_delete",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "version",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Version"
+            }
+          },
+          {
+            "name": "number",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Number"
+            }
+          },
+          {
+            "name": "expected",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Expected"
+            }
+          },
+          {
+            "name": "x-videoreplicator",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "1",
+              "title": "X-Videoreplicator"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -7461,59 +7528,6 @@
         "title": "CurrentLine",
         "description": "The version the director desk is working on at each level of the project tree."
       },
-      "Dependency": {
-        "properties": {
-          "sources": {
-            "items": {
-              "type": "integer"
-            },
-            "type": "array",
-            "maxItems": 9,
-            "minItems": 1,
-            "title": "Sources",
-            "description": "同一用途的候选清单编号，从1开始。明确时只有一个；有歧义才列多个供用户确认。"
-          },
-          "use": {
-            "type": "string",
-            "maxLength": 250,
-            "minLength": 1,
-            "title": "Use",
-            "description": "这张图中需要保持一致的具体特征"
-          }
-        },
-        "type": "object",
-        "required": [
-          "sources",
-          "use"
-        ],
-        "title": "Dependency"
-      },
-      "Direction": {
-        "properties": {
-          "title": {
-            "type": "string",
-            "minLength": 1,
-            "title": "Title"
-          },
-          "concept": {
-            "type": "string",
-            "minLength": 1,
-            "title": "Concept"
-          },
-          "visual_style": {
-            "type": "string",
-            "minLength": 1,
-            "title": "Visual Style"
-          }
-        },
-        "type": "object",
-        "required": [
-          "title",
-          "concept",
-          "visual_style"
-        ],
-        "title": "Direction"
-      },
       "DirectionIds": {
         "properties": {
           "ids": {
@@ -7547,6 +7561,29 @@
             "minimum": 1.0,
             "title": "Count",
             "default": 3
+          },
+          "format": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "performance",
+                  "group",
+                  "hybrid",
+                  "narrative",
+                  "session",
+                  "concert",
+                  "dance",
+                  "concept"
+                ]
+              },
+              {
+                "type": "string",
+                "const": "auto"
+              }
+            ],
+            "title": "Format",
+            "default": "auto"
           }
         },
         "type": "object",
@@ -7554,27 +7591,34 @@
       },
       "DraftRequest": {
         "properties": {
-          "instruction": {
-            "type": "string",
-            "maxLength": 20000,
-            "title": "Instruction",
-            "default": ""
-          },
           "direction_id": {
-            "anyOf": [
-              {
-                "type": "string",
-                "format": "uuid"
-              },
-              {
-                "type": "null"
-              }
-            ],
+            "type": "string",
+            "format": "uuid",
             "title": "Direction Id"
           }
         },
         "type": "object",
+        "required": [
+          "direction_id"
+        ],
         "title": "DraftRequest"
+      },
+      "FrameRequest": {
+        "properties": {
+          "ratio": {
+            "type": "string",
+            "enum": [
+              "16:9",
+              "9:16",
+              "1:1"
+            ],
+            "title": "Ratio",
+            "default": "16:9"
+          }
+        },
+        "type": "object",
+        "title": "FrameRequest",
+        "description": "The shape of a shot's first frame; with an adaptive video ratio it also sets the video's shape."
       },
       "HTTPValidationError": {
         "properties": {
@@ -8045,104 +8089,15 @@
               }
             ],
             "title": "Script"
+          },
+          "vary": {
+            "type": "boolean",
+            "title": "Vary",
+            "default": false
           }
         },
         "type": "object",
         "title": "PictureRequest"
-      },
-      "Reference": {
-        "properties": {
-          "dependencies": {
-            "anyOf": [
-              {
-                "items": {
-                  "$ref": "#/components/schemas/Dependency"
-                },
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Dependencies"
-          },
-          "subject_type": {
-            "anyOf": [
-              {
-                "type": "string",
-                "enum": [
-                  "人物",
-                  "人形虚构角色",
-                  "多人组合",
-                  "完整场景",
-                  "动物",
-                  "非人形虚构角色",
-                  "场景",
-                  "道具"
-                ]
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Subject Type"
-          },
-          "aspect_ratio": {
-            "anyOf": [
-              {
-                "type": "string",
-                "enum": [
-                  "16:9",
-                  "9:16",
-                  "1:1"
-                ]
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Aspect Ratio"
-          },
-          "layout": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Layout"
-          },
-          "category": {
-            "type": "string",
-            "enum": [
-              "角色",
-              "场景",
-              "道具"
-            ],
-            "title": "Category"
-          },
-          "name": {
-            "type": "string",
-            "maxLength": 255,
-            "minLength": 1,
-            "title": "Name"
-          },
-          "description": {
-            "type": "string",
-            "maxLength": 4000,
-            "minLength": 1,
-            "title": "Description"
-          }
-        },
-        "type": "object",
-        "required": [
-          "category",
-          "name",
-          "description"
-        ],
-        "title": "Reference"
       },
       "RewriteInput": {
         "properties": {
@@ -8189,148 +8144,33 @@
         ],
         "title": "SavedFrame"
       },
-      "ScriptDocument": {
+      "ScriptEdit": {
         "properties": {
-          "director": {
-            "$ref": "#/components/schemas/Direction"
-          },
-          "sections": {
-            "items": {
-              "$ref": "#/components/schemas/ScriptSection"
-            },
-            "type": "array",
-            "minItems": 1,
-            "title": "Sections"
-          },
-          "references": {
-            "items": {
-              "$ref": "#/components/schemas/Reference"
-            },
-            "type": "array",
-            "maxItems": 9,
-            "minItems": 1,
-            "title": "References"
+          "document": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Document"
           }
         },
         "type": "object",
         "required": [
-          "director",
-          "sections",
-          "references"
+          "document"
         ],
-        "title": "ScriptDocument"
-      },
-      "ScriptEdit": {
-        "properties": {
-          "document": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/ScriptDocument"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "text": {
-            "anyOf": [
-              {
-                "type": "string",
-                "maxLength": 20000,
-                "minLength": 1
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Text"
-          }
-        },
-        "type": "object",
         "title": "ScriptEdit"
       },
       "ScriptRequest": {
         "properties": {
-          "instruction": {
-            "type": "string",
-            "maxLength": 20000,
-            "title": "Instruction",
-            "default": ""
-          },
           "direction_id": {
-            "anyOf": [
-              {
-                "type": "string",
-                "format": "uuid"
-              },
-              {
-                "type": "null"
-              }
-            ],
+            "type": "string",
+            "format": "uuid",
             "title": "Direction Id"
-          },
-          "document": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/ScriptDocument"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "source": {
-            "anyOf": [
-              {
-                "type": "integer",
-                "minimum": 1.0
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Source"
-          },
-          "text": {
-            "anyOf": [
-              {
-                "type": "string",
-                "maxLength": 20000,
-                "minLength": 1
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Text"
-          }
-        },
-        "type": "object",
-        "title": "ScriptRequest"
-      },
-      "ScriptSection": {
-        "properties": {
-          "title": {
-            "type": "string",
-            "title": "Title",
-            "default": ""
-          },
-          "narrative": {
-            "type": "string",
-            "minLength": 1,
-            "title": "Narrative"
-          },
-          "time_range": {
-            "type": "string",
-            "title": "Time Range",
-            "default": ""
           }
         },
         "type": "object",
         "required": [
-          "narrative"
+          "direction_id"
         ],
-        "title": "ScriptSection"
+        "title": "ScriptRequest"
       },
       "ShotChoice": {
         "properties": {

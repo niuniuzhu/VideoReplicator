@@ -1,5 +1,6 @@
-// The timeline's audio lane, read as music: the song's sections and accents from the
-// listening notes ("00:14–00:29｜…", "约 00:26｜…") as bands and markers behind the waveform,
+// The timeline's audio lane, read as music: the song analysis's sections as bands (the listening
+// notes' own "00:14–00:29｜…" sections before there is an analysis) and the listening notes'
+// accents ("约 00:26｜…") as markers behind the waveform,
 // and detected beats as ticks along its foot. snap(t) pulls a time to the nearest of these,
 // a lyric line's edge or a cut between shots, within a few pixels; the caller skips it while Alt is held.
 import {readBeats} from "./mv2-wave.js";
@@ -10,6 +11,20 @@ const SNAP_PX = 7;
 // A cut between shots pulls hardest of all: a selection usually starts or ends on one.
 const WEIGHT = [0.9, 0.7, 1, 0.5];
 const seconds = (m, s) => Number(m) * 60 + Number(s);
+
+// "1:05" or "0:02.52" → seconds.
+export const clockSeconds = text => {
+  const [, m = 0, s] = String(text).match(/(?:(\d+):)?(\d+(?:\.\d+)?)/) || [];
+  return s === undefined ? NaN : seconds(m, s);
+};
+
+// The project's song analysis ({sections:[{time_range, part, summary}]}) as timed sections.
+export function songSections(song) {
+  return (song?.sections || []).map(s => {
+    const [from, to] = s.time_range.split(/\s*[–—−-]\s*/);
+    return {start: clockSeconds(from), end: clockSeconds(to), label: s.part, note: s.summary};
+  });
+}
 
 export function parseListening(text) {
   const sections = [], accents = [];
@@ -27,10 +42,11 @@ export function parseListening(text) {
   return {sections, accents};
 }
 
-export function mountMusic(desk, {songUrl, listening, lyrics = [], cuts = [], total}, signal) {
+export function mountMusic(desk, {songUrl, listening, song, lyrics = [], cuts = [], total}, signal) {
   const tracks = desk.querySelector(".mv-directory .studio-tl-tracks"), lane = tracks?.querySelector(".studio-tl-wave");
   if (!lane || !total) return {snap: () => null};
-  const {sections, accents} = parseListening(listening);
+  const heard = parseListening(listening), accents = heard.accents;
+  const sections = song?.sections?.length ? songSections(song) : heard.sections;
   const percent = t => Math.min(100, Math.max(0, t / total * 100)).toFixed(3) + "%";
   const layer = document.createElement("div");
   layer.className = "studio-tl-music";

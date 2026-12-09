@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>设计稿取景框</title>
+<!-- Shows shoot-split.html at an exact width: headless Chrome will not open a window narrower
+     than ~500 px, so phone screenshots go through this frame.
+     ?w=375&h=1460&page=board/3&q=t=24 -->
+<style>html, body { margin: 0; background: #0e0e10 } iframe { display: block; border: 0 }</style>
+</head>
+<body>
+<script>
+const q = new URLSearchParams(location.search);
+const frame = document.createElement("iframe");
+frame.width = q.get("w") || 375;
+frame.height = q.get("h") || 812;
+frame.src = "shoot-split.html?bare=1" + (q.get("q") ? "&" + q.get("q") : "") + "#" + (q.get("page") || "board/3");
+document.body.append(frame);
+</script>
+</body>
+</html>

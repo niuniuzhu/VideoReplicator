@@ -2,8 +2,10 @@ import {link} from "./mv2-forms.js";
 import {scriptSlots} from "./mv2-script.js";
 
 // The shooting page's material bin: the board version's shared reference images
-// (Picture 1…N) beside the timeline. Choosing one swaps the viewer and the
-// inspector to that material; choosing a shot swaps them back.
+// (Picture 1…N). It is the inspector's second tab (本镜 | 素材): most of the time only
+// the images the shot's prompt names matter, and those are listed on the 本镜 tab.
+// Choosing a material swaps the viewer and the inspector to it; choosing a shot swaps
+// them back.
 const typeOf = ref => [ref.subject_type || ref.category, ref.layout].filter(Boolean).join(" · ");
 
 export function picturesOf(clip) {
@@ -33,13 +35,24 @@ export function mountMaterials(desk, p, board, v, snapshot, {url}, signal) {
   const sentOf = clip => refs.filter((_, j) => !clip.excluded_images?.includes(j + 1)).length
     + picturesOf(clip).filter(n => !refs[n - 1]).length;
 
+  // 本镜 | 素材: the same two tabs head each shot's inspector and the bin that covers it.
+  const tabs = here => `<div class="studio-insp-tabs" role="tablist" aria-label="检视器">${[["shot", "本镜"], ["bin", "素材 · " + refs.length]].map(([key, label]) =>
+    `<button type="button" role="tab" data-insp-tab="${key}" aria-selected="${key === here}">${label}</button>`).join("")}</div>`;
+  const setTab = (key, focus) => {
+    if (key === "bin") desk.dataset.inspector = "bin"; else delete desk.dataset.inspector;
+    // The shot panel's own tabs stay in view on a phone, where the bin opens below them.
+    desk.querySelectorAll("#mv-output .studio-insp-tabs [data-insp-tab]").forEach(tab => tab.setAttribute("aria-selected", String(tab.dataset.inspTab === key)));
+    if (!focus) return;
+    const scope = key === "bin" ? bin : desk.querySelector("#mv-output > article:not([hidden]) .studio-shot-panel");
+    scope?.querySelector(`[data-insp-tab="${key}"]`)?.focus({preventScroll: true});
+  };
   desk.querySelector(":scope > .studio-bin")?.remove();
   desk.querySelector(":scope > .studio-material")?.remove();
   const bin = document.createElement("aside");
   bin.className = "studio-bin";
   bin.setAttribute("aria-label", "分镜 V" + v + " 素材");
   const needs = p.scripts[board.script - 1]?.document?.references?.length;
-  bin.innerHTML = `<header><h2>素材</h2><span>${refs.length}</span>
+  bin.innerHTML = `<header>${tabs("bin")}
       <button type="button" class="icon-button" popovertarget="studio-bin-menu" aria-label="素材操作" title="素材操作"><svg aria-hidden="true"><use href="#i-more"/></svg></button></header>
     <div id="studio-bin-menu" popover class="studio-bin-menu">
       ${link(url("refs?v=" + board.script), "参考图")}${link(url("storyboard/" + v + "?cut=1"), "重新切镜")}${needs ? link(url("refs?v=" + board.script + "&filter=needs"), "按剧本补图") : ""}</div>
@@ -77,16 +90,21 @@ export function mountMaterials(desk, p, board, v, snapshot, {url}, signal) {
       const clip = clips[i];
       const panel = card.querySelector(".studio-shot-panel");
       if (!clip || !panel) return;
+      if (!panel.querySelector(":scope > .studio-insp-tabs")) panel.insertAdjacentHTML("afterbegin", tabs(desk.dataset.inspector === "bin" ? "bin" : "shot"));
       let section = panel.querySelector(".studio-shot-materials");
       const numbers = picturesOf(clip);
       const sent = sentOf(clip);
-      const signature = numbers.join() + "/" + sent;
+      const frame = clip.first_frame?.planned ? clip.first_frame : null;
+      const signature = numbers.join() + "/" + sent + "/" + (frame?.url || "");
       if (section?.dataset.signature === signature) return;
       section?.remove();
       section = document.createElement("section");
       section.className = "studio-shot-materials";
       section.dataset.signature = signature;
-      section.innerHTML = `<h4>提示词点名 · ${numbers.length} 张</h4>
+      // A first frame drawn on the storyboard is where this shot's videos start.
+      section.innerHTML = `${frame ? `<h4>首帧</h4><div class="studio-shot-first"><img alt="镜 ${shotNumber(i)} 首帧" src="${esc(frame.url)}">
+        <p class="muted">生成视频从这张画面开始。<a href="${esc(url("storyboard/" + v))}">在分镜页更换或不用</a></p></div>` : ""}
+        <h4>提示词点名 · ${numbers.length} 张</h4>
         <p class="muted">生成时发送 ${sent} 张参考图${sent > numbers.length ? "，没点名的 " + (sent - numbers.length) + " 张也会一起发给模型" : ""}。</p><div>${numbers.map(n => {
         const thumb = `<span class="studio-bin-thumb"><img alt="" data-shot-material="${i}/${n}"><b>${n}</b></span>`;
         if (!refs[n - 1]) return `<span class="studio-shot-extra" title="图 ${n} 是本镜专用参考图，在镜头编辑器中管理">${thumb}<span>本镜专用 · 图 ${n}</span></span>`;
@@ -246,9 +264,16 @@ export function mountMaterials(desk, p, board, v, snapshot, {url}, signal) {
   }
   const prompts = new MutationObserver(() => { linkPrompts(); bindLegends(); });
   prompts.observe(desk.querySelector("#mv-output"), {subtree: true, childList: true});
-  signal.addEventListener("abort", () => { prompts.disconnect(); legendObservers.forEach(o => o.disconnect()); });
+  signal.addEventListener("abort", () => {
+    prompts.disconnect();
+    legendObservers.forEach(o => o.disconnect());
+    delete desk.dataset.inspector;
+    desk.querySelectorAll("#mv-output .studio-insp-tabs").forEach(tabs => tabs.remove());
+  });
 
   desk.addEventListener("click", event => {
+    const tab = event.target.closest("[data-insp-tab]");
+    if (tab && desk.contains(tab)) { setTab(tab.dataset.inspTab, true); return; }
     const target = event.target.closest("button[data-material],[data-material-back],[data-material-shot],[data-material-replace],[data-material-version],[data-material-restore],.mv-directory nav button");
     if (!target || !desk.contains(target)) return;
     if (target.matches(".mv-directory nav button")) closeMaterial(false);

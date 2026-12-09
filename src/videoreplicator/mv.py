@@ -479,8 +479,12 @@ def generate_mv_prompt(config, request, *, call_folder=None, planning_range=None
         accents = sorted(i / 10 for _, i in sorted(rises, reverse=True)[:max(12, round(request.duration / 2))])
         start, end = planning_range or (0, request.duration)
         brief = {"duration_seconds": request.duration, "max_shot_seconds": request.max_shot,
-                 "plan_from": start, "plan_until": end, "direction": request.instruction,
-                 "lyrics": "\n".join(lyrics), "lyric_ranges": timed_lyrics, "accent_times_seconds": accents}
+                 "plan_from": start, "plan_until": end, "lyric_ranges": timed_lyrics, "accent_times_seconds": accents}
+        # Timed lyrics carry the same words; the plain text goes only when there are no ranges.
+        if not timed_lyrics:
+            brief["lyrics"] = "\n".join(lyrics)
+        if request.instruction.strip():
+            brief["direction"] = request.instruction
         if script_brief:
             brief["script"] = script_brief
         if reference_bindings:
@@ -564,8 +568,9 @@ def generate_from_brief(config, request, brief, folder, *, call_folder=None, lis
             return revised, prepare_plan(revised)
 
         _, (plan, prepared) = stage("mv2-continuity", review_brief, ContinuityReview, apply_repairs)
-    writer_brief = {"planned_shots": prepared, "direction": request.instruction,
-                    "music_listening": brief.get("music_listening", "")}
+    writer_brief = {"planned_shots": prepared, "music_listening": brief.get("music_listening", "")}
+    if request.instruction.strip():
+        writer_brief["direction"] = request.instruction
     if script:
         writer_brief["script"] = {key: value for key, value in script.items() if key != "rules"}
     if "selected_references" in brief:

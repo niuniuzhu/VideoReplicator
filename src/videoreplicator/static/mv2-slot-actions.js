@@ -1,11 +1,15 @@
 import {bind, referenceFormat, submit} from "./mv2-forms.js";
-import {scriptSlots} from "./mv2-script.js";
+import {referenceSlot, scriptSlots} from "./mv2-script.js";
 import {enableSlotDrag} from "./mv2-slot-drag.js";
 
-export function pickSlot(slot, number, {current, post, slotRevision, go}, onClose) {
+export function pickSlot(slot, number, {current, post, slotRevision, go}, onClose, afterSave) {
   return AssetLibrary.pick("为槽位 " + number + " · " + slot.name + " 选择图片", async ([asset]) => {
     if (!current()) return;
-    await post("slots/" + number + slotRevision(), {asset:asset.id});
+    const updated = await post("slots/" + number + slotRevision(), {asset: asset.id});
+    if (afterSave) {
+      await afterSave(updated);
+      return;
+    }
     await go("refs");
   }, 1, slot.asset, undefined, onClose);
 }
@@ -52,12 +56,12 @@ function bindSorting(list, dialog, project, slots, {post, slotRevision, readProj
     await reload(latest);
     const status = root.querySelector("[data-sort-status]");
     if (status) status.textContent = message;
-    root.querySelector(`[data-number="${focusPosition}"] .v2-grip`)?.focus({preventScroll:true});
+    root.querySelector(`[data-number="${focusPosition}"] .v2-grip`)?.focus({preventScroll: true});
   }
   enableSlotDrag(list, move);
   return function choosePosition(number) {
     const positions = slots.map((_, i) =>
-      `<option value="${i+1}" ${i+1 === number ? "selected" : ""}>${i+1}</option>`).join("");
+      `<option value="${i + 1}" ${i + 1 === number ? "selected" : ""}>${i + 1}</option>`).join("");
     showForm(dialog, "移动槽位 " + number, `<form id="move-slot"><label>移到第几个位置<select name="position">${positions}</select></label>${submit("确定移动")}</form>`, async fields => {
       dialog.close();
       await move(number, Number(fields.get("position")));
@@ -65,46 +69,138 @@ function bindSorting(list, dialog, project, slots, {post, slotRevision, readProj
   };
 }
 
-function bindImageChanges(file, dialog, {post, slotRevision, go, ver}) {
+function bindImageChanges(file, dialog, project, slots, page, {syncNeeds, references = [], graph} = {}) {
+  const {post, slotRevision, go, ver, referenceProgress, referenceBatch, setReferenceBatch} = page;
   const drafts = new Map();
-  let uploadCard;
-  async function replace(card, buildBody, progress) {
-    const status = card.querySelector("[role=status]");
-    const buttons = card.querySelectorAll(".v2-slot-more, .v2-empty-slot");
-    status.hidden = false;
-    status.textContent = progress;
-    for (const button of buttons) button.disabled = true;
+  let uploadTarget = null;
+
+  function triggerDownstreamSync(refIndex, updatedProject) {
+    if (refIndex < 0 || !graph || !syncNeeds) return;
+    const latestSlots = scriptSlots(updatedProject || project, ver);
+    const downstream = [...graph.descendants(refIndex)].filter(d => referenceSlot(latestSlots, references[d], d + 1).hasImage);
+    if (!downstream.length) return;
+    void syncNeeds.startBatch(downstream, {
+      mode: "sync",
+      reason: `「${references[refIndex].name}」已更换新图，以下依赖它的参考图需要同步重生成。`
+    });
+  }
+
+  async function replace(number, slot, buildBody, progress, state = "running", refIndex = -1) {
+    if (referenceProgress) {
+      referenceProgress(project.id, ver, number, slot.name, progress, undefined, state);
+      try {
+        const updated = await post("slots/" + number + slotRevision(), await buildBody());
+        project.updated = updated.updated;
+        const batch = referenceBatch?.();
+        const item = batch?.items.find(row => row.slotNumber === number || (slot.reference && row.refIndex === slot.reference - 1));
+        if (batch && item && item.state !== "done") {
+          item.state = "done";
+          item.slotNumber = number;
+          item.error = "";
+          item.message = (state === "saving" ? "已上传 · 槽位 " : "已生成 · 槽位 ") + number;
+          setReferenceBatch?.(batch, updated);
+        }
+        referenceProgress(project.id, ver, number, slot.name, "", updated);
+        if (state === "saving" && refIndex >= 0) triggerDownstreamSync(refIndex, updated);
+      } catch (error) {
+        referenceProgress(project.id, ver, number, slot.name, error.message, undefined, "failed");
+      }
+      return;
+    }
     try {
-      await post("slots/" + card.dataset.number + slotRevision(), await buildBody());
+      const updated = await post("slots/" + number + slotRevision(), await buildBody());
+      if (state === "saving" && refIndex >= 0) triggerDownstreamSync(refIndex, updated);
       await go("refs");
     } catch (error) {
-      status.textContent = error.message;
-    } finally {
-      for (const button of buttons) button.disabled = false;
+      notice(error.message, true);
     }
   }
+
   file.onchange = () => {
     const selected = file.files[0];
-    if (selected && uploadCard) void replace(uploadCard, async () => ({
-      upload: {name:selected.name, data:await readFileDataURL(selected)}
-    }), "正在上传…");
+    if (!selected || !uploadTarget) return;
+    const {number, slot, refIndex} = uploadTarget;
+    if (number && slot) {
+      void replace(number, slot, async () => ({
+        upload: {name: selected.name, data: await readFileDataURL(selected)}
+      }), "正在上传…", "saving", refIndex);
+    } else if (refIndex >= 0 && syncNeeds?.saveForRef) {
+      void (async () => {
+        try {
+          await syncNeeds.saveForRef(refIndex, {
+            upload: {name: selected.name, data: await readFileDataURL(selected)}
+          }, "正在上传…");
+        } catch (error) {
+          notice(error.message, true);
+        }
+      })();
+    }
   };
+
   return {
-    upload(card) {
-      uploadCard = card;
+    upload(number, slot, refIndex) {
+      uploadTarget = {number, slot, refIndex};
       file.value = "";
       file.click();
     },
-    generate(card, slot) {
-      const number = Number(card.dataset.number);
-      const draft = drafts.get(number) ?? slot.description ?? (slot.asset?.source === "生成" ? slot.asset.instruction : "") ?? "";
-      const html = `<form id="generate">${referenceFormat(slot)}
-        <label>槽位描述（原文用于生图）<textarea required name="instruction" maxlength="4000">${esc(draft)}</textarea></label>${submit("开始生图")}</form>`;
-      showForm(dialog, "为槽位 " + number + " · " + slot.name + " 生成图片", html, async fields => {
+    library(number, slot, refIndex) {
+      if (number && slot) {
+        return pickSlot(slot, number, page, undefined, async updated => {
+          project.updated = updated.updated;
+          referenceProgress?.(project.id, ver, number, slot.name, "", updated);
+          if (refIndex >= 0) triggerDownstreamSync(refIndex, updated);
+        });
+      }
+      if (refIndex >= 0 && syncNeeds?.saveForRef) {
+        const ref = references[refIndex];
+        return AssetLibrary.pick("为「" + ref.name + "」选择参考图", async ([asset]) => {
+          if (!page.current()) return;
+          try {
+            await syncNeeds.saveForRef(refIndex, {asset: asset.id}, "正在保存图片…");
+          } catch (error) {
+            notice(error.message, true);
+          }
+        }, 1);
+      }
+    },
+    generate(number, slot, refIndex) {
+      const ref = refIndex >= 0 ? references[refIndex] : null;
+      const key = number ? "s-" + number : "r-" + refIndex;
+      const targetName = slot?.name || ref?.name || "";
+      const draft = drafts.get(key) ?? slot?.description ?? ref?.description ?? (slot?.asset?.source === "生成" ? slot.asset.instruction : "") ?? "";
+      const hasImage = Boolean(slot?.asset && !slot.asset.missing);
+      const downstream = refIndex >= 0 && graph ? graph.cascadeIndices([refIndex]).filter(idx => idx !== refIndex) : [];
+      const missingUp = refIndex >= 0 && graph && !hasImage
+        ? graph.prereqIndices([refIndex], slots, referenceSlot).filter(idx => idx !== refIndex)
+        : [];
+      const cascadeNote = hasImage && downstream.length
+        ? `<p class="v2-cascade-hint">重做此图后，将按依赖顺序自动联动重生成：<strong>${esc(downstream.map(i => references[i].name).join(" → "))}</strong>（旧图保留在资产库）。</p>`
+        : !hasImage && missingUp.length
+          ? `<p class="v2-cascade-hint">生成此图前，将先按顺序生成上游参考图：<strong>${esc(missingUp.map(i => references[i].name).join(" → "))}</strong>。</p>`
+          : "";
+      const submitLabel = hasImage && downstream.length
+        ? `开始联动重做（${downstream.length + 1} 张）`
+        : !hasImage && missingUp.length
+          ? `按顺序生成（${missingUp.length + 1} 张）`
+          : "开始生图";
+      const varyOption = hasImage
+        ? `<label class="v2-confirm-check"><input type="checkbox" name="vary" value="1"><span>换造型/款式重抽（保持方案基调，自动变换长相、穿搭或款式）</span></label>`
+        : "";
+      const html = `<form id="generate">${referenceFormat(slot || ref || {})}${cascadeNote}
+        <label>槽位描述（原文用于生图）<textarea required name="instruction" maxlength="4000">${esc(draft)}</textarea></label>${varyOption}${submit(submitLabel)}</form>`;
+      const heading = number ? `为槽位 ${number} · ${targetName} 生成图片` : `为「${targetName}」生成参考图`;
+      showForm(dialog, heading, html, async fields => {
         const instruction = fields.get("instruction");
-        drafts.set(number, instruction);
+        const vary = fields.get("vary") === "1";
+        drafts.set(key, instruction);
         dialog.close();
-        await replace(card, () => ({script:ver || null, instruction}), "正在生图…");
+        if (refIndex >= 0 && syncNeeds && (downstream.length || missingUp.length || !number)) {
+          const mode = hasImage ? "cascade" : "prereq";
+          const fn = mode === "cascade" ? syncNeeds.startCascade : syncNeeds.startPrereq;
+          await fn([refIndex], {skipConfirm: true, vary, instructionOverride: {[refIndex]: instruction}});
+          return;
+        }
+        await replace(number, slot, () => ({script: ver || null, instruction, ...(vary ? {vary: true} : {})}), vary ? "正在换造型重抽…" : "正在生成参考图…", "running", refIndex);
       });
     }
   };
@@ -118,7 +214,7 @@ function confirmRemoval(deleting, number, slot, {post, slotRevision, go}) {
       if (deleting) await post("slots/" + number + slotRevision(), undefined, "DELETE");
       else await post("slots/" + number + "/remove/" + slot.asset.id + slotRevision(), {});
       await go("refs");
-      return {message:deleting ? "槽位已删除" : "图片已移除"};
+      return {message: deleting ? "槽位已删除" : "图片已移除"};
     }, deleting ? "删除槽位" : "确认移除");
 }
 
@@ -130,32 +226,44 @@ function positionMenu(event) {
   menu.style.top = (rect.bottom + menu.offsetHeight < innerHeight ? rect.bottom : Math.max(4, rect.top - menu.offsetHeight)) + "px";
 }
 
-export function bindSlotActions(view, project, slots, page) {
+export function bindSlotActions(view, project, slots, page, extras = {}) {
   const dialog = view.querySelector("#ref-form");
+  const board = view.querySelector("[data-ref-board]") || view.querySelector(".v2-slot-list");
   const list = view.querySelector(".v2-slot-list");
-  const choosePosition = bindSorting(list, dialog, project, slots, page);
-  const images = bindImageChanges(view.querySelector("#ref-file"), dialog, page);
+  const choosePosition = list ? bindSorting(list, dialog, project, slots, page) : null;
+  const images = bindImageChanges(view.querySelector("#ref-file"), dialog, project, slots, page, extras);
   dialog.querySelector("button").onclick = () => dialog.close();
   const add = view.querySelector("#empty-slot");
   if (add) add.onclick = () => addSlot(dialog, view.parentElement, page);
-  list.addEventListener("toggle", positionMenu, true);
-  list.onclick = event => {
-    const button = event.target.closest("button");
-    const card = button?.closest(".v2-slot-card");
-    if (!card || button.disabled) return;
-    const number = Number(card.dataset.number);
-    const slot = slots[number - 1];
-    if (button.matches(".v2-grip") && event.detail === 0) return choosePosition(number);
-    if (button.matches("[data-repair]")) return pickSlot(slot, number, page);
-    const op = button.dataset.op;
-    if (!op) return;
-    button.closest("[popover]")?.hidePopover();
-    switch (op) {
-      case "move": return choosePosition(number);
-      case "library": return pickSlot(slot, number, page);
-      case "upload": return images.upload(card);
-      case "generate": return images.generate(card, slot);
-      case "remove": case "delete": return confirmRemoval(op === "delete", number, slot, page);
-    }
-  };
+  if (board) {
+    board.addEventListener("toggle", positionMenu, true);
+    board.onclick = event => {
+      const jump = event.target.closest("[data-jump-ref]");
+      if (jump) {
+        event.preventDefault();
+        extras.focusRef?.(Number(jump.dataset.jumpRef));
+        return;
+      }
+      const button = event.target.closest("button");
+      const card = button?.closest(".v2-slot-card");
+      if (!card || button.disabled) return;
+      if (["running", "queued"].includes(card.dataset.slotState) || page.referenceBatch?.()?.active) return;
+      const number = card.dataset.number ? Number(card.dataset.number) : 0;
+      const refIndex = card.dataset.refIndex !== undefined && card.dataset.refIndex !== "" ? Number(card.dataset.refIndex) : -1;
+      const slot = number ? slots[number - 1] : null;
+      if (!slot && refIndex < 0) return;
+      if (button.matches(".v2-grip") && event.detail === 0 && number && choosePosition) return choosePosition(number);
+      if (button.matches("[data-repair]") && number && slot) return images.library(number, slot, refIndex);
+      const op = button.dataset.op;
+      if (!op) return;
+      button.closest("[popover]")?.hidePopover();
+      switch (op) {
+        case "move": return number && choosePosition ? choosePosition(number) : undefined;
+        case "library": return images.library(number, slot, refIndex);
+        case "upload": return images.upload(number, slot, refIndex);
+        case "generate": return images.generate(number, slot, refIndex);
+        case "remove": case "delete": return number && slot ? confirmRemoval(op === "delete", number, slot, page) : undefined;
+      }
+    };
+  }
 }

@@ -49,10 +49,29 @@ export async function showSharedImage(v, number, container, {post, current}){
   container.querySelector("img").src=record.snapshot.images[number-1].url;
 }
 async function showBoardReference(view, board, v, number, page) {
-  const {url} = page;
+  const {url, go, current} = page;
   const ref = board.refs[number - 1];
+  const prev = number > 1 ? number - 1 : 0;
+  const next = number < board.refs.length ? number + 1 : 0;
+  const pager = board.refs.length > 1 ? `<nav class="v2-ref-pager" aria-label="切换参考图">
+    <button type="button" class="icon-button" data-ref-prev ${prev ? 'title="上一张（←）" aria-label="上一张"' : 'title="已是第一张" aria-label="上一张" disabled'}><svg aria-hidden="true"><use href="#i-prev"/></svg></button>
+    <span class="v2-ref-counter">${number} / ${board.refs.length}</span>
+    <button type="button" class="icon-button" data-ref-next ${next ? 'title="下一张（→）" aria-label="下一张"' : 'title="已是最后一张" aria-label="下一张" disabled'}><svg aria-hidden="true"><use href="#i-next"/></svg></button>
+  </nav>` : "";
   const uses=board.clips.flatMap((clip,i)=>clip.picture===number?[link(url("board/"+v+"/"+(i+1)),"镜头 "+(i+1)+" · "+time(clip.start))]:[]);
-  view.innerHTML=`<header class="v2-ref-heading"><h2>${esc(ref.name)}</h2>${link(url("board/"+v),"返回分镜 V"+v)}</header><p>分镜 V${v} · 生成时使用的参考图 · 槽位 ${ref.number}</p><figure>${img(ref.asset)}<figcaption>${selectedImageCaption(ref)}</figcaption></figure><h3>引用镜头</h3><div class="v2-tools">${uses.join("")||"本版没有镜头引用"}</div>`;
+  view.innerHTML=`<div class="v2-ref-nav">${link(url("board/"+v),"‹ 返回分镜 V"+v)}${pager}</div><header class="v2-ref-heading"><h2>${esc(ref.name)}</h2></header><p>分镜 V${v} · 生成时使用的参考图 · 槽位 ${ref.number}</p><figure>${img(ref.asset)}<figcaption>${selectedImageCaption(ref)}</figcaption></figure><h3>引用镜头</h3><div class="v2-tools">${uses.join("")||"本版没有镜头引用"}</div>`;
+  if (board.refs.length > 1) {
+    if (prev) view.querySelectorAll("[data-ref-prev]").forEach(btn => btn.onclick = () => go("board/"+v+"/ref/"+prev));
+    if (next) view.querySelectorAll("[data-ref-next]").forEach(btn => btn.onclick = () => go("board/"+v+"/ref/"+next));
+    const onKey = event => {
+      if (!view.isConnected || !current()) { document.removeEventListener("keydown", onKey); return; }
+      if (event.ctrlKey || event.metaKey || event.altKey || document.querySelector("dialog[open]")) return;
+      if (event.target.closest?.("input, textarea, select, [contenteditable]")) return;
+      if (event.key === "ArrowLeft" && prev) { event.preventDefault(); go("board/"+v+"/ref/"+prev); }
+      else if (event.key === "ArrowRight" && next) { event.preventDefault(); go("board/"+v+"/ref/"+next); }
+    };
+    document.addEventListener("keydown", onKey);
+  }
   const panel=document.createElement("section");
   view.querySelector("header").after(panel);
   await showSharedImage(v, number, panel, page);
@@ -150,11 +169,11 @@ export async function renderBoard(view, p, page, {step, v, ver, referenceNumber,
     const total=Math.max(p.song?.duration || 0, record.snapshot.clips.at(-1)?.end || 0);
     music=mountMusic(desk, {songUrl:p.song ? "/api/mv2/projects/"+p.id+"/audio" : "", total, lyrics:p.lyric_ranges || [],
       cuts:record.snapshot.clips.slice(0, -1).map(clip => clip.end),
-      listening:record.snapshot.music_listening?.text || record.snapshot.listening || ""}, mounted.signal);
+      listening:record.snapshot.music_listening?.text || record.snapshot.listening || "", song:p.song_structure}, mounted.signal);
     if(step==="review"){
       delivery=mountDelivery(desk, p, v, record.snapshot, page, mounted.signal, () => program?.refresh());
       program=mountProgram(desk, {clips:record.snapshot.clips, total:Math.max(p.song?.duration || 0, record.snapshot.clips.at(-1)?.end || 0),
-        hasSong:!!p.song, initialShot, onShot:i => onSelect(v, i)}, delivery, mounted.signal);
+        hasSong:!!p.song, initialShot, onShot:i => onSelect(v, i), lyrics:p.lyric_ranges || []}, delivery, mounted.signal);
     }else{
       materials=mountMaterials(desk, p, board, v, record.snapshot, page, mounted.signal);
       materials.shot(shot);

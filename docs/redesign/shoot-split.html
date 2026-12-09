@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>拍摄 / 成片布局拉开 · 设计稿</title>
+<!-- Serve the repository root over HTTP (launch.json「design-root」, port 8791) and open
+     /docs/redesign/shoot-split.html. The app's own stylesheets give the shell, step bar and
+     buttons exactly as they ship; shoot-split.css adds only the two step layouts. -->
+<link rel="stylesheet" href="../../src/videoreplicator/static/tokens.css">
+<link rel="stylesheet" href="../../src/videoreplicator/static/style.css">
+<link rel="stylesheet" href="../../src/videoreplicator/static/mv2.css">
+<link rel="stylesheet" href="shoot-split.css">
+</head>
+<body>
+<div class="app-shell" id="app-shell">
+  <div class="app-main">
+    <main id="main" tabindex="-1">
+      <section id="mv2-view" class="studio-project" aria-label="MV 导演台"><div id="mv2-content"></div></section>
+    </main>
+  </div>
+</div>
+<aside class="proto-bar" aria-label="设计稿控制">
+  <b>设计稿</b>
+  <span class="proto-seg" role="group" aria-label="页面"><a href="#board/3" data-page="board">拍摄</a><a href="#review" data-page="review">成片</a></span>
+  <label>拍摄进度
+    <select id="scenario">
+      <option value="shooting">拍摄中 · 3 / 7 镜有成片</option>
+      <option value="fresh">刚切完镜 · 还没拍</option>
+      <option value="all">全部成片</option>
+    </select>
+  </label>
+  <label><input type="checkbox" id="marks"> 标注设计意图</label>
+  <button type="button" popovertarget="proto-rules">两页怎么分</button>
+  <button type="button" id="theme">浅色 / 深色</button>
+  <span class="proto-note">镜头、参考图、歌词来自「该怎么写我」；成片画面用参考图示意。</span>
+</aside>
+<div id="proto-rules" class="proto-rules" popover>
+  <header><h2>拍摄与成片的布局为什么不一样</h2><button type="button" class="secondary" popovertarget="proto-rules" popovertargetaction="hide">关闭</button></header>
+  <p class="muted">拍摄是<b>剪辑台</b>：盯着一镜，在几个版本里挑；成片是<b>放映室</b>：从头看到尾，然后交付。</p>
+  <table>
+    <thead><tr><th scope="col"></th><th scope="col">拍摄 · 剪辑台</th><th scope="col">成片 · 放映室</th></tr></thead>
+    <tbody>
+      <tr><th scope="row">骨架</th><td>版本栏 ｜ 预览 ｜ 检视器，下方整宽多轨时间线</td><td>放映窗 ｜ 交付栏（通高），没有多轨时间线</td></tr>
+      <tr><th scope="row">左侧</th><td>本镜的版本，竖排大缩略图，设为成片、对比都在这里</td><td>—（放映窗占满）</td></tr>
+      <tr><th scope="row">时间线</th><td>镜头 / 歌词 / 音频三轨，选区、吸附、导出与重拍</td><td>放映窗下一条「全片条」：按时长排的成片缩略图，点哪儿播哪儿，标缺片和接点</td></tr>
+      <tr><th scope="row">歌词</th><td>时间线歌词轨，给选区吸附用</td><td>压在画面下方当字幕，边看边对词</td></tr>
+      <tr><th scope="row">素材栏</th><td>收进检视器「素材」页签</td><td>没有</td></tr>
+      <tr><th scope="row">主按钮</th><td>生成视频 / 再生成一版</td><td>合并导出全片</td></tr>
+    </tbody>
+  </table>
+</div>
+<script src="shoot-review-data.js"></script>
+<script src="shoot-split.js"></script>
+</body>
+</html>

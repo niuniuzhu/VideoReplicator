@@ -3,6 +3,7 @@ import {renderLyrics} from "./mv2-lyrics.js";
 import {bind, emptyStep, submit} from "./mv2-forms.js";
 import {missingReferenceIndices, renderScript, scriptSlots, startScriptWrite} from "./mv2-script.js";
 import {mountWave} from "./mv2-wave.js";
+import {clockSeconds, songSections} from "./mv2-music.js";
 import {leaveBoard, renderBoard, showSharedImage} from "./mv2-board.js";
 import {renderReferences} from "./mv2-refs.js";
 import {makeBoardForm} from "./mv2-board-form.js";
@@ -40,14 +41,36 @@ document.addEventListener("studio-seek", event => {
 let generation = 0;
 let queues;
 
-// A reference request outlives the script tab that started it.
+// A reference request (single or batch) outlives the view or filter that started it.
 const referenceStates = new Map();
+const referenceBatches = new Map();
 let receiveReferences;
-function referenceProgress(id, version, number, name, message, project) {
+function referenceProgress(id, version, number, name, message, project, state) {
   const key = [id, version, number].join("/");
-  if (message) referenceStates.set(key, {name, message});
+  if (message) referenceStates.set(key, {name, message, state: state || "running"});
   else referenceStates.delete(key);
   receiveReferences?.(id, version, project);
+}
+function referenceBatchUpdate(id, version, batch, project) {
+  const key = [id, version].join("/");
+  if (batch) referenceBatches.set(key, batch);
+  else referenceBatches.delete(key);
+  receiveReferences?.(id, version, project);
+}
+function readReferenceState(id, version, number) {
+  const direct = referenceStates.get([id, version, number].join("/"));
+  if (direct) return direct;
+  const batch = referenceBatches.get([id, version].join("/"));
+  if (!batch) return undefined;
+  const item = batch.items.find(row => row.slotNumber === number);
+  if (!item) return undefined;
+  if (item.state === "running") return {name: item.name, state: "running", message: item.message || "正在生成参考图…"};
+  if (item.state === "queued") {
+    const queuePosition = batch.items.filter(row => row.state === "queued").indexOf(item) + 1;
+    return {name: item.name, state: "queued", queuePosition, message: queuePosition ? `排队中 · 第 ${queuePosition} 位` : "排队中"};
+  }
+  if (item.state === "failed") return {name: item.name, state: "failed", message: item.error || item.message || "生成失败"};
+  return undefined;
 }
 
 function leaveProjectPage() {
@@ -83,6 +106,18 @@ async function api(path,body,method = body === undefined ? "GET" : "POST") {
     throw Error(typeof error.detail === "string" ? error.detail : "请求失败，请检查输入并重试");
   }
   return response.json();
+}
+// The MV formats (个人演唱, 叙事…) a direction batch can be generated in; read once per page load.
+let formatsRequest;
+function loadFormats() {
+  formatsRequest ??= api("formats").catch(error => { formatsRequest = null; throw error; });
+  return formatsRequest;
+}
+// Labels of the script and 设定 fields, as the prompt files name them; read once per page load.
+let fieldsRequest;
+function loadFields() {
+  fieldsRequest ??= api("fields").catch(error => { fieldsRequest = null; throw error; });
+  return fieldsRequest;
 }
 // How many of the seven steps (STEPS) the project's saved stage has finished.
 // The stage text does not track reference images or shot videos, so a written
@@ -137,6 +172,18 @@ function parseListening(listening, duration) {
   }
   return {summary:summary.join("\n"), sections};
 }
+// The song analysis is the page's one segmentation. The listening report's timed notes
+// ("0:40｜鼓点进入") are kept by placing each in the analysis section it falls in.
+function analysisSections(song, listening, duration) {
+  const sections = songSections(song).map(s =>
+    ({start: s.start, end: Math.min(duration || Infinity, s.end), title: s.label, text: s.note, cues: []}));
+  for (const cue of parseListening(listening, duration).sections.flatMap(s => s.cues)) {
+    const at = clockSeconds(cue.label);
+    const home = sections.find((s, i) => at < s.end || i === sections.length - 1);
+    if (Number.isFinite(at) && home) home.cues.push(cue);
+  }
+  return sections;
+}
 function followTrack(view, update) {
   const listener = event => {
     if (!view.isConnected) { document.removeEventListener("studio-track-time", listener); return; }
@@ -174,32 +221,47 @@ function showAudio(view, p, {post, go, url, readProject, current}) {
   }
   const duration=p.song.duration;
   const needsLyrics=p.lyrics_ready===false;
-  const label=p.listening?"识别歌词":needsLyrics?"生成听感与歌词":"生成听感分析";
-  const pending=!p.listening || needsLyrics;
+  const labelFor=project=>!project.listening ? (Object.hasOwn(project,"lyrics") ? "生成听感分析" : "生成听感与歌词")
+    : !Object.hasOwn(project,"lyrics") ? "识别歌词" : "分析歌曲结构";
+  const label=labelFor(p);
+  const pending=!p.listening || needsLyrics || !p.song_structure;
+  // What the listen action is about to do, and roughly how long it takes.
+  const waitFor=project=>!project.listening ? "正在分析听感和歌词，听感约需 2–3 分钟…"
+    : !Object.hasOwn(project,"lyrics") ? "正在识别歌词…" : "正在分析歌曲结构，通常不到 1 分钟…";
   view.innerHTML=`<div class="studio-audio">
     <header class="studio-audio-hero">
       <div class="studio-song-title"><h2>${esc(p.song.name)}</h2><div class="studio-song-facts" data-facts></div><p class="studio-song-summary" data-summary hidden></p></div>
-      ${pending?`<div class="studio-song-actions"><form id="listen">${submit(label)}</form></div>`:""}
+      ${pending || p.listening?`<div class="studio-song-actions">${pending?`<form id="listen" data-pending="${waitFor(p)}">${submit(label)}</form>`:""}
+        ${p.listening?`<details class="studio-relisten"><summary>重新分析听感</summary>
+          <form id="relisten" data-pending="正在重新分析听感，约需 2–3 分钟，完成后会重新分析歌曲结构…">
+            <p>重新听整首歌，新的听感报告会替换现在的报告，歌曲分析也会按新报告重做；分析失败时保留原报告。已生成的方案和剧本不受影响。</p>
+            ${submit("确认重新分析")}</form></details>`:""}</div>`:""}
       <div class="studio-wave" data-wave></div>
     </header>
+    <section class="studio-song-reading" aria-label="歌曲分析与听感报告" data-reading hidden></section>
     <section class="studio-structure" aria-label="段落、听感与歌词"></section></div>`;
   const wave=mountWave(view.querySelector("[data-wave]"), "/api/mv2/projects/"+p.id+"/audio", duration, seconds => { track.currentTime = seconds; });
   let board=view.querySelector(".studio-structure");
   let shown="";
   function renderBoard(project){
     const hasLyrics=Object.hasOwn(project,"lyrics");
-    const signature=[!!project.listening, hasLyrics].join();
+    const signature=[!!project.listening, hasLyrics, !!project.song_structure].join();
     if(signature===shown)return;
     shown=signature;
-    const {summary, sections}=parseListening(project.listening, duration);
+    renderReading(project, hasLyrics);
+    const song=project.song_structure;
+    const heard=parseListening(project.listening, duration);
+    const sections=song ? analysisSections(song, project.listening, duration) : heard.sections;
     const lines=project.lyric_ranges?.filter(row=>row.text).length;
     view.querySelector("[data-facts]").innerHTML=[`<span>${time(duration)}</span>`,
-      `<span class="badge ${project.listening?"succeeded":""}">${project.listening?"听感已分析 · "+sections.length+" 段":"尚未分析听感"}</span>`,
-      `<span class="badge ${hasLyrics?"succeeded":""}">${hasLyrics?(lines?"歌词 "+lines+" 句":"未识别到歌词"):"尚未识别歌词"}</span>`].join("");
+      `<span class="badge ${project.listening?"succeeded":""}">${project.listening?(song?"听感已分析":"听感已分析 · "+sections.length+" 段"):"尚未分析听感"}</span>`,
+      `<span class="badge ${hasLyrics?"succeeded":""}">${hasLyrics?(lines?"歌词 "+lines+" 句":"未识别到歌词"):"尚未识别歌词"}</span>`,
+      ...(song?[`<span class="badge succeeded">歌曲分析 · ${sections.length} 段</span>`]:[])].join("");
+    // With an analysis its reading of the song heads the page; before that, the listening summary does.
     const summaryEl=view.querySelector("[data-summary]");
-    summaryEl.hidden=!summary;
-    summaryEl.innerHTML=timeLinks(summary);
-    for(const s of sections){
+    summaryEl.hidden=!(song ? song.interpretation : heard.summary);
+    summaryEl.innerHTML=song ? `<b>全曲解读</b>${esc(song.interpretation)}` : timeLinks(heard.summary);
+    if(!song)for(const s of sections){
       const [first,...rest]=s.text.split("\n");
       if(rest.length && first.length<=24){ s.title=first; s.text=rest.join("\n"); }
     }
@@ -210,7 +272,7 @@ function showAudio(view, p, {post, go, url, readProject, current}) {
     const fresh=board.cloneNode(false);
     board.replaceWith(fresh);
     board=fresh;
-    board.innerHTML=`<div class="structure-head" aria-hidden="true"><span>段落</span><span>听感</span><span>歌词${hasLyrics?"":" · 尚未识别"}</span></div>`+rows.map((s,i)=>`
+    board.innerHTML=`<div class="structure-head" aria-hidden="true"><span>段落</span><span>${song?"内容":"听感"}</span><span>歌词${hasLyrics?"":" · 尚未识别"}</span></div>`+rows.map((s,i)=>`
       <article class="structure-row" data-start="${s.start}" data-end="${s.end}">
         <div class="structure-time"><b>${s.whole?"全曲":shotNumber(i)}</b>
           <button type="button" class="text-button" data-time="${s.start}" aria-label="从 ${clock(s.start)} 播放这一段">${clock(s.start)}–${clock(s.end)}</button>
@@ -232,6 +294,17 @@ function showAudio(view, p, {post, go, url, readProject, current}) {
     }
     highlight(track.currentTime || 0);
   }
+  // Below the waveform: before the analysis, what it will settle; after it, the listening report it was
+  // made from, whose own sections no longer drive the page.
+  function renderReading(project, hasLyrics){
+    const reading=view.querySelector("[data-reading]"), song=project.song_structure;
+    reading.hidden=!project.listening || !hasLyrics;
+    if(reading.hidden)return;
+    reading.innerHTML=song
+      ?`<p class="muted">段落按歌曲分析划分，方案和剧本都以它为准。</p>
+        <details class="studio-song-details"><summary>听感报告原文</summary><p>${timeLinks(project.listening.split("\n").map(line=>line.trim()).join("\n").replace(/\n{3,}/g,"\n\n").trim()).replace(/\n/g,"<br>")}</p></details>`
+      :`<p class="muted">下方段落来自听感报告。还没有歌曲分析：分析会定下全曲解读和段落，方案和剧本都以它为准。</p>`;
+  }
   function highlight(seconds){
     for(const row of board.querySelectorAll(".structure-row"))
       row.classList.toggle("is-current", seconds>=Number(row.dataset.start) && seconds<Number(row.dataset.end));
@@ -247,7 +320,7 @@ function showAudio(view, p, {post, go, url, readProject, current}) {
   }
   renderBoard(p);
   followTrack(view, seconds => { wave.setTime(seconds); highlight(seconds); });
-  bind("listen",async()=>{
+  const listen=redo=>async()=>{
     let waiting=true;
     async function refresh(){
       if(!waiting || !current())return;
@@ -259,19 +332,22 @@ function showAudio(view, p, {post, go, url, readProject, current}) {
     }
     let timer=setTimeout(refresh,2500);
     try {
-      await post("listen",{});
+      await post(redo?"listen?redo=true":"listen",{});
       await go("audio");
     }catch(error){
       if(current()){
         const latest=await readProject();
         if(current()){
           renderBoard(latest);
-          view.querySelector("#listen button").textContent=latest.listening?"识别歌词":Object.hasOwn(latest,"lyrics")?"生成听感分析":label;
+          const button=view.querySelector("#listen button");
+          if(button){button.textContent=labelFor(latest); button.closest("form").dataset.pending=waitFor(latest);}
         }
       }
       throw error;
     }finally{waiting=false;clearTimeout(timer);}
-  });
+  };
+  bind("listen",listen(false));
+  bind("relisten",listen(true));
   delegateClicks(view, {
     "[data-time]": button => {
       track.currentTime = Number(button.dataset.time);
@@ -498,7 +574,11 @@ export async function open(hash, loadedProject) {
     finally{button.disabled=false;}
   };
   const post=(suffix,body,method)=>api(path+"/"+suffix,body,method);
-  const page = {url, go, current, post, revision, reload: project => open(hash, project)};
+  let fields = null, fieldsError = "";
+  if (["script", "refs"].includes(step)) {
+    try { fields = await loadFields(); } catch (error) { fieldsError = error.message; }
+  }
+  const page = {url, go, current, post, revision, formats: loadFormats, fields, fieldsError, reload: project => open(hash, project)};
   queues = mountQueues(head, p, boardSteps.includes(step) ? boardNumber : null, page);
   bindProjectName(p, page);
   // Shot progress fills in the 拍摄 and 成片 steps once the video jobs are read.
@@ -515,18 +595,18 @@ export async function open(hash, loadedProject) {
   const scriptHistory=p.scripts.length>1 && ["script","历史稿 · "+p.scripts.length];
 
   if (step === "audio") {
-    if(status.audio.state==="done")headline({note:"听感和歌词是方案与剧本的依据", next:"directions", nextLabel:"下一步：方案"});
-    else headline({note:p.song?"生成听感和歌词后，才能出方案":"上传歌曲开始"});
+    if(status.audio.state==="done")headline({note:"歌曲分析是方案与剧本的依据", next:"directions", nextLabel:"下一步：方案"});
+    else headline({note:p.song?"分析完听感、歌词和歌曲结构后，才能出方案":"上传歌曲开始"});
     showAudio(view, p, {post, go, url, current, readProject:()=>api(path)});
     return;
   }
-  const beforeAnalysis=!p.song || !p.listening || p.lyrics_ready===false;
+  const beforeAnalysis=!p.song || !p.listening || p.lyrics_ready===false || !p.song_structure;
   if(step==="directions"){
     const d=line.direction && tree.direction(line.direction);
     headline({note:d?"当前剧本按「"+d.title+"」来写":"选一个方案写成剧本",
       next:line.script && stepRoute("script",line), nextLabel:"下一步：剧本"});
     const noDirections=!p.direction_batches?.some(batch=>batch.directions.some(d=>!d.deleted));
-    if(noDirections && beforeAnalysis)return blocked("wand","先分析歌曲","方案根据歌曲的听感和歌词来构思。","audio","去歌曲");
+    if(noDirections && beforeAnalysis)return blocked("wand","先分析歌曲","方案根据歌曲的听感、歌词和歌曲结构来构思。","audio","去歌曲");
     // One project, one idea: once a script is written, another idea goes to a new project.
     const writeElsewhere=script && !script.draft ? async direction=>{
       const copy=await copyProject(p,p.name+" · "+direction.title,"song");
@@ -547,9 +627,9 @@ export async function open(hash, loadedProject) {
       return blocked("wand","还没有选方案","剧本按选定的方案来写。","directions","去选方案");
     }
     // The script page names its direction (with a link back) above the sections.
-    headline({note:script.draft?"草稿 · 写成剧本后才能准备参考图":"", history:scriptHistory,
+    headline({note:script.draft?"草稿 · 写成剧本后才能准备参考图":(p.scripts.length>1?"第 "+ver+" 稿":""), history:scriptHistory,
       next:!script.draft && "refs?v="+ver, nextLabel:"下一步：参考图"});
-    return renderScript(view, p, ver, {key, needs:false, params, post, go, url, slotRevision, referenceProgress});
+    return renderScript(view, p, ver, {key, needs:false, params, post, go, url, slotRevision, referenceProgress, fields, fieldsError});
   }
   const refsInfo=script && !script.draft ? tree.refs(ver) : null;
   const referencePage = {
@@ -563,7 +643,9 @@ export async function open(hash, loadedProject) {
         }
       };
     },
-    referenceState: number => referenceStates.get([id,ver,number].join("/")),
+    referenceState: number => readReferenceState(id, ver, number),
+    referenceBatch: () => referenceBatches.get([id, ver].join("/")) || null,
+    setReferenceBatch: (batch, project) => referenceBatchUpdate(id, ver, batch, project),
     boardNumber, slotRevision,
     showSharedImage: (version, number, panel) => showSharedImage(version, number, panel, page),
     readPrompt: id => api("assets/" + id + "/prompt"), readProject: () => api(path)
@@ -582,7 +664,8 @@ export async function open(hash, loadedProject) {
       });
     }
     // 参考图 only prepares images; cutting the song into shots happens on 分镜.
-    headline({next:boardNumber?"storyboard/"+boardNumber:"storyboard", nextLabel:"下一步：分镜"});
+    headline({note:p.scripts.length>1?"第 "+ver+" 稿":"", history:scriptHistory,
+      next:boardNumber?"storyboard/"+boardNumber:"storyboard", nextLabel:"下一步：分镜"});
     const nextLink=stepActions.querySelector(".studio-step-next");
     // Missing images don't block the cut, but the way on says so and steps back from primary.
     const syncNext=project=>{
@@ -594,7 +677,6 @@ export async function open(hash, loadedProject) {
       nextLink.title=missing?"剧本要的参考图还没备齐，也可以先用已有的图切镜":"";
     };
     syncNext(p);
-    if(script.source && !refsInfo.usable)view.insertAdjacentHTML("beforebegin",`<p class="studio-line-note"><svg aria-hidden="true"><use href="#i-doc"/></svg>这是重写的新一稿，参考图按这一稿的清单重新准备。之前的稿子和它的图在剧本的「历史稿」里。</p>`);
     view.innerHTML='<section class="studio-prep-refs" aria-label="参考图"></section>';
     const home="refs?v="+ver+(referencePage.pendingOnly?"&filter=needs":"");
     return renderReferences(view.firstElementChild, p, {

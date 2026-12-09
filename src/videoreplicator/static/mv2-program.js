@@ -2,14 +2,15 @@
 // export. Each shot shows its chosen take (upscaled when the export prefers it);
 // a shot without footage shows the stand-in the export uses, or is skipped.
 // The song is the clock: takes are muted and follow it, two video elements take
-// turns so the next shot is already loaded at the cut.
+// turns so the next shot is already loaded at the cut. The lyric being sung shows as a
+// subtitle: this page is for watching the song through, not for editing it.
 const song = () => document.querySelector("#studio-track audio");
 const stamp = seconds => {
   const s = Math.max(0, seconds || 0);
   return clock(s) + "." + Math.floor(s % 1 * 10);
 };
 
-export function mountProgram(desk, {clips, total, hasSong, initialShot, onShot}, delivery, signal) {
+export function mountProgram(desk, {clips, total, hasSong, initialShot, onShot, lyrics = []}, delivery, signal) {
   const section = document.createElement("section");
   section.className = "studio-program";
   section.setAttribute("aria-label", "全片预览");
@@ -19,7 +20,8 @@ export function mountProgram(desk, {clips, total, hasSong, initialShot, onShot},
       <video data-follows-track muted playsinline preload="auto" hidden></video>
       <span class="studio-program-standin" hidden><svg aria-hidden="true"><use href="#i-image"/></svg><span></span></span>
       <span class="studio-program-slate"><b></b><span></span></span>
-      <span class="studio-program-tc"></span></div>`;
+      <span class="studio-program-tc"></span>
+      <p class="studio-program-sub" aria-live="off" hidden></p></div>`;
   desk.querySelector("#mv-output").before(section);
   // The transport sits in the timeline header, as on 拍摄: same controls, same keys.
   const bar = document.createElement("div");
@@ -106,6 +108,9 @@ export function mountProgram(desk, {clips, total, hasSong, initialShot, onShot},
     slate.firstElementChild.textContent = "镜 " + shotNumber(i);
     slate.lastElementChild.textContent = delivery.title(i) + (take ? " · " + versionOf(i, take) : "");
     frame.querySelector(".studio-program-tc").textContent = stamp(t);
+    const sub = frame.querySelector(".studio-program-sub"), line = lyrics.find(row => t >= row.start && t < row.end)?.text?.trim() || "";
+    if (sub.textContent !== line) sub.textContent = line;
+    sub.hidden = !line;
     bar.querySelector("[data-program-now]").textContent = stamp(t);
     bar.querySelector("[data-program-shot]").textContent = "镜 " + shotNumber(i) + " / " + shotNumber(clips.length - 1);
     const play = bar.querySelector("[data-program-play]");

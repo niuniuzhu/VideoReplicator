@@ -106,7 +106,7 @@ class WorkflowTest(unittest.TestCase):
             self.assertEqual(brief["max_shot_seconds"], 1)
             self.assertTrue(any(x["type"] == "image_url" for x in content))
             duration = int(brief["duration_seconds"])
-            boundaries = [0, duration] if brief["direction"] == "live performance" else list(range(duration + 1))
+            boundaries = [0, duration] if brief.get("direction") == "live performance" else list(range(duration + 1))
             answer = json.dumps({"shots": [{"start": start, "end": end, "picture": 1,
                 "entry": "开场" if start == 0 else "新镜硬切", "reason": "关注主唱", "opening": "近景",
                 "ending": "侧面", "action": "主唱转身", "continuity": "同一舞台",

@@ -79,10 +79,10 @@ timeout_seconds = 180
 
 [models.gemini]
 base_url = "https://generativelanguage.googleapis.com/v1beta"
-model = "gemini-3.8-flash"
-endpoint = "models/gemini-3.8-flash:generateContent"
+model = "gemini-4-carbon"
+endpoint = "models/gemini-4-carbon:generateContent"
 protocol = "generateContent"
 api_key = ""
 api_key_env = "GEMINI_API_KEY"
 system_prompt_file = "prompts/music-listening.txt"
-timeout_seconds = 180
+timeout_seconds = 600

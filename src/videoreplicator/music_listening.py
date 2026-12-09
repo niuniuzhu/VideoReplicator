@@ -72,10 +72,33 @@ def request_analysis(config, settings, audio, duration, call_folder):
              {"text": settings["system_prompt"]}]
     url = settings["base_url"].rstrip("/") + "/" + settings["endpoint"].lstrip("/")
     body = {"contents": [{"role": "user", "parts": parts}]}
+    # A busy model answers 429/5xx; the same request usually succeeds a little later.
+    for attempt in range(1, len(RETRY_DELAYS) + 2):
+        try:
+            text = _listen_once(config, settings, url, body, call_folder, attempt)
+            break
+        except _Busy as busy:
+            if attempt > len(RETRY_DELAYS):
+                raise ValueError(f"Gemini 听感分析 HTTP {busy.status}，模型繁忙，请稍后重试") from busy
+            time.sleep(RETRY_DELAYS[attempt - 1])
+    return {"model": settings["model"], "text": text}
+
+
+RETRY_DELAYS = (5, 20)
+BUSY = {429, 500, 502, 503, 504}
+
+
+class _Busy(Exception):
+    def __init__(self, status):
+        super().__init__(f"HTTP {status}")
+        self.status = status
+
+
+def _listen_once(config, settings, url, body, call_folder, attempt):
     trace = None
     if call_folder:
         trace, entry = start_call(call_folder, "gemini", settings["model"], "music-listening",
-                                  url, {"json": body}, 1)
+                                  url, {"json": body}, attempt)
         write_call(config, trace, entry)
     began = time.monotonic()
     response = None
@@ -84,6 +107,8 @@ def request_analysis(config, settings, audio, duration, call_folder):
         with httpx.Client(timeout=settings.get("timeout_seconds", 180)) as client:
             response = client.post(url, headers={"x-goog-api-key": settings["api_key"]},
                                    json=body)
+        if response.status_code in BUSY:
+            raise _Busy(response.status_code)
         response.raise_for_status()
         candidate = response.json()["candidates"][0]
         if candidate.get("finishReason") != "STOP":
@@ -93,6 +118,8 @@ def request_analysis(config, settings, audio, duration, call_folder):
             raise ValueError("Gemini 返回了空的听感分析")
     except httpx.HTTPStatusError as exc:
         raise ValueError(f"Gemini 听感分析 HTTP {exc.response.status_code}，请检查模型配置和额度") from exc
+    except httpx.TimeoutException as exc:
+        raise ValueError("Gemini 听感分析超时，可在配置中调大 models.gemini.timeout_seconds 后重试") from exc
     except (httpx.RequestError, KeyError, IndexError) as exc:
         raise ValueError("Gemini 听感分析未收到有效结果，请重试") from exc
     finally:
@@ -102,4 +129,4 @@ def request_analysis(config, settings, audio, duration, call_folder):
                          http_status=response.status_code if response is not None else None,
                          response=text if success else None, error=None if success else "Gemini 整曲听感分析失败")
             write_call(config, trace, entry)
-    return {"model": settings["model"], "text": text}
+    return text

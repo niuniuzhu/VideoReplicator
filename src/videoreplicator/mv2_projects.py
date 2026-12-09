@@ -1,54 +1,7 @@
-"""Director desk project files, versioned slots and legacy reference compatibility."""
-import re
+"""Director desk project files and versioned slots."""
 from contextlib import contextmanager
 
 from .storage import now, process_lock, read_json, write_json
-
-
-ENSEMBLE_END = re.compile(r"(?:乐队|组合|合唱团|舞团|双人组|三人组|群像)(?:[）)]|$)")
-GROUP_COUNT = r"[二两三四五六七八九十多\d]+(?:名|位|个)?(?:乐手|队员|成员|演员|人物|舞者|歌手)"
-
-
-def composition_type(subject, name, description):
-    if subject in ("人物", "人形虚构角色") and (
-        ENSEMBLE_END.search(name) or re.search(r"(?:各一名|各一位)", description) or
-        re.match(GROUP_COUNT, description)
-    ):
-        return "多人组合"
-    if subject == "场景" and re.search(r"(?:主角|男主|女主|人物|演员).{0,16}(?:居前|居后|站在|站位|同框|站立|位于)|"
-                                      + GROUP_COUNT + r".{0,8}(?:居后|居前|同框|站在)", description):
-        return "完整场景"
-    return subject
-
-
-COMPOSITIONS = {"多人组合": ("群像站位图", "ensemble"), "完整场景": ("人物与环境全景图", "scene")}
-
-
-def adapt_old_reference(ref, prompts):
-    """Adapt the rendering instructions of older single-person and empty-set references."""
-    subject = ref.get("subject_type")
-    if subject == "多人组合":
-        base, separator, framing = ref.get("description", "").rpartition("\n\n")
-        ratio = ref.get("aspect_ratio") or "16:9"
-        if framing.startswith(f"{ratio} 横版，多人组合站位参考图。用一个完整视角把指定成员"):
-            ref["description"] = base + separator + prompts["mv-ref-ensemble"].format(ratio=ratio)
-        return
-    if subject not in ("人物", "人形虚构角色", "场景"):
-        return
-    description = ref.get("description", "")
-    ratio = ref.get("aspect_ratio") or "16:9"
-    old_template = "environment" if subject == "场景" else "human"
-    suffix = prompts["mv-ref-" + old_template].format(ratio=ratio)
-    base = description.removesuffix("\n\n" + suffix).rstrip()
-    if base == description:
-        # A project can outlive edits to its configured framing templates.
-        base = re.split(r"\r?\n\s*\n\s*\d+:\d+\s+(?:横版，同一角色的服装与造型五视图设定表|完整环境设计图)", base, maxsplit=1)[0]
-    kind = composition_type(subject, ref["name"], base)
-    if kind in COMPOSITIONS:
-        layout, template = COMPOSITIONS[kind]
-        ratio = "16:9" if kind == "多人组合" else ratio
-        ref.update(subject_type=kind, layout=layout, aspect_ratio=ratio,
-                   description=base + "\n\n" + prompts["mv-ref-" + template].format(ratio=ratio))
 
 
 def load(path):
@@ -84,15 +37,71 @@ def requested_slot_version(project, version, script):
     return owner
 
 
-def adapt_for_display(project, prompts):
-    project["supports_reference_dependencies"] = True
-    project["lyrics_editable"] = "lyrics" in project
-    project["lyrics_ready"] = "lyrics" in project
-    for script in project["scripts"]:
-        for ref in (script.get("document") or {}).get("references", []):
-            adapt_old_reference(ref, prompts)
+def reference_of(project, slot):
+    """Return the planned script reference entry for a slot, if any."""
+    script_no = slot.get("script") or 1
+    if script_no < 1 or script_no > len(project["scripts"]):
+        return None
+    refs = project["scripts"][script_no - 1].get("document", {}).get("references", [])
+    number = slot.get("reference")
+    if number and 1 <= number <= len(refs):
+        return refs[number - 1]
+    return next((r for r in refs if r.get("name") == slot.get("name")), None)
+
+
+def current_dep_assets(project, slot):
+    """Map each declared upstream dependency name to the current non-missing asset id in the same script."""
+    ref = reference_of(project, slot)
+    dep_names = list(ref.get("depends_on") or ()) if ref else []
+    if not dep_names:
+        return {}
+    version_slots = [project["slots"][i] for i in slot_indices(project, slot.get("script"))]
+    result = {}
+    for dep_name in dep_names:
+        for other in version_slots:
+            if other is slot:
+                continue
+            if other.get("name") == dep_name and other.get("asset") and not other["asset"].get("missing"):
+                result[dep_name] = other["asset"]["id"]
+                break
+    return result
+
+
+def set_picture(project, slot, asset, dep_assets=None):
+    """Put a picture in a slot, noting the 设定 text and upstream asset ids it was made or chosen for."""
+    slot["asset"] = asset
+    number = slot.get("reference")
+    if number and asset:
+        refs = item(project["scripts"], slot["script"]).get("document", {}).get("references", [])
+        slot["basis"] = refs[number - 1]["description"] if number <= len(refs) else None
+    if asset:
+        tracked = dict(dep_assets) if dep_assets is not None else current_dep_assets(project, slot)
+        if tracked:
+            slot["dep_assets"] = tracked
+        else:
+            slot.pop("dep_assets", None)
+    else:
+        slot.pop("dep_assets", None)
+
+
+def adapt_for_display(project):
+    """The project as the page reads it: a reference slot whose 设定 or upstream dependencies changed
+    since its picture was generated is marked stale / deps_stale."""
+    project["lyrics_editable"] = project["lyrics_ready"] = "lyrics" in project
     for slot in project["slots"]:
-        adapt_old_reference(slot, prompts)
+        refs = project["scripts"][slot["script"] - 1].get("document", {}).get("references", []) \
+            if slot["script"] <= len(project["scripts"]) else []
+        number = slot.get("reference")
+        slot["stale"] = bool(number and slot.get("asset") and number <= len(refs)
+                             and refs[number - 1]["description"] != slot.get("basis"))
+        ref = reference_of(project, slot)
+        dep_names = list(ref.get("depends_on") or ()) if ref else []
+        deps_stale = False
+        if dep_names and slot.get("asset") and not slot["asset"].get("missing"):
+            current_deps = current_dep_assets(project, slot)
+            recorded = slot.get("dep_assets") or {}
+            deps_stale = any(dep in current_deps and recorded.get(dep) != current_deps[dep] for dep in dep_names)
+        slot["deps_stale"] = deps_stale
     return project
 
 
@@ -109,13 +118,7 @@ class Projects:
         return self.root / pid.hex / "project.json"
 
     def read(self, pid):
-        project = load(self.path(pid))
-        # Legacy manual slots had no owner. Assign them before appending a new script.
-        default = max(1, len(project["scripts"]))
-        for slot in project["slots"]:
-            if not slot.get("script"):
-                slot["script"] = default
-        return project
+        return load(self.path(pid))
 
     @contextmanager
     def locked(self, pid):
@@ -134,7 +137,12 @@ class Projects:
             if expected is not None and project["updated"] != expected:
                 raise ValueError("项目已更新，请刷新后重试")
             action(project, path.parent)
+            for key in ("lyrics_editable", "lyrics_ready"):
+                project.pop(key, None)
+            for slot in project["slots"]:
+                slot.pop("stale", None)
+                slot.pop("deps_stale", None)
             if touch:
                 project["updated"] = now()
             write_json(path, project)
-            return adapt_for_display(project, self.config.prompts)
+            return adapt_for_display(project)

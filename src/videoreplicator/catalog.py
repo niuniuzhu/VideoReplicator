@@ -165,6 +165,9 @@ class Catalog:
             for n,b in enumerate(p["boards"],1):
                 if any(r["asset"]["id"] in keys for r in b["refs"]):
                     refs.append(f"{p['name']} · 分镜 V{n}")
+                for i,c in enumerate(b["clips"],1):
+                    if ((c.get("opening_frame") or {}).get("asset") or {}).get("id") in keys:
+                        refs.append(f"{p['name']} · 分镜 V{n} · 镜 {i} 首帧")
         def mentions(value):
             if isinstance(value, str):
                 return value in keys

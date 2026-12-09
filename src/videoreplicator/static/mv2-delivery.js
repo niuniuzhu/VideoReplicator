@@ -100,7 +100,14 @@ export function mountDelivery(desk, p, v, snapshot, {url}, signal, onChange = ()
     panel.querySelector("[data-of]").textContent = "/ " + n + " 镜有成片";
     const meter = panel.querySelector(".studio-meter");
     meter.setAttribute("aria-label", "成片覆盖 " + covered.toFixed(1) + " / " + length.toFixed(1) + " 秒");
-    meter.firstElementChild.style.width = (covered / length * 100).toFixed(1) + "%";
+    // One segment per shot, as long as the shot: the meter reads like the reel under the monitor.
+    // (Set through the style property: the page's CSP refuses inline style attributes.)
+    if (meter.children.length !== n) meter.replaceChildren(...clips.map(() => document.createElement("i")));
+    [...meter.children].forEach((segment, i) => {
+      const state = list[i] ? "ready" : stateOf(i)[0];
+      if (segment.dataset.state !== state) segment.dataset.state = state;
+      segment.style.flexGrow = span(clips[i]).toFixed(2);
+    });
     const mode = gaps();
     const fresh = !ready ? `<p class="studio-join-rest">${mode === "black" ? "还没有镜头拍出成片。现在导出，得到的是一整段黑场。"
       : mode === "skip" ? "还没有镜头拍出成片，跳过缺片时没有可导出的画面。" : "还没有镜头拍出成片。现在导出，得到的是一段按歌曲剪好的参考图动态分镜。"}</p>` : "";
@@ -108,7 +115,7 @@ export function mountDelivery(desk, p, v, snapshot, {url}, signal, onChange = ()
       ? `<h3>待补 · ${missing.length} 镜</h3><ul class="studio-gaps">${missing.map(i => {
           const [state, label] = stateOf(i);
           return `<li data-state="${state}"><button type="button" class="studio-gap-row" data-seek="${clips[i].start}" title="从镜 ${shotNumber(i)} 播放 · ${span(clips[i]).toFixed(1)} 秒">
-            <b>${shotNumber(i)}</b><span>${esc(title(i))}</span><small>${label}</small></button>
+            <img alt="" src="${esc(imageOf(clips[i]))}"><b>${shotNumber(i)}</b><span>${esc(title(i))}</span><small>${label}</small></button>
             <a href="${esc(url("board/" + v + "/" + (i + 1)))}" aria-label="去拍摄镜 ${shotNumber(i)}">去拍摄 ›</a></li>`;
         }).join("")}</ul>`
       : `<p class="studio-allgood"><svg aria-hidden="true"><use href="#i-check"/></svg>${n} 镜都有成片，导出的全片不含代替画面。</p>`));
