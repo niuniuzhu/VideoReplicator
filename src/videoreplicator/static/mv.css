@@ -212,16 +212,17 @@
   grid-template-columns: minmax(0, 1fr);
   border: 1px solid var(--control-line);
   border-radius: var(--radius-control);
-  background: var(--card);
+  background: var(--bg);
 }
-.mv-prompt-editor:focus-within { border-color: var(--brand); }
-.mv-prompt-editor:has(textarea:focus-visible) { outline: 3px solid var(--brand); outline-offset: 3px; }
+.mv-prompt-editor:focus-within { border-color: var(--brand-fill); }
+.mv-prompt-editor:has(textarea:focus-visible) { outline: none; border-color: var(--brand-fill); box-shadow: 0 0 0 3px var(--tint); }
 .mv-prompt-editor textarea {
-  min-height: 6.5rem;
+  min-height: 7.5rem;
   border: 0;
   border-radius: var(--radius-control) var(--radius-control) 0 0;
+  background: transparent;
 }
-.mv-prompt-editor textarea:focus-visible { outline: none; }
+.mv-prompt-editor textarea:focus-visible { outline: none; box-shadow: none; }
 @media (max-width: 35rem) {
   .mv-prompt-editor textarea { min-height: 6rem; }
 }

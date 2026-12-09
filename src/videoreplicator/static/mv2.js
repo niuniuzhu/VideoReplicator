@@ -637,9 +637,12 @@ export async function open(hash, loadedProject) {
     onReferenceUpdate: fn => {
       syncReferences=(version,project)=>{
         fn(version,project);
-        if(project && version===ver){
-          const latest=lineStatus(project,projectTree(project),line,progress);
-          root.querySelector(".studio-steps").innerHTML=stepsHtml(latest,step,line,url);
+        if(project && version===ver && current()){
+          const stepsEl=root.querySelector(".studio-steps");
+          if(stepsEl){
+            const latest=lineStatus(project,projectTree(project),line,progress);
+            stepsEl.innerHTML=stepsHtml(latest,step,line,url);
+          }
         }
       };
     },

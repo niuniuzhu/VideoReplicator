@@ -1231,16 +1231,18 @@ summary {
 textarea {
   font: inherit;
   width: 100%;
-  min-height: 120px;
+  min-height: 8.5rem;
   resize: vertical;
-  border: 1px solid var(--line);
+  border: 1px solid var(--control-line);
   border-radius: var(--radius-control);
-  padding: 12px 14px;
-  background: var(--card);
+  padding: var(--space-3);
+  background: var(--bg);
   color: var(--ink);
-  line-height: 1.7;
-  font-size: var(--text-label);
+  line-height: 1.65;
+  font-size: var(--text-body);
   touch-action: manipulation;
+  scrollbar-width: thin;
+  scrollbar-color: var(--control-line) transparent;
 }
 textarea::placeholder {
   color: var(--muted);
@@ -1892,7 +1894,7 @@ dialog h2 {
 #edit-canvas { display: block; max-width: 100%; max-height: 100%; }
 #edit-canvas[tabindex="0"] { cursor: crosshair; touch-action: none; }
 .edit-fields { min-width: 0; align-self: center; }
-.edit-fields textarea { min-height: 96px; }
+.edit-fields textarea { min-height: 7.5rem; }
 .edit-local { display: flex; gap: var(--space-2); align-items: center; min-height: var(--target); margin: 4px 0; cursor: pointer; }
 .edit-local input { width: 18px; height: 18px; min-height: 0; accent-color: var(--brand); }
 .edit-actions { display: flex; flex-wrap: wrap; gap: var(--action-gap); }

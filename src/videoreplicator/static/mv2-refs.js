@@ -1,4 +1,4 @@
-import {emptyStep, img, link, nextStepAction} from "./mv2-forms.js";
+import {bind, emptyStep, img, link, nextStepAction, referenceFormat, submit} from "./mv2-forms.js";
 import {openReferenceCompare} from "./mv2-ref-compare.js";
 import {animateFlip, applyLineageHighlight, buildDependencyGraph, createCanvasController, drawTreeEdges} from "./mv2-ref-graph.js";
 import {missingReferenceIndices, referenceSlot, renderScript, scriptSlots, staleReferenceIndices} from "./mv2-script.js";
@@ -282,8 +282,9 @@ function renderBatchPanel(panel, batch, slots, references, {pendingOnly, go, onS
   });
 }
 
-async function showReferenceDetail(view, p, slot, {back, url, go, current, boardNumber, sharedIndex,
-  pick, compare, readPrompt, showSharedImage, number, filled, slotRoute}) {
+async function showReferenceDetail(view, p, slot, {back, url, go, reload, current, boardNumber, sharedIndex,
+  pick, compare, redo, redoLabel, readPrompt, showSharedImage, number, filled, slotRoute,
+  ver, slots, referenceState, referenceBatch, onReferenceUpdate}) {
   const asset = slot.asset;
   const historyCount = (slot.history || []).filter(h => h && h.id && h.id !== asset?.id).length;
   const pos = filled.findIndex(item => item.number === number);
@@ -297,12 +298,57 @@ async function showReferenceDetail(view, p, slot, {back, url, go, current, board
   const arrows = filled.length > 1 ? `
     ${prev ? `<button type="button" class="icon-button v2-ref-arrow is-prev" data-ref-prev title="上一张：${esc(prev.slot.name)}（←）" aria-label="上一张：${esc(prev.slot.name)}"><svg aria-hidden="true"><use href="#i-prev"/></svg></button>` : ""}
     ${next ? `<button type="button" class="icon-button v2-ref-arrow is-next" data-ref-next title="下一张：${esc(next.slot.name)}（→）" aria-label="下一张：${esc(next.slot.name)}"><svg aria-hidden="true"><use href="#i-next"/></svg></button>` : ""}` : "";
-  view.innerHTML = `<div class="v2-ref-nav">${back}${pager}</div><div class="v2-ref-preview"><section><header class="v2-ref-heading"><h2><span class="v2-ref-slot-num">${number} ·</span> ${esc(asset.name)}</h2><div class="v2-tools">${historyCount > 0 ? `<button type="button" class="secondary" data-compare-detail>对比（${historyCount + 1}）</button>` : ""}<button class="secondary" data-repick>换图</button></div></header>
+  view.innerHTML = `<div class="v2-ref-nav">${back}${pager}</div><div class="v2-ref-preview"><section><header class="v2-ref-heading"><h2><span class="v2-ref-slot-num">${number} ·</span> ${esc(asset.name)}</h2><div class="v2-tools"><button type="button" class="secondary" data-redo-detail>${esc(redoLabel || "重做")}</button>${historyCount > 0 ? `<button type="button" class="secondary" data-compare-detail>对比（${historyCount + 1}）</button>` : ""}<button class="secondary" data-repick>换图</button></div></header>
+    <p class="v2-detail-redo-status" data-redo-status role="status" hidden></p>
     <figure><div class="v2-ref-stage"><a href="/api/mv2/assets/${asset.id}" target="_blank" rel="noopener" aria-label="查看原尺寸图片">${img(asset)}</a>${arrows}</div>
     ${asset.source === "上传" ? "<figcaption>本地上传，无生图提示词</figcaption>" : ""}</figure></section>
     ${asset.source === "生成" ? `<section><header class="v2-ref-heading"><h3>生图提示词</h3>
     <button class="icon-button" id="copy-ref" title="复制完整提示词" aria-label="复制完整提示词" disabled><svg aria-hidden="true"><use href="#i-copy"/></svg></button>
     <small role="status">正在读取…</small></header><div class="v2-prompt-text"></div></section>` : ""}</div>`;
+  const syncDetailBusy = () => {
+    const own = referenceState?.(number);
+    const batch = referenceBatch?.();
+    const anyBusy = Boolean(batch?.active) || (slots || []).some((_, i) => ["running", "saving"].includes(referenceState?.(i + 1)?.state));
+    const statusEl = view.querySelector("[data-redo-status]");
+    const redoBtnEl = view.querySelector("[data-redo-detail]");
+    const repickBtnEl = view.querySelector("[data-repick]");
+    const cmpBtnEl = view.querySelector("[data-compare-detail]");
+    if (redoBtnEl) redoBtnEl.disabled = anyBusy;
+    if (repickBtnEl) repickBtnEl.disabled = anyBusy;
+    if (cmpBtnEl) cmpBtnEl.disabled = Boolean(own && ["running", "saving"].includes(own.state));
+    if (statusEl) {
+      if (own && own.message) {
+        statusEl.hidden = false;
+        statusEl.dataset.state = own.state || "running";
+        statusEl.textContent = own.message;
+      } else if (batch?.active) {
+        const runningItem = batch.items.find(x => x.state === "running");
+        statusEl.hidden = false;
+        statusEl.dataset.state = "running";
+        statusEl.textContent = runningItem ? `正在生成「${runningItem.name}」…` : "参考图任务进行中…";
+      } else {
+        statusEl.hidden = true;
+        statusEl.textContent = "";
+        delete statusEl.dataset.state;
+      }
+    }
+  };
+  syncDetailBusy();
+  onReferenceUpdate?.((version, project) => {
+    if (version !== ver || !current()) return;
+    syncDetailBusy();
+    if (project) {
+      p.updated = project.updated;
+      const nextSlot = scriptSlots(project, ver)[number - 1];
+      if (nextSlot?.asset?.id && nextSlot.asset.id !== asset.id) {
+        queueMicrotask(() => {
+          if (!current()) return;
+          if (reload) void reload(project);
+          else void go(slotRoute(number));
+        });
+      }
+    }
+  });
   if (filled.length > 1) {
     if (prev) view.querySelectorAll("[data-ref-prev]").forEach(btn => btn.onclick = () => go(slotRoute(prev.number)));
     if (next) view.querySelectorAll("[data-ref-next]").forEach(btn => btn.onclick = () => go(slotRoute(next.number)));
@@ -319,6 +365,8 @@ async function showReferenceDetail(view, p, slot, {back, url, go, current, board
   view.querySelector("[data-repick]").onclick = pick;
   const cmpBtn = view.querySelector("[data-compare-detail]");
   if (cmpBtn && compare) cmpBtn.onclick = compare;
+  const redoBtn = view.querySelector("[data-redo-detail]");
+  if (redoBtn && redo) redoBtn.onclick = () => redo(view);
   const uses = p.boards.flatMap((board, i) => board.refs.flatMap((ref, j) => {
     if (ref.asset.id !== asset.id) return [];
     return board.clips.flatMap((clip, k) => picturesOf(clip).includes(j + 1)
@@ -337,7 +385,7 @@ async function showReferenceDetail(view, p, slot, {back, url, go, current, board
     body.insertAdjacentHTML("beforeend", `<div class="v2-tools">主参考镜头 · ${links.join(" ") || "暂无"}</div>`);
   }
   if (asset.source === "生成") {
-    const status = view.querySelector(".v2-ref-preview [role=status]");
+    const status = view.querySelector(".v2-ref-preview small[role=status]");
     try {
       const {prompt} = await readPrompt(asset.id);
       if (!current()) return;
@@ -389,6 +437,10 @@ export async function renderReferences(view, p, page) {
     const fromScript = page.params?.get("from") === "script";
     const slotRoute = num => "refs/" + num + (ver ? "?v=" + ver + (fromScript ? "&from=script" : "") : "");
     const refs = p.scripts[ver - 1]?.document?.references || [];
+    const detailGraph = buildDependencyGraph(refs);
+    const refIdx = refs.findIndex((r, j) => referenceSlot(slots, r, j + 1).index === n - 1);
+    const downstream = refIdx >= 0 ? detailGraph.cascadeIndices([refIdx]).filter(idx => idx !== refIdx) : [];
+    const redoLabel = downstream.length ? `联动重做（${downstream.length + 1}）` : "重做";
     const compare = () => openReferenceCompare(slot, n, {
       slots,
       references: refs,
@@ -397,8 +449,114 @@ export async function renderReferences(view, p, page) {
         await go(slotRoute(n));
       }
     });
-    return showReferenceDetail(view, p, slot, {back, url, go, current, boardNumber, number: n, filled, slotRoute,
-      sharedIndex: sharedIndex(slot), pick: () => pickSlot(slot, n, page), compare, readPrompt, showSharedImage});
+    const redo = hostView => {
+      const dialog = document.createElement("dialog");
+      dialog.id = "ref-form";
+      dialog.setAttribute("aria-labelledby", "ref-detail-redo-title");
+      const draft = slot.description || (slot.asset?.source === "生成" ? slot.asset.instruction : "") || "";
+      const filledDownstream = downstream.filter(dIdx => referenceSlot(slots, refs[dIdx], dIdx + 1).hasImage);
+      const cascadeNote = filledDownstream.length
+        ? `<p class="v2-cascade-hint">重做此图后，将按依赖顺序自动联动重生成：<strong>${esc(filledDownstream.map(i => refs[i].name).join(" → "))}</strong>（旧图保留在历史与资产库）。</p>`
+        : "";
+      dialog.innerHTML = `<header class="dialog-heading"><h2 id="ref-detail-redo-title">为槽位 ${n} · ${esc(slot.name)} 重新生成</h2>
+        <button type="button" class="secondary" data-close>关闭</button></header>
+        <div data-form><form id="generate">${referenceFormat(slot)}${cascadeNote}
+        <label>槽位描述（原文用于生图）<textarea required name="instruction" maxlength="4000">${esc(draft)}</textarea></label>
+        <footer class="v2-ref-form-footer"><label class="v2-confirm-check"><input type="checkbox" name="vary" value="1"><span>换造型/款式重抽（保持方案基调，自动变换长相、穿搭或款式）</span></label>${submit(filledDownstream.length ? `开始联动重做（${filledDownstream.length + 1} 张）` : "开始生图")}</footer></form></div>`;
+      hostView.append(dialog);
+      dialog.querySelector("[data-close]").onclick = () => dialog.close();
+      dialog.addEventListener("close", () => dialog.remove(), {once: true});
+      bind(dialog.querySelector("form"), async fields => {
+        const instruction = fields.get("instruction");
+        const vary = fields.get("vary") === "1";
+        dialog.close();
+        const startMsg = vary ? "正在换造型重抽…" : "正在重新生成参考图…";
+        if (!filledDownstream.length) {
+          page.referenceProgress?.(p.id, ver, n, slot.name, startMsg, undefined, "running");
+          let latest;
+          try {
+            latest = await page.post("slots/" + n + page.slotRevision(), {script: ver || null, instruction, ...(vary ? {vary: true} : {})});
+          } catch (error) {
+            page.referenceProgress?.(p.id, ver, n, slot.name, error.message || "重新生成失败", undefined, "failed");
+            return;
+          }
+          p.updated = latest.updated;
+          page.referenceProgress?.(p.id, ver, n, slot.name, "", latest);
+          return;
+        }
+        const queueRefs = [refIdx, ...filledDownstream];
+        const batch = {
+          active: true,
+          cancelRequested: false,
+          dismissed: false,
+          items: queueRefs.map((rIdx, idx) => {
+            const r = refs[rIdx];
+            const info = referenceSlot(slots, r, rIdx + 1);
+            return {
+              refIndex: rIdx,
+              name: idx === 0 ? slot.name : r.name,
+              slotNumber: idx === 0 ? n : info.index + 1,
+              state: idx === 0 ? "running" : "queued",
+              message: idx === 0 ? startMsg : "排队中",
+              error: ""
+            };
+          })
+        };
+        page.setReferenceBatch?.(batch);
+        page.referenceProgress?.(p.id, ver, n, slot.name, startMsg, undefined, "running");
+        let latest = p;
+        for (let i = 0; i < batch.items.length; i++) {
+          const item = batch.items[i];
+          if (i > 0 && batch.cancelRequested) {
+            for (let j = i; j < batch.items.length; j++) {
+              batch.items[j].state = "cancelled";
+              batch.items[j].message = "已手动停止";
+            }
+            break;
+          }
+          const curSlots = scriptSlots(latest, ver);
+          const slotNum = i === 0 ? n : referenceSlot(curSlots, refs[item.refIndex], item.refIndex + 1).index + 1;
+          item.slotNumber = slotNum;
+          item.state = "running";
+          const msg = i === 0 ? startMsg : `正在联动更新「${item.name}」…`;
+          item.message = msg;
+          page.setReferenceBatch?.(batch);
+          page.referenceProgress?.(p.id, ver, slotNum, item.name, msg, undefined, "running");
+          try {
+            const body = {
+              script: ver || null,
+              instruction: i === 0 ? instruction : refs[item.refIndex].description,
+              ...(vary ? {vary: true} : {})
+            };
+            latest = await page.post("slots/" + slotNum + page.slotRevision(), body);
+          } catch (error) {
+            item.state = "failed";
+            item.error = error.message || "重新生成失败";
+            item.message = item.error;
+            for (let j = i + 1; j < batch.items.length; j++) {
+              batch.items[j].state = "cancelled";
+              batch.items[j].message = "上游失败，已跳过";
+            }
+            batch.active = false;
+            page.referenceProgress?.(p.id, ver, slotNum, item.name, item.error, undefined, "failed");
+            page.setReferenceBatch?.(batch);
+            return;
+          }
+          p.updated = latest.updated;
+          item.state = "done";
+          item.message = "已生成 · 槽位 " + slotNum;
+          page.referenceProgress?.(p.id, ver, slotNum, item.name, "", latest);
+          page.setReferenceBatch?.(batch, latest);
+        }
+        batch.active = false;
+        page.setReferenceBatch?.(batch, latest);
+      });
+      dialog.showModal();
+      dialog.querySelector("textarea")?.focus();
+    };
+    return showReferenceDetail(view, p, slot, {back, url, go, reload: page.reload, current, boardNumber, number: n, filled, slotRoute,
+      sharedIndex: sharedIndex(slot), pick: () => pickSlot(slot, n, page), compare, redo, redoLabel, readPrompt, showSharedImage,
+      ver, slots, referenceState: page.referenceState, referenceBatch: page.referenceBatch, onReferenceUpdate: page.onReferenceUpdate});
   }
 
   const references = p.scripts[ver - 1]?.document?.references || [];
@@ -406,6 +564,7 @@ export async function renderReferences(view, p, page) {
   const viewKey = "mv2-refs-view-" + p.id;
   let viewMode = graph.hasDependencies && sessionStorage.getItem(viewKey) === "tree" ? "tree" : "order";
   const isBatchActive = () => !!page.referenceBatch?.()?.active;
+  const isAnyBusy = () => isBatchActive() || slots.some((_, i) => ["running", "saving"].includes(page.referenceState(i + 1)?.state));
   const missing = () => missingReferenceIndices(slots, references).length;
   const staleCount = () => staleReferenceIndices(slots, references, graph).length;
   const coverage = () => {
@@ -507,7 +666,7 @@ export async function renderReferences(view, p, page) {
       state: entry.number ? page.referenceState(entry.number) : null,
       batchItem: bItem,
       queuedPos,
-      batchActive: isBatchActive(),
+      batchActive: isAnyBusy(),
       references,
       graph,
       slots
@@ -599,7 +758,12 @@ export async function renderReferences(view, p, page) {
           treeFitted = true;
         }
       }
-      if (hoveredRefIndex !== null) applyLineageHighlight(boardEl, svgEl, graph, hoveredRefIndex);
+      if (targetMode !== "tree") {
+        hoveredRefIndex = null;
+        applyLineageHighlight(boardEl, svgEl, graph, null);
+      } else if (hoveredRefIndex !== null) {
+        applyLineageHighlight(boardEl, svgEl, graph, hoveredRefIndex);
+      }
     };
 
     if (animate) {
@@ -650,11 +814,12 @@ export async function renderReferences(view, p, page) {
     ro.observe(canvasEl);
   }
 
-  // Hover / keyboard focus lineage dimming across both views.
+  // Hover / keyboard focus lineage dimming in tree view only.
   if (boardEl) {
     const setHovered = idx => {
-      if (hoveredRefIndex === idx) return;
-      hoveredRefIndex = idx;
+      const nextIdx = viewMode === "tree" ? idx : null;
+      if (hoveredRefIndex === nextIdx) return;
+      hoveredRefIndex = nextIdx;
       applyLineageHighlight(boardEl, svgEl, graph, hoveredRefIndex);
     };
     boardEl.addEventListener("pointerover", event => {
@@ -740,7 +905,7 @@ export async function renderReferences(view, p, page) {
     const add = view.querySelector("#empty-slot");
     if (add) {
       add.hidden = slots.length >= 9;
-      add.disabled = isBatchActive();
+      add.disabled = isAnyBusy();
     }
   });
   if (slot) view.querySelector(`[data-number="${n}"] .v2-slot-more`)?.click();

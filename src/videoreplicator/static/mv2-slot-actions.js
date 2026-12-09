@@ -188,7 +188,8 @@ function bindImageChanges(file, dialog, project, slots, page, {syncNeeds, refere
         ? `<label class="v2-confirm-check"><input type="checkbox" name="vary" value="1"><span>换造型/款式重抽（保持方案基调，自动变换长相、穿搭或款式）</span></label>`
         : "";
       const html = `<form id="generate">${referenceFormat(slot || ref || {})}${cascadeNote}
-        <label>槽位描述（原文用于生图）<textarea required name="instruction" maxlength="4000">${esc(draft)}</textarea></label>${varyOption}${submit(submitLabel)}</form>`;
+        <label>槽位描述（原文用于生图）<textarea required name="instruction" maxlength="4000">${esc(draft)}</textarea></label>
+        <footer class="v2-ref-form-footer">${varyOption}${submit(submitLabel)}</footer></form>`;
       const heading = number ? `为槽位 ${number} · ${targetName} 生成图片` : `为「${targetName}」生成参考图`;
       showForm(dialog, heading, html, async fields => {
         const instruction = fields.get("instruction");
@@ -248,7 +249,9 @@ export function bindSlotActions(view, project, slots, page, extras = {}) {
       const button = event.target.closest("button");
       const card = button?.closest(".v2-slot-card");
       if (!card || button.disabled) return;
-      if (["running", "queued"].includes(card.dataset.slotState) || page.referenceBatch?.()?.active) return;
+      const anyBusy = Boolean(page.referenceBatch?.()?.active)
+        || slots.some((_, i) => ["running", "saving"].includes(page.referenceState?.(i + 1)?.state));
+      if (["running", "queued"].includes(card.dataset.slotState) || anyBusy) return;
       const number = card.dataset.number ? Number(card.dataset.number) : 0;
       const refIndex = card.dataset.refIndex !== undefined && card.dataset.refIndex !== "" ? Number(card.dataset.refIndex) : -1;
       const slot = number ? slots[number - 1] : null;
