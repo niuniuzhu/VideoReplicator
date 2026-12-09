@@ -1,4 +1,5 @@
 import {emptyStep, img, link, nextStepAction} from "./mv2-forms.js";
+import {openReferenceCompare} from "./mv2-ref-compare.js";
 import {animateFlip, applyLineageHighlight, buildDependencyGraph, createCanvasController, drawTreeEdges} from "./mv2-ref-graph.js";
 import {missingReferenceIndices, referenceSlot, renderScript, scriptSlots, staleReferenceIndices} from "./mv2-script.js";
 import {bindSlotActions, pickSlot} from "./mv2-slot-actions.js";
@@ -158,10 +159,12 @@ function refCard(entry, {url, state, batchItem, queuedPos, batchActive, referenc
   const brief = !hasImage && (slot?.description || ref?.description)
     ? `<p class="v2-slot-brief">${esc((slot?.description || ref?.description).split(/\n\s*\n/)[0])}</p>` : "";
 
+  const historyCount = hasImage ? (slot?.history || []).filter(h => h && h.id && h.id !== slot.asset?.id).length : 0;
   const redoLabel = cascadeCount > 1 ? `联动重做（${cascadeCount}）` : "重做";
   const footActions = [
     hasImage ? `<button type="button" class="v2-card-act${cascadeCount > 1 ? " is-cascade" : ""}" data-op="generate" ${locked ? "disabled" : ""}>${redoLabel}</button>` : "",
     hasImage ? `<button type="button" class="v2-card-act" data-op="library" ${locked ? "disabled" : ""}>换图</button>` : "",
+    historyCount > 0 ? `<button type="button" class="v2-card-act" data-op="compare" ${locked ? "disabled" : ""}>对比（${historyCount + 1}）</button>` : "",
     isScriptRef ? `<button type="button" class="studio-need-detail" data-need-detail="${refIndex}">设定</button>` : ""
   ].filter(Boolean).join("");
 
@@ -177,6 +180,7 @@ function refCard(entry, {url, state, batchItem, queuedPos, batchActive, referenc
   const sig = [
     cardKey, number, name, slot?.asset?.id || "", slot?.asset?.missing ? "1" : "0",
     slot?.asset?.source || "", slot?.stale ? "1" : "0", slot?.deps_stale ? "1" : "0",
+    historyCount, slot?.history?.[0]?.id || "",
     vs.tone, vs.badge, vs.sub, vs.overlayText, locked ? "1" : "0",
     refIndex, parents.join(","), children.join(","),
     parents.map(labelForRef).join(","), children.map(labelForRef).join(",")
@@ -279,8 +283,9 @@ function renderBatchPanel(panel, batch, slots, references, {pendingOnly, go, onS
 }
 
 async function showReferenceDetail(view, p, slot, {back, url, go, current, boardNumber, sharedIndex,
-  pick, readPrompt, showSharedImage, number, filled, slotRoute}) {
+  pick, compare, readPrompt, showSharedImage, number, filled, slotRoute}) {
   const asset = slot.asset;
+  const historyCount = (slot.history || []).filter(h => h && h.id && h.id !== asset?.id).length;
   const pos = filled.findIndex(item => item.number === number);
   const prev = pos > 0 ? filled[pos - 1] : null;
   const next = pos >= 0 && pos < filled.length - 1 ? filled[pos + 1] : null;
@@ -292,7 +297,7 @@ async function showReferenceDetail(view, p, slot, {back, url, go, current, board
   const arrows = filled.length > 1 ? `
     ${prev ? `<button type="button" class="icon-button v2-ref-arrow is-prev" data-ref-prev title="上一张：${esc(prev.slot.name)}（←）" aria-label="上一张：${esc(prev.slot.name)}"><svg aria-hidden="true"><use href="#i-prev"/></svg></button>` : ""}
     ${next ? `<button type="button" class="icon-button v2-ref-arrow is-next" data-ref-next title="下一张：${esc(next.slot.name)}（→）" aria-label="下一张：${esc(next.slot.name)}"><svg aria-hidden="true"><use href="#i-next"/></svg></button>` : ""}` : "";
-  view.innerHTML = `<div class="v2-ref-nav">${back}${pager}</div><div class="v2-ref-preview"><section><header class="v2-ref-heading"><h2><span class="v2-ref-slot-num">${number} ·</span> ${esc(asset.name)}</h2><button class="secondary" data-repick>换图</button></header>
+  view.innerHTML = `<div class="v2-ref-nav">${back}${pager}</div><div class="v2-ref-preview"><section><header class="v2-ref-heading"><h2><span class="v2-ref-slot-num">${number} ·</span> ${esc(asset.name)}</h2><div class="v2-tools">${historyCount > 0 ? `<button type="button" class="secondary" data-compare-detail>对比（${historyCount + 1}）</button>` : ""}<button class="secondary" data-repick>换图</button></div></header>
     <figure><div class="v2-ref-stage"><a href="/api/mv2/assets/${asset.id}" target="_blank" rel="noopener" aria-label="查看原尺寸图片">${img(asset)}</a>${arrows}</div>
     ${asset.source === "上传" ? "<figcaption>本地上传，无生图提示词</figcaption>" : ""}</figure></section>
     ${asset.source === "生成" ? `<section><header class="v2-ref-heading"><h3>生图提示词</h3>
@@ -312,6 +317,8 @@ async function showReferenceDetail(view, p, slot, {back, url, go, current, board
     document.addEventListener("keydown", onKey);
   }
   view.querySelector("[data-repick]").onclick = pick;
+  const cmpBtn = view.querySelector("[data-compare-detail]");
+  if (cmpBtn && compare) cmpBtn.onclick = compare;
   const uses = p.boards.flatMap((board, i) => board.refs.flatMap((ref, j) => {
     if (ref.asset.id !== asset.id) return [];
     return board.clips.flatMap((clip, k) => picturesOf(clip).includes(j + 1)
@@ -381,8 +388,17 @@ export async function renderReferences(view, p, page) {
     const filled = slots.map((s, i) => ({slot: s, number: i + 1})).filter(item => item.slot.asset);
     const fromScript = page.params?.get("from") === "script";
     const slotRoute = num => "refs/" + num + (ver ? "?v=" + ver + (fromScript ? "&from=script" : "") : "");
+    const refs = p.scripts[ver - 1]?.document?.references || [];
+    const compare = () => openReferenceCompare(slot, n, {
+      slots,
+      references: refs,
+      onRestore: async (chosen, {restoreMatched}) => {
+        await page.post("slots/" + n + page.slotRevision(), {asset: chosen.id, restore_matched: restoreMatched});
+        await go(slotRoute(n));
+      }
+    });
     return showReferenceDetail(view, p, slot, {back, url, go, current, boardNumber, number: n, filled, slotRoute,
-      sharedIndex: sharedIndex(slot), pick: () => pickSlot(slot, n, page), readPrompt, showSharedImage});
+      sharedIndex: sharedIndex(slot), pick: () => pickSlot(slot, n, page), compare, readPrompt, showSharedImage});
   }
 
   const references = p.scripts[ver - 1]?.document?.references || [];

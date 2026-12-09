@@ -8094,6 +8094,11 @@
             "type": "boolean",
             "title": "Vary",
             "default": false
+          },
+          "restore_matched": {
+            "type": "boolean",
+            "title": "Restore Matched",
+            "default": false
           }
         },
         "type": "object",

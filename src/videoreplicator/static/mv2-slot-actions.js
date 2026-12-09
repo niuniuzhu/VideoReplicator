@@ -1,4 +1,5 @@
 import {bind, referenceFormat, submit} from "./mv2-forms.js";
+import {openReferenceCompare} from "./mv2-ref-compare.js";
 import {referenceSlot, scriptSlots} from "./mv2-script.js";
 import {enableSlotDrag} from "./mv2-slot-drag.js";
 
@@ -262,6 +263,15 @@ export function bindSlotActions(view, project, slots, page, extras = {}) {
         case "library": return images.library(number, slot, refIndex);
         case "upload": return images.upload(number, slot, refIndex);
         case "generate": return images.generate(number, slot, refIndex);
+        case "compare": return number && slot ? openReferenceCompare(slot, number, {
+          slots,
+          references: extras.references || [],
+          onRestore: async (chosen, {restoreMatched}) => {
+            const updated = await page.post("slots/" + number + page.slotRevision(), {asset: chosen.id, restore_matched: restoreMatched});
+            project.updated = updated.updated;
+            page.referenceProgress?.(project.id, page.ver, number, slot.name, "", updated);
+          }
+        }) : undefined;
         case "remove": case "delete": return number && slot ? confirmRemoval(op === "delete", number, slot, page) : undefined;
       }
     };

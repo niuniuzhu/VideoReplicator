@@ -67,15 +67,45 @@ def current_dep_assets(project, slot):
     return result
 
 
+MAX_SLOT_HISTORY = 10
+
+
+def _history_entry(asset, dep_assets=None):
+    keep = ("id", "name", "width", "height", "mime", "created", "source")
+    entry = {k: asset[k] for k in keep if k in asset}
+    if dep_assets:
+        entry["dep_assets"] = dict(dep_assets)
+    return entry
+
+
 def set_picture(project, slot, asset, dep_assets=None):
-    """Put a picture in a slot, noting the 设定 text and upstream asset ids it was made or chosen for."""
+    """Put a picture in a slot, recording previous versions in history and tracking 设定 / upstream snapshots."""
+    prev = slot.get("asset")
+    history = list(slot.get("history") or ())
+    restored_deps = None
+    if asset:
+        for entry in history:
+            if entry.get("id") == asset.get("id"):
+                restored_deps = entry.get("dep_assets")
+                break
+        history = [entry for entry in history if entry.get("id") != asset.get("id")]
+    if prev and not prev.get("missing") and (not asset or prev.get("id") != asset.get("id")):
+        history = [entry for entry in history if entry.get("id") != prev.get("id")]
+        history.insert(0, _history_entry(prev, slot.get("dep_assets")))
+    if history:
+        slot["history"] = history[:MAX_SLOT_HISTORY]
+    else:
+        slot.pop("history", None)
+
     slot["asset"] = asset
     number = slot.get("reference")
     if number and asset:
         refs = item(project["scripts"], slot["script"]).get("document", {}).get("references", [])
         slot["basis"] = refs[number - 1]["description"] if number <= len(refs) else None
     if asset:
-        tracked = dict(dep_assets) if dep_assets is not None else current_dep_assets(project, slot)
+        tracked = (dict(dep_assets) if dep_assets is not None
+                   else dict(restored_deps) if restored_deps is not None
+                   else current_dep_assets(project, slot))
         if tracked:
             slot["dep_assets"] = tracked
         else:

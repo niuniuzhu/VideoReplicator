@@ -79,6 +79,7 @@ class PictureRequest(BaseModel):
     instruction: str = Field(default="", max_length=4000)
     script: int | None = Field(default=None, ge=1)
     vary: bool = False
+    restore_matched: bool = False
 
 
 class ReferenceVariant(BaseModel):
@@ -179,6 +180,36 @@ def vary_reference_instruction(config, folder, project, owner, slot, instruction
     if not varied:
         return instruction
     return f"{varied}\n\n{tail}" if tail else varied
+
+
+def restore_matched_downstream(project, owner, root_slot, select_asset):
+    """When an upstream slot is restored to a previous version, also restore any downstream slots
+    that already have a matching historical version generated from the same upstream asset ids."""
+    refs = project["scripts"][owner - 1].get("document", {}).get("references", []) if owner <= len(project["scripts"]) else []
+    if not refs:
+        return
+    version_slots = [project["slots"][i] for i in slot_indices(project, owner)]
+    by_name = {s.get("name"): s for s in version_slots if s.get("name")}
+    changed = {root_slot.get("name")}
+    for ref in refs:
+        deps = list(ref.get("depends_on") or ())
+        if not deps or not any(d in changed for d in deps):
+            continue
+        target = by_name.get(ref["name"])
+        if not target or not target.get("history"):
+            continue
+        wanted = {d: by_name[d]["asset"]["id"] for d in deps if d in by_name and by_name[d].get("asset") and not by_name[d]["asset"].get("missing")}
+        if len(wanted) != len(deps):
+            continue
+        match = next((h for h in target["history"] if (h.get("dep_assets") or {}) == wanted), None)
+        if not match:
+            continue
+        try:
+            asset = select_asset(UUID(match["id"]))
+        except (KeyError, ValueError):
+            continue
+        set_picture(project, target, asset, dep_assets=match.get("dep_assets"))
+        changed.add(target.get("name"))
 
 
 def slot_reference_inputs(project, owner, number, slot, prompts):
@@ -1097,6 +1128,8 @@ def register(app, config, catalog):
             slot = p["slots"][item(slot_indices(p, owner), number)]
             if body.asset:
                 set_picture(p, slot, desk.selected_asset(body.asset))
+                if body.restore_matched:
+                    restore_matched_downstream(p, owner, slot, desk.selected_asset)
                 return
             if body.upload:
                 if len(body.upload.data) > config.app.max_model_file_mb * 1024**2 * 4/3 + 100:

@@ -1186,7 +1186,19 @@ class ProjectListeningTest(unittest.TestCase):
                 self.assertTrue(res1_new.json()["slots"][1]["deps_stale"])
                 res2_sync = client.post(route + "/slots/2", json={"script": 1, "instruction": "演出服同步"})
                 self.assertEqual(res2_sync.status_code, 200, res2_sync.text)
-                self.assertFalse(res2_sync.json()["slots"][1]["deps_stale"])
+                synced = res2_sync.json()["slots"]
+                self.assertFalse(synced[1]["deps_stale"])
+                # Previous versions are preserved in per-slot history with dep_assets snapshots.
+                self.assertEqual(synced[0]["history"][0]["id"], slot1_aid)
+                slot2_v1_id = synced[1]["history"][0]["id"]
+                self.assertEqual(synced[1]["history"][0]["dep_assets"], {"女主·便装": slot1_aid})
+                # Restoring upstream with restore_matched=True also restores the matching downstream version.
+                restored = client.post(route + "/slots/1", json={"asset": slot1_aid, "restore_matched": True})
+                self.assertEqual(restored.status_code, 200, restored.text)
+                after = restored.json()["slots"]
+                self.assertEqual(after[0]["asset"]["id"], slot1_aid)
+                self.assertEqual(after[1]["asset"]["id"], slot2_v1_id)
+                self.assertFalse(after[1]["deps_stale"])
 
     def test_optional_bible_fields_and_variant_regeneration(self):
         import base64
