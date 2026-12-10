@@ -8,7 +8,7 @@ import {startScriptWrite} from "./mv2-script.js";
 const COUNTS = [1, 2, 3, 4, 5, 6];
 const AUTO = "auto";
 
-export async function renderDirections(view,p,{post,go,url,reload,current,line,writeElsewhere,formats:loadFormats}){
+export async function renderDirections(view,p,{post,go,url,reload,current,line,writeElsewhere,tree,formats:loadFormats}){
   // Formats whose prompt file is broken are left out and listed, so the rest stay usable.
   let formats=[], problems=[], labels={};
   try{({formats,problems,direction_fields:labels}=await loadFormats());}catch{}
@@ -30,6 +30,7 @@ export async function renderDirections(view,p,{post,go,url,reload,current,line,w
     <header><h2>方案</h2><span data-total></span>
       <button type="button" class="text-button" data-select-mode aria-pressed="false" hidden>选择</button>
       ${ready?`<button type="button" class="icon-button" data-generate aria-label="生成方案" title="生成方案"><svg aria-hidden="true"><use href="#i-plus"/></svg></button>`:""}</header>
+    ${!ready && entries.length?`<p class="direction-blocked muted" role="note">歌曲分析未完成，暂不能生成新方案。${link(url("audio"),"去歌曲")}</p>`:""}
     <div class="direction-task" hidden><span role="status"></span> <button class="secondary" type="button" hidden></button></div>
     <div class="direction-bulk" hidden><span role="status" data-picked></span>
       <button type="button" class="text-button" data-pick-all>全选</button>
@@ -185,6 +186,13 @@ export async function renderDirections(view,p,{post,go,url,reload,current,line,w
 
   // One project, one idea: with a script written, another idea goes to a new project.
   const elsewhere=d=>writeElsewhere && line?.direction!==d.id;
+  // What the current script has built on it, as "12 张参考图和 2 次切镜"; "" when nothing.
+  const detached=n=>{
+    const s=p.scripts[n-1];
+    const pictures=s && !s.draft && tree ? tree.refs(n).usable : 0;
+    const cuts=tree ? tree.boardsOf(n).length : 0;
+    return [pictures && " "+pictures+" 张参考图", cuts && " "+cuts+" 次切镜（含已拍的成片）"].filter(Boolean).join("和");
+  };
   function show(run,d){
     const used=versions(d.id);
     // Format fields read as a compact grid; the shared facts keep the label list below it.
@@ -201,29 +209,49 @@ export async function renderDirections(view,p,{post,go,url,reload,current,line,w
       ${kind?`<p class="direction-kind">${esc(kind)}${pick?"<span> · 导演推荐</span>":""}</p>`:""}
       <header><h2>${esc(d.title)}</h2>${line?.direction===d.id?'<span class="badge succeeded direction-current">当前方案</span>':""}<button class="icon-button" type="button" data-delete title="删除方案" aria-label="删除方案 ${esc(d.title)}"><svg aria-hidden="true"><use href="#i-trash"/></svg></button></header>
       ${pick?`<p class="direction-why">${esc(pick)}</p>`:""}
-      <div class="direction-origin">${used.map(v=>link(url("script?v="+v.n),(v.draft?"继续草稿 V":"查看剧本 V")+v.n)).join(" ")}</div>
+      <div class="direction-origin">${used.map(v=>link(url("script?v="+v.n),(v.draft?"继续第 "+v.n+" 稿草稿":"查看第 "+v.n+" 稿"))).join(" ")}</div>
       ${instruction?`<div class="direction-instruction"><span class="direction-instruction-label">创作要求</span><p>${esc(instruction)}</p></div>`:""}
       <p class="direction-concept">${esc(d.concept)}</p>
-      ${elsewhere(d)?`<div class="v2-tools direction-actions"><button type="button" class="primary" data-elsewhere>在新项目中写</button></div><p role="status" data-away-status></p>`
-        :`<form data-adopt>${submit(line?.direction===d.id && used.length?"按此方案重写一稿":"用此方案写剧本")}</form>`}
+      ${elsewhere(d)?`<div class="v2-tools direction-actions"><button type="button" class="secondary" data-elsewhere>在新项目中写</button></div><p role="status" data-away-status></p>`
+        :`<form data-adopt>${line?.direction===d.id && used.length?'<button class="secondary" type="submit">按此方案重写一稿</button>':submit("用此方案写剧本")}</form>`}
       ${facets.length?`<dl class="direction-facets">${facets.map(f=>`<div><dt>${esc(f.label)}</dt><dd>${esc(f.text)}</dd></div>`).join("")}</dl>`:""}
       <dl class="direction-facts">${facts.map(([k,v])=>`<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>
       ${timeline}
       ${run.song_interpretation?`<details class="direction-interpretation"><summary>${esc(label("song_interpretation","全曲解读"))}</summary><p>${esc(run.song_interpretation)}</p></details>`:""}</section>`;
     const away=reader.querySelector("[data-elsewhere]");
-    if(away)away.onclick=async()=>{
-      away.disabled=true;
-      const status=reader.querySelector("[data-away-status]");
-      status.textContent="正在复制项目并按此方案写剧本…";
-      try{await writeElsewhere(d);}catch(error){status.textContent=error.message;away.disabled=false;}
+    if(away)away.onclick=()=>{
+      confirmDelete(
+        "在新项目中写剧本",
+        `当前项目已有剧本。确认复制出新项目「${p.name} · ${d.title}」（保留歌曲与方案）并立即生成剧本吗？原项目不受影响。`,
+        async () => {
+          away.disabled=true;
+          const status=reader.querySelector("[data-away-status]");
+          status.textContent="正在复制项目并按此方案写剧本…";
+          try{await writeElsewhere(d);return {message:"已创建新项目并开始写剧本"};}
+          catch(error){status.textContent=error.message;away.disabled=false;throw error;}
+        },
+        "复制并写剧本",
+        "取消",
+        "primary",
+      );
     };
-    bind(reader.querySelector("form"),async()=>{
+    const rewrite=async()=>{
       const updated=await post("script-drafts?expected="+rev(),{direction_id:d.id});
       const version=updated.scripts.length;
       startScriptWrite.add(p.id+"/"+version);
       await go("script?v="+version);
-    });
-    reader.querySelector("[data-delete]").onclick=()=>confirmDelete("删除方案","从列表移除「"+d.title+"」？已采用此方案的剧本会保留原稿。",()=>removeDirections([d.id]));
+    };
+    const adopt=reader.querySelector("form[data-adopt]");
+    bind(adopt,rewrite);
+    // A new script starts with no pictures or shot lists, so the line after 剧本 empties; say so first.
+    const loses=adopt && line?.direction===d.id && line.script ? detached(line.script) : "";
+    if(loses)adopt.onsubmit=event=>{
+      event.preventDefault();
+      confirmDelete("按此方案重写一稿",
+        `新的一稿会成为当前剧本，参考图、分镜、拍摄和成片都从空白开始：当前稿的${loses}不会带过去。原稿连同这些内容都留在剧本「历史」里，随时可以切回。`,
+        async()=>{await rewrite();return {message:""};}, "开始重写", "取消", "primary");
+    };
+    reader.querySelector("[data-delete]").onclick=()=>confirmDelete("删除方案","从列表移除「"+d.title+"」？已采用此方案的剧本会保留原稿。此操作不可撤销。",()=>removeDirections([d.id]));
   }
   function select(id){
     const {run,direction:d}=entries.find(e=>e.direction.id===id) || entries[0];
@@ -259,7 +287,7 @@ export async function renderDirections(view,p,{post,go,url,reload,current,line,w
   bulk.querySelector("[data-delete-picked]").onclick=()=>{
     const ids=[...picked];
     const used=ids.filter(id=>versions(id).length).length;
-    confirmDelete("删除方案","删除选中的 "+ids.length+" 个方案？"+(used?"其中 "+used+" 个已写过剧本，剧本会保留原稿。":"删除后不能恢复。"),()=>removeDirections(ids));
+    confirmDelete("删除方案","删除选中的 "+ids.length+" 个方案？"+(used?"其中 "+used+" 个已写过剧本，剧本会保留原稿。":"")+"此操作不可撤销。",()=>removeDirections(ids));
   };
   picker.onchange=()=>select(picker.value);
 

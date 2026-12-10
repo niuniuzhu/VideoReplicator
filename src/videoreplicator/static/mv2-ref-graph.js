@@ -372,6 +372,7 @@ export function createCanvasController(viewportEl, worldEl, {zoomLabel, minScale
   }
 
   const onWheel = event => {
+    if (!event.ctrlKey && !event.metaKey) return;
     event.preventDefault();
     const factor = Math.exp(-event.deltaY * 0.0014);
     zoomAt(factor, event.clientX, event.clientY);

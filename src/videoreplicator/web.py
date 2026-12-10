@@ -10,6 +10,7 @@ from typing import Literal
 from urllib.parse import unquote, urlsplit
 
 from fastapi import Depends, FastAPI, Header, Query, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.openapi.docs import get_redoc_html, get_swagger_ui_html, get_swagger_ui_oauth2_redirect_html
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -25,6 +26,7 @@ from .mv_clip import MVOutputOptions
 from .music_listening import analyze_song
 from .service import Service
 from .storage import identifier, process_lock
+from .mv2_projects import ProjectBusy
 from . import media
 from .web_library import register as register_library
 
@@ -144,7 +146,7 @@ def video_job_request(store, current, record_id, version, clip_index, body):
         if isinstance(frame, ClipFrame):
             job, data = mv_records_store.extract_frame(store, current.app, record_id, frame.job_id, frame.edge)
             edge = "首帧" if frame.edge == "first_frame" else "尾帧"
-            name = f"V{job['request']['version']} · 分镜 {job['request']['clip_index'] + 1} · {edge}"
+            name = f"镜 {job['request']['clip_index'] + 1:02d} · {edge}"
             images.append((role, name, "image/png", data, frame.model_dump()))
             if role == "first_frame" and body.continue_motion:
                 path = store.resolve(f"jobs/{job['id']}/result.mp4")
@@ -280,6 +282,16 @@ def register_mv_routes(app, config, service, submission_lock):
     @app.post(batch_path + "/{run_id}/resume", tags=["MV 制作"])
     def resume_batch(record_id: str, version: int, run_id: str):
         mv_batch.resume(service.store, record_id, version, run_id)
+        return mv_batch.view(service.store, record_id, version)
+
+    @app.post(batch_path + "/{run_id}/stop", tags=["MV 制作"])
+    def stop_batch(record_id: str, version: int, run_id: str):
+        mv_batch.stop(service.store, record_id, version, run_id)
+        return mv_batch.view(service.store, record_id, version)
+
+    @app.post(batch_path + "/{run_id}/skip", tags=["MV 制作"])
+    def skip_batch(record_id: str, version: int, run_id: str):
+        mv_batch.skip(service.store, record_id, version, run_id)
         return mv_batch.view(service.store, record_id, version)
 
     @app.put("/api/mv/records/{record_id}/versions/{version}/images/{slot}", tags=["MV 制作"])
@@ -430,9 +442,27 @@ def protect(app, config):
             response.headers["Content-Security-Policy"] = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self' blob:; frame-ancestors 'none'"
         return response
 
+    def format_validation_error(exc):
+        errors = exc.errors() if hasattr(exc, "errors") else []
+        if not errors:
+            return config.redact(str(exc))
+        parts = []
+        for err in errors[:3]:
+            loc = [str(x) for x in err.get("loc", ()) if x not in ("body", "query", "path")]
+            field = ".".join(loc)
+            msg = err.get("msg", "参数无效")
+            parts.append(f"{field}：{msg}" if field else msg)
+        more = f"（另有 {len(errors) - 3} 项）" if len(errors) > 3 else ""
+        return config.redact("请求参数有误：" + "；".join(parts) + more)
+
     @app.exception_handler(KeyError)
     async def missing(request, exc):
-        return JSONResponse({"detail": str(exc)}, status_code=404)
+        detail = exc.args[0] if exc.args and isinstance(exc.args[0], str) else str(exc)
+        return JSONResponse({"detail": config.redact(detail)}, status_code=404)
+
+    @app.exception_handler(ProjectBusy)
+    async def busy(request, exc):
+        return JSONResponse({"detail": config.redact(str(exc))}, status_code=409)
 
     @app.exception_handler(ValueError)
     async def invalid(request, exc):
@@ -440,7 +470,11 @@ def protect(app, config):
 
     @app.exception_handler(ValidationError)
     async def validation(request, exc):
-        return JSONResponse({"detail": str(exc)}, status_code=422)
+        return JSONResponse({"detail": format_validation_error(exc)}, status_code=422)
+
+    @app.exception_handler(RequestValidationError)
+    async def request_validation(request, exc):
+        return JSONResponse({"detail": format_validation_error(exc)}, status_code=422)
 
 
 def register_video_routes(app, config, service, submission_lock):

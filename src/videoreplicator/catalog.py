@@ -10,6 +10,7 @@ from fastapi.responses import Response
 from PIL import Image
 from pydantic import BaseModel, Field
 
+from .mv2_projects import cut_label
 from .storage import now, read_json
 from .mv_records import uploaded_frame
 
@@ -161,13 +162,13 @@ class Catalog:
                 version = s.get("script") or max(1, len(p.get("scripts", [])))
                 positions[version] = positions.get(version, 0) + 1
                 if (s["asset"] or {}).get("id") in keys:
-                    refs.append(f"{p['name']} · 剧本 V{version} · 槽位 {positions[version]}")
+                    refs.append(f"{p['name']} · 第 {version} 稿 · 参考图 {positions[version]}")
             for n,b in enumerate(p["boards"],1):
                 if any(r["asset"]["id"] in keys for r in b["refs"]):
-                    refs.append(f"{p['name']} · 分镜 V{n}")
+                    refs.append(f"{p['name']} · {cut_label(p, n)}")
                 for i,c in enumerate(b["clips"],1):
                     if ((c.get("opening_frame") or {}).get("asset") or {}).get("id") in keys:
-                        refs.append(f"{p['name']} · 分镜 V{n} · 镜 {i} 首帧")
+                        refs.append(f"{p['name']} · {cut_label(p, n)} · 镜 {i:02d} 首帧")
         def mentions(value):
             if isinstance(value, str):
                 return value in keys
@@ -203,7 +204,14 @@ def register(app, store, config):
             for f in cat.folder.parent.glob("*/project.json"):
                 p=read_json(f); labels[p["id"]]=p["name"]
             sources=db.execute("SELECT s.* FROM picture_sources s JOIN pictures p ON s.picture=p.id WHERE deleted=0").fetchall()
-            projects={s["project"]:labels.get(s["project"],s["project"]) for s in sources}
+            def fallback_label(proj):
+                if proj == "upload":
+                    return "手动上传"
+                raw = proj.removeprefix("mv2_")
+                if len(raw) >= 16 and all(c in "0123456789abcdef" for c in raw.lower()):
+                    return f"已删除项目（{raw[:6]}）"
+                return proj
+            projects={s["project"]:labels.get(s["project"], fallback_label(s["project"])) for s in sources}
             kinds=sorted({s["kind"] for s in sources})
             where=""" WHERE p.deleted=0 AND instr(lower(p.name),lower(?)) AND EXISTS(
                 SELECT 1 FROM picture_sources s WHERE s.picture=p.id AND (?='' OR s.project=?) AND (?='' OR s.kind=?))"""

@@ -8,7 +8,7 @@ export function frameThumbnail(base, jobId, edge) {
   return img;
 }
 
-function frameButton(base, job, edge, take, choose) {
+function frameButton(base, job, edge, take, choose, board) {
   const img = frameThumbnail(base, job.id, edge);
   const pick = document.createElement("button");
   pick.type = "button"; pick.className = "secondary";
@@ -22,7 +22,7 @@ function frameButton(base, job, edge, take, choose) {
     if (!img.naturalWidth) {
       pick.disabled = true; caption.textContent = "读取"+frameLabels[edge]+"…"; img.src = img.src; return;
     }
-    choose({job_id:job.id,edge}, img,`分镜 ${job.clip_index+1} · ${take} · ${frameLabels[edge]}（分镜版 V${job.version}）`);
+    choose({job_id:job.id,edge}, img,`镜 ${shotNumber(job.clip_index)} · ${take} · ${frameLabels[edge]}（${board.cut_names?.[job.version] || "分镜 " + job.version}）`);
   };
   return pick;
 }
@@ -35,7 +35,7 @@ function takeRow(base, board, job, number, choose) {
   const title = document.createElement("strong");
   title.textContent = take + (adopted ? " · 已选用" : "");
   row.append(title);
-  for (const edge of Object.keys(frameLabels)) row.append(frameButton(base, job, edge, take, choose));
+  for (const edge of Object.keys(frameLabels)) row.append(frameButton(base, job, edge, take, choose, board));
   return row;
 }
 
@@ -53,7 +53,7 @@ function renderGroups(groups, feedback, sources, version, {base, board, role, ne
     const group = document.createElement("details");
     const summary = document.createElement("summary");
     const takes = byShot.get(shot);
-    summary.textContent = "分镜 " + (shot+1) + (shot===adjacent ? (role === "first_frame" ? " · 上一镜" : " · 下一镜") : "");
+    summary.textContent = "镜 " + shotNumber(shot) + (shot===adjacent ? (role === "first_frame" ? " · 上一镜" : " · 下一镜") : "");
     group.append(summary);
     group.open = shot === order[0];
     takes.forEach((job,i) => group.append(takeRow(base, board, job, takes.length-i, choose)));
@@ -69,8 +69,8 @@ export async function openFrameLibrary(library, {board, base, index, role, neigh
   const page = document.createElement("section");
   page.className = "mv-frame-picker";
   page.innerHTML = `<header><button type="button" class="secondary" data-back>返回</button>
-    <strong>为分镜 ${index+1} 选择${frameLabels[role]}</strong></header>
-    <div class="mv-picker-list"><label>分镜版本<select></select></label>
+    <strong>为镜 ${shotNumber(index)} 选择${frameLabels[role]}</strong></header>
+    <div class="mv-picker-list"><label>取自<select></select></label>
     <p role="status">读取成片中…</p><div data-groups></div></div>`;
   dialog.append(page);
   dialog.classList.add("picking-frame");
@@ -111,7 +111,7 @@ export async function openFrameLibrary(library, {board, base, index, role, neigh
       sources = await api(base);
       if (!page.isConnected) return;
       const numbers = [...new Set([board.number,...sources.map(job => job.version)])].sort((a,b) => b-a);
-      versions.replaceChildren(...numbers.map(n => new Option("V"+n,n)));
+      versions.replaceChildren(...numbers.map(n => new Option(board.cut_names?.[n] || "分镜 " + n, n)));
       versions.value = sources.find(job => job.version === board.number)?.version ?? sources[0]?.version ?? board.number;
       versions.parentElement.hidden = numbers.length === 1;
       render();

@@ -1,5 +1,6 @@
 """Director desk project files and versioned slots."""
 from contextlib import contextmanager
+import time
 
 from .storage import now, process_lock, read_json, write_json
 
@@ -135,8 +136,21 @@ def adapt_for_display(project):
     return project
 
 
+def cut_label(project, number):
+    """A shot list as the desk names it: its script draft and which cut of that draft it is
+    (the global board number means nothing to the user)."""
+    board = project["boards"][number - 1]
+    nth = sum(1 for other in project["boards"][:number] if other["script"] == board["script"])
+    return f"第 {board['script']} 稿 · 第 {nth} 次切镜"
+
+
 class ProjectBusy(ValueError):
-    pass
+    """Another operation holds the project; the web layer answers 409, a wait rather than a failure."""
+
+
+QUICK_OPERATION = "处理另一个操作"
+# A note older than this was left by a process that died while holding the lock.
+STALE_NOTE_SECONDS = 1800
 
 
 class Projects:
@@ -151,18 +165,47 @@ class Projects:
         return load(self.path(pid))
 
     @contextmanager
-    def locked(self, pid):
-        """Hold the project's process lock; another operation in progress is a ProjectBusy error."""
+    def locked(self, pid, label=QUICK_OPERATION):
+        """Hold the project's process lock; another operation in progress is a ProjectBusy error.
+        The holder leaves what it is doing next to the lock, so the refusal can name it."""
+        note = self.path(pid).with_suffix(".busy")
         with process_lock(self.path(pid).with_suffix(".lock")) as acquired:
             if not acquired:
-                raise ProjectBusy("项目正在处理另一个操作，请稍后重试")
-            yield
+                try:
+                    running = note.read_text(encoding="utf-8").strip()
+                except OSError:
+                    running = ""
+                raise ProjectBusy(f"项目正在{running or QUICK_OPERATION}，完成后再试")
+            try:
+                note.write_text(label, encoding="utf-8")
+            except OSError:
+                pass
+            try:
+                yield
+            finally:
+                try:
+                    note.unlink()
+                except OSError:
+                    pass
 
-    def change(self, pid, action, expected=None, *, touch=True):
+    def running(self, pid):
+        """The long operation holding the project (song analysis, script writing, a picture…), so every
+        step of the desk can show it; quick saves are not reported. elapsed is in seconds."""
+        note = self.path(pid).with_suffix(".busy")
+        try:
+            label = note.read_text(encoding="utf-8").strip()
+            elapsed = time.time() - note.stat().st_mtime
+        except OSError:
+            return None
+        if not label or label == QUICK_OPERATION or elapsed > STALE_NOTE_SECONDS:
+            return None
+        return {"label": label, "elapsed": max(0, round(elapsed))}
+
+    def change(self, pid, action, expected=None, *, touch=True, label=QUICK_OPERATION):
         path = self.path(pid)
         if not path.exists():
             raise KeyError("项目不存在")
-        with self.locked(pid):
+        with self.locked(pid, label):
             project = self.read(pid)
             if expected is not None and project["updated"] != expected:
                 raise ValueError("项目已更新，请刷新后重试")

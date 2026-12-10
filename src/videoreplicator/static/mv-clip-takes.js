@@ -85,7 +85,7 @@ function markSelected(card, select, adopt, board, clip) {
     adopted.hidden = select.length < 2;
     adopted.textContent = selectedIndex < 0 ? "未设成片 · 默认 V" + select.length : "成片用 V" + (select.length - selectedIndex);
   }
-  adopt.title = chosen ? "取消后成片改用最新版本" : "成片、导出和连看都用这一版，相邻分镜也优先从它取帧";
+  adopt.title = chosen ? "取消后成片改用最新版本" : "成片、导出和连看都用这一版，相邻镜头也优先从它取帧";
 }
 
 function showTakeDetails(card, tray, request, board, index, cards, panels) {
@@ -156,14 +156,14 @@ function renderTakeOptions(card, select, clip, videos) {
 
 export function bindClipTakes(card, tray, board, index, {cards, path, video, sequenceKey, panels, refresh, tasks, updatePrompt, shots}) {
   const clip = board.clips[index];
-  const heading = "分镜 " + (index + 1);
+  const heading = "镜 " + shotNumber(index);
   const select = card.querySelector("[data-history]");
   const updateQuality = bindUpscale(card, video, {path:path + "/clips/" + index, refresh, sequenceKey:sequenceKey + ":" + index});
   card.querySelector("[data-delete-video]").onclick = () => {
     const jobId = select.value;
     const description = select.selectedOptions[0].text;
     const related = select.takes.get(jobId)?.upscale ? "及其超分记录和文件" : "及其 MP4";
-    confirmDelete("删除此成片", `删除 V${board.number} 的${heading}中选中的「${description}」${related}？`, async () => {
+    confirmDelete("删除此成片", `删除${heading}的「${description}」${related}？此操作不可撤销。`, async () => {
       video.removeAttribute("src");
       video.load();
       try {
@@ -220,7 +220,11 @@ export function bindClipTakes(card, tray, board, index, {cards, path, video, seq
       delete select.dataset.latest;
       const review = card.querySelector(".mv-regenerate-dialog");
       card.querySelector(":is([data-result-details],[data-inputs],[data-sequence])[aria-expanded=true]")?.click();
-      if (review.open) review.close();
+      if (review.open) {
+        // The last take went away (deleted here or in another tab) and the editor was built on it.
+        review.close();
+        notice(heading + " 的成片已被删除（可能在其他页签），编辑窗口已关闭。提示词已存为草稿，其他设置没有保留。");
+      }
       card.querySelector("[data-inputs]").hidden = true;
       card.querySelector("[data-result-details]").hidden = true;
       const preview = card.querySelector("[data-video-preview]");

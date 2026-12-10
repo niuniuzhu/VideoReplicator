@@ -186,7 +186,7 @@ export function bindEditorReferences(review, board, clip, {onChange, syncEditor}
       event.preventDefault();
       const large = document.createElement("dialog");
       large.className = "mv-frame-dialog";
-      large.innerHTML = '<form method="dialog"><button class="secondary">关闭</button></form>';
+      large.innerHTML = '<form method="dialog" class="dialog-heading"><span></span><button class="icon-button" title="关闭" aria-label="关闭"><svg aria-hidden="true"><use href="#i-close"/></svg></button></form>';
       const img = thumb.cloneNode(); img.className = "mv-picture-preview";
       large.append(img); document.body.append(large);
       large.onclose = () => large.remove();

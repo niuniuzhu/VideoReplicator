@@ -315,7 +315,7 @@ function showClipSequence(ids, initial, title = "分镜", histories = [], storag
   }
   setPlaybackRange(initial);
   const optionsDialog = $("sequence-options-dialog");
-  const compact = matchMedia("(max-width: 600px)");
+  const compact = narrowerThan("compact");
   const rangeLabel = range.closest("label");
   const optionsButton = $("sequence-options");
   const junctionControls = $("junction-controls");

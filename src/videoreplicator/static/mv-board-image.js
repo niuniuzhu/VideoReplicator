@@ -7,8 +7,7 @@ export function openBoardImage(board, path, applySnapshot, returnFocus, {index, 
   const dialog = document.createElement("dialog");
   dialog.id = "mv-board-image";
   dialog.setAttribute("aria-labelledby", "mv-board-image-title");
-  dialog.innerHTML = `<div class="dialog-heading"><h2 id="mv-board-image-title">替换本版参考图</h2>
-    <span class="muted">V${board.number}</span></div>
+  dialog.innerHTML = `<div class="dialog-heading"><h2 id="mv-board-image-title">替换参考图</h2></div>
     <select aria-label="要替换的参考图"></select>
     <div class="mv-image-comparison">
       <figure><img alt="当前参考图"><figcaption>当前图片</figcaption></figure>
@@ -54,8 +53,8 @@ export function openBoardImage(board, path, applySnapshot, returnFocus, {index, 
     pick.querySelector("[data-name]").textContent = "选择新图";
     dialog.querySelector("figure img").src = (clip?.image_overrides?.[slot.value] || originals[slot.selectedIndex]).url;
     affected=board.clips.flatMap((c,i)=>c.image_overrides?.[slot.value] || c.excluded_images?.includes(Number(slot.value)) ? [] : [i]);
-    dialog.querySelector("[data-impact]").textContent = single ? "只改第 "+(index+1)+" 镜" :
-      "V"+board.number+" · "+(affected.length?"影响镜 "+affected.map(i=>i+1).join("、"):"无镜头引用");
+    dialog.querySelector("[data-impact]").textContent = single ? "只改镜 "+shotNumber(index) :
+      (affected.length?"影响镜 "+affected.map(shotNumber).join("、"):"没有镜头用到这张图");
     if(!single && !sharedSlot){
       const custom=board.clips.filter(c=>c.image_overrides?.[slot.value]).length;
       dialog.querySelector("[data-impact]").textContent=(board.clips.length-custom)+" 镜跟随替换"+(custom?" · "+custom+" 镜保留单独设置":"");

@@ -1,3 +1,5 @@
+import {spaceBelongsToControl} from "./mv2-forms.js";
+
 // 成片 program monitor: plays the whole cut against the song, exactly as it will
 // export. Each shot shows its chosen take (upscaled when the export prefers it);
 // a shot without footage shows the stand-in the export uses, or is skipped.
@@ -179,9 +181,13 @@ export function mountProgram(desk, {clips, total, hasSong, initialShot, onShot, 
       event.preventDefault();
       return bar.querySelector(`[data-program-step="${event.key === "[" ? -1 : 1}"]`).click();
     }
-    // Space and arrows act where they would not press another control: the page, the timeline, the monitor.
-    if (target && target !== document.body && !target.closest(".mv-directory, .studio-program")) return;
-    if (event.key === " ") { event.preventDefault(); if (!event.repeat) bar.querySelector("[data-program-play]:not(:disabled)")?.click(); }
+    // Space and arrows act across the delivery desk unless focused on a link or disclosure.
+    if (target && target !== document.body && !target.closest(".mv-directory, .studio-program, .mv-desk")) return;
+    if (event.key === " ") {
+      if (spaceBelongsToControl(target)) return;
+      event.preventDefault();
+      if (!event.repeat) bar.querySelector("[data-program-play]:not(:disabled)")?.click();
+    }
     else if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
       event.preventDefault();
       seek(now() + (event.shiftKey ? 1 : 0.1) * (event.key === "ArrowLeft" ? -1 : 1));

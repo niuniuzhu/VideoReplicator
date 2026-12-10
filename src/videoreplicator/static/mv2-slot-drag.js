@@ -13,7 +13,8 @@ export function enableSlotDrag(list, saveMove) {
     const before = cards.map(card => card.getBoundingClientRect());
     order.forEach((card, i) => {
       card.style.order = i;
-      card.querySelector("[data-position]").textContent = i + 1;
+      const pos = card.querySelector("[data-position]");
+      if (pos) pos.textContent = i + 1;
     });
     const bounds = list.getBoundingClientRect();
     cards.forEach((card, i) => {
@@ -83,10 +84,11 @@ export function enableSlotDrag(list, saveMove) {
   list.onpointerdown = event => {
     const handle = event.target.closest(".v2-grip");
     if (!handle || !event.isPrimary || event.button !== 0 || drag) return;
-    cards = [...list.children];
+    cards = [...list.children].filter(el => el.matches("[data-number]"));
     if (cards.length < 2) return;
     event.preventDefault();
     const card = handle.closest("[data-number]");
+    if (!card) return;
     const rect = card.getBoundingClientRect();
     drag = {card, id:event.pointerId, order:[...cards], x:event.clientX, y:event.clientY,
       offsetX:event.clientX-rect.left, offsetY:event.clientY-rect.top};

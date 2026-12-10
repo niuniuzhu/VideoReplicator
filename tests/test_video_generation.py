@@ -630,6 +630,43 @@ class VideoGenerationTest(unittest.TestCase):
         items = self.api.get(versions + "/2/batch").json()["run"]["items"]
         self.assertIsNotNone(items[1]["job"])
 
+    def test_batch_pauses_by_hand_and_skips_a_failed_shot(self):
+        from videoreplicator.mv_batch import advance_batches
+
+        body = {"duration": 3, "max_shot": 1, "instruction": "", "pcm": "AAAA", "images": [png_uri()]}
+        clips = [{"start": i, "end": i+1, "prompt": "pan <Picture 1>", "picture": 1} for i in range(3)]
+        with patch("videoreplicator.web.generate_mv_prompt", return_value=clips):
+            board = self.api.post("/api/mv/storyboard", json=body).raise_for_status().json()
+        route = f"/api/mv/records/{board['record_id']}/versions/1/batch"
+        shots = [{"generate": True}, {"generate": True, "tail": True, "motion": True}, {"generate": True}]
+        run = self.api.post(route, json={"shots": shots}).raise_for_status().json()["run"]["id"]
+        advance_batches(self.store, self.service.config)
+        first = self.api.get(route).json()["run"]["items"][0]["job"]
+
+        # Paused by hand: the submitted shot keeps its job and nothing new is submitted.
+        self.assertEqual(self.api.post(f"{route}/{run}/skip").status_code, 400)
+        paused = self.api.post(f"{route}/{run}/stop").raise_for_status().json()
+        self.assertEqual((paused["state"], paused["run"]["stopped"]), ("failed", True))
+        self.assertEqual(self.api.post(f"{route}/{run}/skip").status_code, 400)
+        self.store.update_job(first, status="failed", error="test failure")
+        advance_batches(self.store, self.service.config)
+        self.assertEqual(len(self.store.jobs()), 1)
+        resumed = self.api.post(f"{route}/{run}/resume").raise_for_status().json()
+        self.assertEqual(resumed["state"], "running")
+        self.assertNotIn("stopped", resumed["run"])
+
+        # The resumed queue finds the failed shot; skipping it drops the next shot's tail link.
+        advance_batches(self.store, self.service.config)
+        self.assertEqual(self.api.get(route).json()["state"], "failed")
+        skipped = self.api.post(f"{route}/{run}/skip").raise_for_status().json()
+        self.assertEqual(skipped["state"], "running")
+        self.assertEqual(skipped["run"]["items"][0]["state"], "skipped")
+        self.assertEqual((skipped["run"]["items"][1]["tail"], skipped["run"]["items"][1]["motion"]), (False, False))
+        advance_batches(self.store, self.service.config)
+        second = self.store.job(self.api.get(route).json()["run"]["items"][1]["job"])
+        self.assertNotIn("first_frame", second["request"])
+        self.assertEqual(self.api.post(f"{route}/{run}/stop").raise_for_status().json()["state"], "failed")
+
     def test_batch_recovers_job_committed_before_plan_update(self):
         from videoreplicator.mv_batch import advance_batches
 

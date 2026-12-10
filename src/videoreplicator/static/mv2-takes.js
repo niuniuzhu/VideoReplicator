@@ -40,10 +40,12 @@ export function mountTakeStrips(desk, {recordId, clips, images}, signal) {
       const pending = ["running", "queued", "loading"].includes(state);
       const adopted = options.find(option => option.hasAttribute("data-adopted"));
       const used = adopted || options[0];
+      // A radio group is one Tab stop: the checked take (or the first) takes focus, arrows move.
+      const stop = options.some(option => option.value === select.value) ? select.value : options[0]?.value;
       const tiles = options.map((option, k) => {
         const version = "V" + (options.length - k), take = select.takes?.get(option.value);
         const notes = [option === used ? (adopted ? "成片用这版" : "成片用 · 默认") : k === 0 ? "最新" : "", upscaleLabel(take)].filter(Boolean);
-        return `<button type="button" class="studio-take${option === used ? " is-used" : ""}" role="radio" aria-checked="${option.value === select.value}"
+        return `<button type="button" class="studio-take${option === used ? " is-used" : ""}" role="radio" aria-checked="${option.value === select.value}" tabindex="${option.value === stop ? 0 : -1}"
           data-take="${esc(option.value)}" title="预览 ${version}"><span class="studio-take-frame"><img alt="" loading="lazy" decoding="async"
           src="/api/mv/records/${encodeURIComponent(recordId)}/frame-sources/${encodeURIComponent(option.value)}/first_frame?thumbnail=true">${option === used ? `<em><svg aria-hidden="true"><use href="#i-check"/></svg>成片用</em>` : ""}</span>
           <b>${version}</b><small>${notes.join(" · ") || "&nbsp;"}</small></button>`;
@@ -51,9 +53,7 @@ export function mountTakeStrips(desk, {recordId, clips, images}, signal) {
       if (pending) tiles.unshift(`<span class="studio-take is-pending"><span class="studio-take-frame"><span class="studio-take-spin" aria-hidden="true"></span></span>
         <b>V${options.length + 1}</b><small>${state === "queued" || status?.dataset.queued === "true" ? "排队中" : "生成中"}</small></span>`);
       const html = tiles.join("");
-      if (list.dataset.html !== html) {
-        list.dataset.html = html;
-        list.innerHTML = html;
+      if (replaceMarkup(list, html)) {
         for (const image of list.querySelectorAll("img")) image.onerror = () => {
           const fallback = reference();
           if (fallback && image.getAttribute("src") !== fallback) image.src = fallback;
@@ -62,6 +62,8 @@ export function mountTakeStrips(desk, {recordId, clips, images}, signal) {
       list.hidden = !tiles.length;
       const failed = ["failed", "error"].includes(state);
       empty.hidden = tiles.length > 0;
+      // No takes and nothing to report: the rail steps aside and the stage takes its width.
+      strip.toggleAttribute("data-empty", !tiles.length && !failed);
       empty.classList.toggle("is-failed", failed);
       empty.textContent = failed ? "上次生成失败" + (status.textContent.trim() ? "：" + status.textContent.trim() : "") + "。调整后在右侧重新生成。"
         : "还没有版本。点「生成视频」，生成的每一版都排在这里。";

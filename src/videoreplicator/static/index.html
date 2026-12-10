@@ -17,7 +17,6 @@
     <link rel="stylesheet" href="/static/mv-workspace.css" />
     <link rel="stylesheet" href="/static/mv2.css" />
     <link rel="stylesheet" href="/static/mv-batch.css" />
-    <script type="module" src="/static/mv.js"></script>
     <script src="/static/assets.js" defer></script>
     <script src="/static/candidate-edit.js" defer></script>
     <script src="/static/storyboard.js" defer></script>
@@ -128,7 +127,7 @@
         <a href="#calls" id="nav-calls" class="nav-link" title="调用记录"><svg aria-hidden="true"><use href="#i-activity" /></svg><span class="label">调用记录</span></a>
       </nav>
       <div class="side-foot">
-        <span class="local-label" title="素材保存在本地，模型按需调用"><span class="dot"></span><span class="label">本地工作空间</span></span>
+        <button id="status-toggle" type="button" class="local-label" aria-haspopup="dialog" title="查看本地模型配置状态"><span class="dot"></span><span class="label">本地工作空间</span></button>
         <div class="side-tools">
           <button id="theme-toggle" class="icon-button theme-toggle" type="button" aria-label="切换主题" aria-pressed="true" title="切换为浅色主题">
             <svg aria-hidden="true" viewBox="0 0 24 24">
@@ -216,7 +215,12 @@
               </div>
             </div>
           </div>
-          <div id="videos" aria-live="polite">
+          <form id="library-filter" class="library-filters">
+            <label>视频名称<input type="search" id="library-query" placeholder="搜索文件名" /></label>
+            <label>分析状态<select id="library-status"><option value="">全部</option><option value="not_started">待分析</option><option value="queued">排队中</option><option value="running">进行中</option><option value="failed">失败</option><option value="interrupted">已中断</option><option value="succeeded">已完成</option></select></label>
+            <button type="reset" class="text-button" hidden>清除筛选</button>
+          </form>
+          <div id="videos">
             <div class="empty"><h3>正在读取视频库…</h3></div>
           </div>
           <div class="pagination">
@@ -244,149 +248,8 @@
           <audio preload="metadata" aria-label="项目原曲"></audio>
         </div>
       </section>
-      <section id="mv2-video-workspace" class="mv-workspace-page studio-workspace" hidden aria-label="分镜与成片"></section>
-      <section id="mv-view" class="mv-workspace-page" hidden aria-labelledby="mv-title">
-        <div class="mv-title-row">
-          <a id="mv-back" class="back-link icon-button" href="#mv-studio" aria-label="返回 MV 导演台" title="返回 MV 导演台"><svg aria-hidden="true"><use href="#i-back" /></svg></a>
-          <h1 id="mv-title" tabindex="-1">MV 制作</h1>
-          <div id="mv-name-editor" hidden><input id="mv-name" maxlength="255" aria-label="记录名称" autocomplete="off" /></div>
-          <div id="mv-detail-tools" class="mv-title-tools" hidden>
-            <button id="mv-batch" type="button" class="secondary" aria-haspopup="dialog">批量生成视频</button>
-            <button id="mv-edit-name" class="icon-button" type="button" aria-label="编辑记录名称" title="编辑记录名称" hidden><svg aria-hidden="true"><use href="#i-edit" /></svg></button>
-            <button type="button" class="icon-button" popovertarget="mv-project-menu" aria-label="更多项目操作" title="更多项目操作"><svg aria-hidden="true"><use href="#i-more" /></svg></button>
-            <div id="mv-project-menu" class="mv-file-actions" popover>
-              <button id="mv-delete" class="icon-button danger" type="button" aria-label="删除整条记录" title="删除整条记录"><svg aria-hidden="true"><use href="#i-trash" /></svg>删除项目</button>
-            </div>
-          </div>
-        </div>
-        <div id="mv-load-state" hidden><p class="state-message" role="status" id="mv-load-message"></p><button type="button" class="secondary" id="mv-retry-load" hidden>重新读取</button></div>
-        <div class="section-heading mv-result-heading">
-          <label id="mv-version-label" for="mv-version">分镜方案</label>
-          <select id="mv-version"></select>
-          <button id="mv-replace-reference" class="secondary" type="button" aria-haspopup="dialog" title="替换本版参考图">替换参考图</button>
-          <button class="secondary" type="button" id="mv-materials" aria-controls="mv-composer" aria-expanded="false" hidden>素材与设置</button>
-          <button type="button" class="icon-button" popovertarget="mv-version-menu" aria-label="更多方案操作" title="更多方案操作"><svg aria-hidden="true"><use href="#i-more" /></svg></button>
-          <div id="mv-version-menu" class="mv-file-actions" popover>
-            <button id="mv-delete-version" class="icon-button danger" type="button" aria-label="删除当前分镜版本" title="删除当前分镜版本"><svg aria-hidden="true"><use href="#i-trash" /></svg>删除方案</button>
-            <a id="mv-calls-link" class="icon-button" href="#calls" aria-label="查看此 MV 的调用记录" title="查看此 MV 的调用记录"><svg aria-hidden="true"><use href="#i-clock" /></svg>查看调用</a>
-          </div>
-        </div>
-        <div id="mv-composer" class="panel mv-composer">
-          <div class="mv-version-context">
-            <details id="mv-listening" hidden><summary>听感</summary><div class="listening-report" id="mv-listening-text"></div></details>
-            <details id="mv-lyrics" hidden><summary>识别歌词 · 原曲时间</summary><pre class="h3-prompt" id="mv-lyrics-text"></pre></details>
-          </div>
-          <div class="mv-row">
-            <div class="mv-media-field mv-reference-field">
-              <span class="mv-field-label">参考画面 <span id="mv-image-count" aria-live="polite">0 / 9</span>
-                <button id="mv-edit-reference" type="button" class="icon-button" aria-label="替换本版参考图" title="替换本版参考图" aria-haspopup="dialog" hidden><svg aria-hidden="true"><use href="#i-refresh" /></svg></button></span>
-              <button type="button" class="secondary" id="mv-catalog">从资产库选</button><div class="mv-anchor"><div class="mv-images" id="mv-images">
-                <input id="mv-image-input" hidden type="file" multiple accept="image/png,image/jpeg,image/webp" />
-                <button id="mv-stack" class="mv-stack" type="button" aria-expanded="false" aria-controls="mv-gallery" hidden></button>
-                <div id="mv-gallery" class="mv-gallery" inert></div>
-                <button id="mv-close-images" class="secondary" type="button" aria-controls="mv-gallery">收起参考图</button>
-                <button class="mv-slot mv-add-photo" id="mv-add" type="button" aria-label="添加参考图"><span aria-hidden="true">＋</span>参考图</button>
-                <button class="mv-add-photo-more" id="mv-add-more" type="button" aria-label="添加参考图" hidden>＋</button>
-              </div></div>
-            </div>
-            <div class="mv-media-field mv-song">
-              <span class="mv-field-label">歌曲</span>
-              <input id="mv-audio-input" hidden type="file" accept=".mp3,.wav,.flac" />
-              <button class="mv-slot" id="mv-audio-add" type="button" aria-label="选择歌曲"><span aria-hidden="true">＋</span>歌曲</button>
-              <div id="mv-player" hidden>
-                <span id="mv-track-name"></span>
-                <audio id="mv-audio" preload="metadata"></audio>
-                <button id="mv-track-details" class="text-button" type="button" popovertarget="mv-song-details" aria-label="查看歌曲进度和更换歌曲"><span>0:00</span> ▾</button>
-                <div id="mv-song-details" popover="auto">
-                  <strong id="mv-full-track-name"></strong>
-                  <button class="text-button" id="mv-audio-change" type="button">更换歌曲</button>
-                </div>
-                <template id="mv-track-template">
-                  <div class="mv-track-controls">
-                    <button class="icon-button" data-track-play type="button" aria-label="播放歌曲" title="播放歌曲" disabled>
-                      <svg aria-hidden="true" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M7 4v16l13-8z"/></svg>
-                    </button>
-                    <div class="mv-track-timeline">
-                      <span data-track-time>0:00 / 0:00</span>
-                      <input type="range" data-track-seek aria-label="歌曲播放进度" min="0" max="0" step="0.1" value="0" disabled>
-                    </div>
-                    <button class="icon-button" data-track-mute type="button" aria-label="静音" title="静音" aria-pressed="false">
-                      <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 9h4l5-4v14l-5-4H3z"/><path data-sound d="M16 8a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14"/><path data-muted d="m16 9 6 6m0-6-6 6"/></svg>
-                    </button>
-                    <div class="track-volume-panel" popover="auto">
-                      <span data-volume-value aria-hidden="true">100</span>
-                      <input data-track-volume type="range" aria-label="音量" aria-orientation="vertical" min="0" max="100" value="100">
-                    </div>
-                    <button class="icon-button" data-fullscreen hidden type="button" aria-label="全屏" title="全屏">
-                      <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/></svg>
-                    </button>
-                  </div>
-                </template>
-              </div>
-            </div>
-            <div class="mv-prompt-field">
-              <label for="mv-prompt">画面与演唱提示词</label>
-              <div class="mv-prompt-editor">
-                <textarea id="mv-prompt" name="direction" maxlength="20000" autocomplete="off" placeholder="描述画面、运镜或演唱方式。可用 &lt;Picture 1&gt; 引用第一张参考图。"></textarea>
-                <div class="mv-prompt-actions">
-                  <span id="mv-direction-status" role="status"></span>
-                  <button id="mv-direction-undo" type="button" class="text-button" hidden>撤销</button>
-                  <button id="mv-direction-generate" type="button" class="icon-button mv-direction-generate" aria-label="自动生成画面与演唱提示词" title="自动生成提示词"><svg aria-hidden="true"><use href="#i-wand" /></svg></button>
-                </div>
-              </div>
-            </div>
-          </div>
-          <div class="mv-settings">
-            <div class="mv-setting-field mv-strategy-control">
-              <div class="mv-setting-heading">
-                <label for="mv-strategy">分镜方案</label>
-                <details name="mv-setting" id="mv-strategy-info">
-                  <summary aria-label="查看分镜方案说明" title="分镜方案说明">?</summary>
-                  <div class="mv-shot-options" role="note">
-                    <p><b>经典直出</b> · 改写模型一次写出动作、运镜和提示词。</p>
-                    <p><b>先规划切镜</b> · 改写模型先决定切点并说明理由，再逐镜写 H3 提示词。</p>
-                    <p><b>视觉模型规划</b> · 使用配置的视觉模型完成相同的两步，提供另一种素材解读。</p>
-                  </div>
-                </details>
-              </div>
-              <select id="mv-strategy">
-                <option value="planned">先规划切镜</option>
-                <option value="classic">经典直出</option>
-                <option value="vision_planned">视觉模型规划</option>
-              </select>
-            </div>
-            <div class="mv-setting-field">
-              <label id="mv-shot-label" for="mv-shot-menu">单镜时长上限</label>
-              <select id="mv-shot-menu">
-                <option value="5">5 秒</option>
-                <option value="10">10 秒</option>
-                <option value="15" selected>15 秒</option>
-                <option value="30">30 秒</option>
-              </select>
-            </div>
-            <div class="mv-setting-field">
-              <span id="mv-seed-label">种子</span>
-              <details name="mv-setting" id="mv-seed-menu">
-                <summary class="mv-value-control" aria-labelledby="mv-seed-label mv-seed-value"><span id="mv-seed-value">随机</span></summary>
-                <label>随机种子<input id="mv-seed" type="text" inputmode="numeric" placeholder="留空则随机" /></label>
-              </details>
-            </div>
-            <section id="mv-analysis-options" hidden>
-              <label>新版分镜采用的听感 <select id="mv-analysis-version"></select></label>
-              <button type="button" class="secondary" id="mv-analysis-new">重新分析听感</button>
-              <details><summary>预览所选听感</summary><div class="listening-report" id="mv-analysis-preview"></div></details>
-            </section>
-            <button id="mv-generate" class="primary" type="button">生成分镜方案</button>
-          </div>
-          <div id="mv-operation-status" role="status"></div>
-          <p class="muted" id="mv-feedback" aria-live="polite"></p>
-        </div>
-        <section id="mv-result" aria-labelledby="mv-version-label" hidden>
-          <nav id="mv-shot-nav" aria-label="分镜导航">
-            <button class="secondary" type="button" id="mv-jump-prev" aria-label="上一镜"><svg aria-hidden="true"><use href="#i-back" /></svg><span>上一镜</span></button>
-            <select id="mv-jumps" aria-label="选择分镜"><button type="button"><selectedcontent></selectedcontent></button></select>
-            <button class="secondary" type="button" id="mv-jump-next" aria-label="下一镜"><span>下一镜</span><svg aria-hidden="true"><use href="#i-arrow" /></svg></button>
-          </nav>
+      <section id="mv2-video-workspace" class="mv-workspace-page studio-workspace" hidden aria-label="分镜与成片">
+        <section id="mv-result" aria-label="分镜" hidden>
           <div id="mv-output"></div>
         </section>
       </section>
@@ -429,10 +292,6 @@
             </div>
           </section>
         </div>
-        <div class="tab-strip detail-tabs" role="group" aria-label="分析详情内容">
-          <button id="tab-result" aria-pressed="true">分析结果</button
-          ><button id="tab-storyboard" aria-pressed="false">改写故事</button>
-        </div>
         <section id="analysis-result" class="analysis-pane"></section>
         <section id="round-calls" hidden>
           <a id="round-calls-link" href="#calls">在调用记录中查看本轮</a>
@@ -452,7 +311,7 @@
         <section id="storyboard-panel" hidden aria-label="改写故事">
           <div id="rewrite-unavailable" class="empty">
             <h2>先选择已完成的分析轮次</h2>
-            <p>使用上方“分析轮次”切换结果，分析成功后即可改写故事。</p>
+            <p>点上方「展开预览与轮次」，切换到分析成功的一轮，即可改写故事。</p>
           </div>
           <div id="rewrite-workspace" hidden>
             <div class="rewrite-layout">
@@ -506,15 +365,10 @@
                   </div>
                   <p id="story-loading" role="status" class="state-message" hidden>正在读取故事版本…</p>
                   <div id="story-workspace" hidden>
-                    <div class="tab-strip detail-tabs" role="group" aria-label="故事工作区">
-                      <button id="story-text-tab" aria-pressed="true">正文</button>
-                      <button id="story-assets-tab" aria-pressed="false">资产</button>
-                      <button id="story-boards-tab" aria-pressed="false">分镜</button>
-                    </div>
                     <section id="story-text">
                       <div id="story-content"></div>
                       <div class="story-actions">
-                        <button type="button" class="secondary" id="return-story-version">返回故事版本</button>
+                        <button type="button" class="secondary" id="return-story-version">回到页首 · 切换故事版本</button>
                         <button class="secondary" id="open-assets">制作资产</button>
                         <button class="secondary" id="open-boards">规划分镜</button>
                       </div>
@@ -620,7 +474,8 @@
                         <label for="storyboard-select">已保存的分镜版本</label
                         ><select id="storyboard-select" disabled>
                           <option>尚无生成记录</option></select
-                        ><button id="generate-storyboard" class="secondary" disabled>生成分镜方案</button>
+                        ><button id="generate-storyboard" class="secondary" disabled aria-describedby="generate-storyboard-reason">生成分镜方案</button>
+                        <small id="generate-storyboard-reason" class="muted"></small>
                       </div>
                       <div id="storyboard-result"></div>
                       <details id="rewrite-call-details" class="panel" hidden>
@@ -651,16 +506,18 @@
           </button>
         </div>
         <form id="call-filter" class="call-filters">
-          <label>关联范围 <select id="call-scope"><option value="job_id">任务或跟踪</option><option value="round_id">分析轮次</option><option value="mv_record_id">MV 制作记录</option></select></label>
+          <label>作品名称<input type="search" id="call-query" placeholder="搜索视频、歌曲或项目名" /></label>
+          <label>调用状态 <select id="call-status"><option value="">全部</option><option value="failed">失败</option><option value="running">进行中</option><option value="succeeded">已完成</option><option value="interrupted">已中断</option></select></label>
+          <button type="submit" class="secondary">筛选</button>
+          <a id="clear-call-filter" class="text-button" href="#calls" hidden>清除筛选</a>
+          <label class="call-polls-toggle"><input type="checkbox" id="call-expand-polls" /> 展开重复轮询</label>
+          <details id="call-advanced"><summary>按 ID 筛选</summary><div>          <label>关联范围 <select id="call-scope"><option value="job_id">任务或跟踪</option><option value="round_id">分析轮次</option><option value="mv_record_id">MV 制作记录</option></select></label>
           <label>关联 ID <input id="call-owner" aria-describedby="call-owner-error" name="owner" autocomplete="off" spellcheck="false" placeholder="留空查看全部" /></label>
           <span id="call-owner-error" hidden>请检查关联 ID。<button class="text-button" type="button" id="clear-owner">清除 ID</button></span>
-          <label>调用状态 <select id="call-status"><option value="">全部</option><option value="failed">失败</option><option value="running">处理中</option><option value="succeeded">已完成</option><option value="interrupted">已中断</option></select></label>
-          <button type="submit" class="secondary">筛选</button>
-          <label class="call-polls-toggle"><input type="checkbox" id="call-expand-polls" /> 展开重复轮询</label>
+</div></details>
         </form>
         <div id="calls-feedback" class="state-message" role="status" hidden></div>
         <div id="all-calls"></div>
-        <a id="clear-call-filter" href="#calls" hidden>清除筛选</a>
         <div class="pagination">
           <span id="call-info" class="muted"></span>
           <div>
@@ -676,7 +533,20 @@
     </main>
     </div>
     </div>
-    <dialog id="confirm-dialog" aria-labelledby="confirm-title">
+    <dialog id="status-dialog" aria-labelledby="status-title">
+      <div class="dialog-heading">
+        <h2 id="status-title">模型配置状态</h2>
+        <button id="close-status" class="icon-button" type="button" aria-label="关闭模型配置状态" title="关闭">
+          <svg aria-hidden="true"><use href="#i-close" /></svg>
+        </button>
+      </div>
+      <p id="status-intro" class="muted">模型地址与密钥读取自本地配置文件，修改保存后下一次请求即时生效，无需重启服务。</p>
+      <div id="status-list" class="status-list"></div>
+      <div class="dialog-actions">
+        <button id="refresh-status" class="secondary" type="button">重新检查</button>
+      </div>
+    </dialog>
+    <dialog id="confirm-dialog" aria-labelledby="confirm-title" aria-describedby="confirm-description">
       <h2 id="confirm-title">确认删除</h2>
       <p id="confirm-description"></p>
       <p id="confirm-error" class="error" role="alert"></p>
@@ -727,13 +597,13 @@
       </section>
     </dialog>
     <dialog id="sequence-options-dialog" aria-labelledby="sequence-options-title">
-      <form method="dialog" class="dialog-heading"><h2 id="sequence-options-title">连看选项</h2><button class="secondary">关闭</button></form>
+      <form method="dialog" class="dialog-heading"><h2 id="sequence-options-title">连看选项</h2><button class="icon-button" title="关闭" aria-label="关闭"><svg aria-hidden="true"><use href="#i-close" /></svg></button></form>
       <div id="sequence-mobile-range"></div>
       <div id="junction-controls"><label>接点 <select id="junction-pair"></select></label>
         <button id="junction-preview" class="primary">预览接点</button></div>
     </dialog>
     <dialog id="junction-dialog" class="wide-dialog" aria-labelledby="junction-title">
-      <form method="dialog" class="dialog-heading"><h2 id="junction-title">接点预览</h2><button class="secondary">关闭</button></form>
+      <form method="dialog" class="dialog-heading"><h2 id="junction-title">接点预览</h2><button class="icon-button" title="关闭" aria-label="关闭"><svg aria-hidden="true"><use href="#i-close" /></svg></button></form>
       <p id="junction-status" role="status"></p>
       <label class="edit-local"><input id="junction-loop" type="checkbox" checked>循环播放接点</label>
       <video id="junction-video" controls playsinline loop hidden></video>
@@ -750,6 +620,27 @@
       </p>
       <textarea id="copy-text" rows="12" readonly aria-label="待复制的提示词"></textarea>
     </dialog>
+    <template id="mv-track-template">
+      <div class="mv-track-controls">
+        <button class="icon-button" data-track-play type="button" aria-label="播放歌曲" title="播放歌曲" disabled>
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M7 4v16l13-8z"/></svg>
+        </button>
+        <div class="mv-track-timeline">
+          <span data-track-time>0:00 / 0:00</span>
+          <input type="range" data-track-seek aria-label="歌曲播放进度" min="0" max="0" step="0.1" value="0" disabled>
+        </div>
+        <button class="icon-button" data-track-mute type="button" aria-label="静音" title="静音" aria-pressed="false">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 9h4l5-4v14l-5-4H3z"/><path data-sound d="M16 8a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14"/><path data-muted d="m16 9 6 6m0-6-6 6"/></svg>
+        </button>
+        <div class="track-volume-panel" popover="auto">
+          <span data-volume-value aria-hidden="true">100</span>
+          <input data-track-volume type="range" aria-label="音量" aria-orientation="vertical" min="0" max="100" value="100">
+        </div>
+        <button class="icon-button" data-fullscreen hidden type="button" aria-label="全屏" title="全屏">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/></svg>
+        </button>
+      </div>
+    </template>
     <template id="mv-output-options">
       <label>生成模型 <select name="model" data-model>
         <option value="h3" selected>H3 原版（6 步）</option><option value="pi-H3">pi-H3（4 步）</option>
@@ -767,8 +658,8 @@
       <dialog class="batch" aria-labelledby="batch-heading">
         <header><div><p data-project></p><h2 id="batch-heading">批量生成视频</h2></div>
           <button type="button" class="icon-button" data-close aria-label="关闭批量生成" title="关闭" autofocus><svg aria-hidden="true"><use href="#i-close" /></svg></button></header>
-        <div class="toolbar"><strong data-summary role="status">读取分镜中…</strong>
-          <button class="primary" data-action disabled>开始生成</button></div>
+        <div class="toolbar"><strong data-summary>读取分镜中…</strong><span data-announce class="visually-hidden" role="status"></span>
+          <button class="secondary" data-secondary hidden></button><button class="primary" data-action disabled>开始生成</button></div>
         <div class="batch-body">
           <div class="output-options" data-output role="group" aria-label="本批生成参数" hidden></div>
           <p id="batch-motion-hint" data-motion-hint hidden>接尾帧会等待上一镜正在生成的任务完成。延续运镜还会参考上一镜最后 1 秒。</p>

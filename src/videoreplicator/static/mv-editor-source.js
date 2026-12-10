@@ -11,7 +11,7 @@ export function bindPromptDraft(review) {
     prompt.value = original;
     try { prompt.value = localStorage.getItem(key) ?? original; } catch {}
     discard.hidden = prompt.value === original;
-    label.textContent = discard.hidden ? "分镜提示词" : "分镜提示词 · 已恢复草稿";
+    label.textContent = discard.hidden ? "镜头提示词" : "镜头提示词 · 已恢复草稿";
     return !discard.hidden;
   }
   function save() {
@@ -21,8 +21,8 @@ export function bindPromptDraft(review) {
     try {
       if (discard.hidden) localStorage.removeItem(key);
       else localStorage.setItem(key, prompt.value);
-      label.textContent = discard.hidden ? "分镜提示词" : "分镜提示词 · 草稿已存";
-    } catch { label.textContent = "分镜提示词 · 草稿未保存"; }
+      label.textContent = discard.hidden ? "镜头提示词" : "镜头提示词 · 草稿已存";
+    } catch { label.textContent = "镜头提示词 · 草稿未保存"; }
   }
   prompt.oninput = save;
   function clearSubmitted() {
@@ -32,7 +32,7 @@ export function bindPromptDraft(review) {
   return draft;
 }
 
-function bindGenerationParameters(review, clip, isLast, defaultSeed, picker, draft) {
+function bindGenerationParameters(review, clip, isLast, defaultSeed, picker, draft, defaultRatio = "") {
   const ending = review.querySelector("[data-ending]");
   const duration = Number(clip.end) - Number(clip.start);
   const maxEnding = Math.max(0, Math.floor((30 - duration) * 10 + 0.000001) / 10);
@@ -42,7 +42,7 @@ function bindGenerationParameters(review, clip, isLast, defaultSeed, picker, dra
   function showEnding() {
     review.querySelector("[data-ending-hint]").textContent = maxEnding ?
       "原曲结束后继续表演 · 总时长 " + (duration + Number(ending.value)).toFixed(2) + " 秒（最多延长 " + maxEnding + " 秒）" :
-      "本镜已达 30 秒，需缩短最后分镜后设置延长";
+      "本镜已达 30 秒，需先缩短本镜才能设置延长";
   }
   ending.oninput = showEnding;
   const reuseSeed = review.querySelector("[data-reuse-seed]");
@@ -77,10 +77,12 @@ function bindGenerationParameters(review, clip, isLast, defaultSeed, picker, dra
     inherit.value = seed || "inherit";
     const version = sourceLabel.match(/V\d+/)?.[0];
     inherit.textContent = version ? "沿用 " + version + " 的种子" : "沿用来源种子";
+    let savedPrefs = {};
+    try { savedPrefs = JSON.parse(sessionStorage.getItem("mv-output-prefs") || "{}"); } catch {}
     reuseSeed.selectedIndex = seed && !(repeatLast && settings.seed == null) ? 1 : 0;
-    review.querySelector("[data-model]").value = settings.model ?? settings.remote_metadata?.effective_params?.model ?? "h3";
-    review.querySelector("[data-resolution]").value = settings.resolution || "720p";
-    review.querySelector("[data-ratio]").value = settings.ratio || "adaptive";
+    review.querySelector("[data-model]").value = settings.model ?? settings.remote_metadata?.effective_params?.model ?? savedPrefs.model ?? "h3";
+    review.querySelector("[data-resolution]").value = settings.resolution || savedPrefs.resolution || "720p";
+    review.querySelector("[data-ratio]").value = settings.ratio || savedPrefs.ratio || defaultRatio || "adaptive";
     for (const field of review.querySelectorAll("[data-model],[data-resolution],[data-ratio]")) field.dataset.original = field.value;
     picker.restore(settings);
     ending.value = settings.ending_seconds || 0;
@@ -106,7 +108,7 @@ export function bindEditorSource(review, board, index, select, {picker, referenc
   const source = review.querySelector("[data-source]");
   let activeSource, settingsSource;
   const isLast = index === board.clips.length - 1;
-  const parameters = bindGenerationParameters(review, clip, isLast, board.seed, picker, draft);
+  const parameters = bindGenerationParameters(review, clip, isLast, board.seed, picker, draft, board.frame_ratio || "");
   function loadSource(promptTake = null, repeatLast = false) {
     activeSource = source.value;
     const request = select.videoRequests?.get(activeSource) || {};
@@ -134,20 +136,20 @@ export function bindEditorSource(review, board, index, select, {picker, referenc
   review.addEventListener("input",event => { if (event.target !== source) draft.dirty = true; });
   source.onchange = () => {
     if (source.value === activeSource) return;
+    if (!draft.dirty) { loadSource(); return; }
     const target = source.selectedOptions[0].text;
     const request = select.videoRequests?.get(source.value);
     const lines = [
-      "切换参数来源到「" + target + "」？",
-      fixedImages ? "载入生成参数，使用本镜的图和默认提示词。" : "本次生成的分镜提示词、参考图、分辨率、画面比例、种子设置、首尾帧及延续运镜设置" + (isLast ? "、片尾延长时间" : "") + "都会重新载入。"
+      fixedImages ? "载入生成参数，使用本镜的图和默认提示词。" : "本次生成的镜头提示词、参考图、分辨率、画面比例、种子设置、首尾帧及延续运镜设置" + (isLast ? "、片尾延长时间" : "") + "都会重新载入。"
     ];
-    if (source.value && !request?.clip_inputs) lines.push("该版本未记录提示词和参考图，这两项将使用当前分镜的默认内容。");
-    if (draft.dirty) lines.push("继续切换会覆盖本次尚未保存的修改。");
-    if (window.confirm(lines.join("\n\n"))) loadSource();
-    else source.value = activeSource;
+    if (source.value && !request?.clip_inputs) lines.push("该版本未记录提示词和参考图，这两项将使用本镜当前的内容。");
+    lines.push("继续切换会覆盖本次尚未提交的修改。");
+    confirmDelete("切换参数来源到「" + target + "」？", lines.join(""), () => { loadSource(); return {message:""}; },
+      "切换并覆盖", "保留修改", "destructive", () => { source.value = activeSource; });
   };
   function prepare(resume) {
     const latest = select.latestGeneration;
-    source.replaceChildren(new Option(latest ? "当前分镜 · 上次生成参数" : "当前分镜",""), ...Array.from(select.options,o => {
+    source.replaceChildren(new Option(latest ? "本镜当前设置 · 上次生成参数" : "本镜当前设置",""), ...Array.from(select.options,o => {
       const parts = (o.dataset.label || o.text).split(" · ");
       return new Option([parts[0], ...parts.filter(p => p.includes(":"))].join(" · "),o.value);
     }));

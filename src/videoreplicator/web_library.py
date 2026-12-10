@@ -43,22 +43,36 @@ def register(app, config, service):
     def status():
         current = Config(config.path)
         models = {}
-        for role in ("vision", "asr", "rewrite"):
+        for role in ("vision", "asr", "rewrite", "image", "video", "gemini"):
+            raw = current.models.get(role, {})
             try:
                 item = current.model(role)
-                models[role] = {"model": item["model"], "configured": True}
+                models[role] = {
+                    "model": item["model"],
+                    "configured": True,
+                    "has_key": bool(item.get("api_key")),
+                }
             except (ValueError, OSError) as exc:
-                models[role] = {"model": current.models.get(role, {}).get("model", ""), "configured": False,
-                                "error": current.redact(str(exc))}
-        return {"models": models, "limits": current.app.model_dump(exclude={"data_dir", "ffmpeg", "ffprobe"})}
+                models[role] = {
+                    "model": raw.get("model", ""),
+                    "configured": False,
+                    "has_key": False,
+                    "error": current.redact(str(exc)),
+                }
+        return {
+            "models": models,
+            "config_file": str(current.path.name),
+            "limits": current.app.model_dump(exclude={"data_dir", "ffmpeg", "ffprobe"}),
+        }
 
     @app.get("/api/records", tags=["工作空间"])
     def records(kind: str | None = None, parent_id: str | None = None):
         return service.store.list(kind, parent_id)
 
     @app.get("/api/videos", tags=["视频库"])
-    def videos(page: int = Query(1, ge=1), page_size: int = Query(12, ge=1, le=48)):
-        return service.store.video_page(page, page_size)
+    def videos(page: int = Query(1, ge=1), page_size: int = Query(12, ge=1, le=48),
+               q: str = "", status: Literal["not_started","queued","running","failed","interrupted","succeeded","cancelled"] | None = None):
+        return service.store.video_page(page, page_size, q=q.strip(), status=status)
 
     @app.get("/api/videos/{video_id}/rounds", tags=["视频分析"])
     def rounds(video_id: str):
@@ -82,11 +96,11 @@ def register(app, config, service):
 
     @app.get("/api/calls", tags=["调用记录"])
     def calls(job_id: str | None = None, page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100),
-              round_id: str | None = None, mv_record_id: str | None = None, fold_polls: bool = False,
+              round_id: str | None = None, mv_record_id: str | None = None, fold_polls: bool = False, q: str = "",
               status: Literal["running", "failed", "succeeded", "interrupted"] | None = None):
         if sum(bool(scope) for scope in (job_id, round_id, mv_record_id)) > 1:
             raise ValueError("一次只能筛选一个任务、轮次或 MV 记录")
-        return service.store.calls(job_id, page, page_size, round_id=round_id, mv_record_id=mv_record_id, status=status, fold_polls=fold_polls)
+        return service.store.calls(job_id, page, page_size, round_id=round_id, mv_record_id=mv_record_id, status=status, fold_polls=fold_polls, q=q)
 
     @app.get("/api/rounds/{job_id}/calls", tags=["调用记录"])
     def round_calls(job_id: str, page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100)):

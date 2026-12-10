@@ -1,6 +1,7 @@
 // `place(row, index)` may return the element each lyric line belongs in (for
 // example its song section); editing is then delegated from `results`.
-export function renderLyrics(results, project, post, {place} = {}) {
+// `editWarning()` may return what saving an edit will undo; it shows under the open line.
+export function renderLyrics(results, project, post, {place, getRevision, onSaved, editWarning} = {}) {
   const rows = project.lyric_ranges?.length ? project.lyric_ranges : [{text:project.lyrics}];
   const values = rows.map(row => row.text || "");
   let revision = project.updated;
@@ -26,11 +27,15 @@ export function renderLyrics(results, project, post, {place} = {}) {
   const error = document.createElement("div");
   error.className = "lyric-error";
   error.innerHTML = '<span role="alert" id="lyric-save-error"></span> <button class="text-button" type="button">重试</button>';
+  const hint = document.createElement("p");
+  hint.className = "lyric-hint";
+  hint.id = "lyric-edit-hint";
   let active = null;
   let pending = null;
   let selection = 0;
   function closeLine(refocus) {
     error.remove();
+    hint.remove();
     field.removeAttribute("aria-describedby");
     const line = active;
     active = null;
@@ -50,10 +55,12 @@ export function renderLyrics(results, project, post, {place} = {}) {
       try {
         const next = values.slice();
         next[index] = text;
-        const saved = await post("lyrics?expected=" + encodeURIComponent(revision), next, "PUT");
+        const expected = getRevision ? getRevision() : revision;
+        const saved = await post("lyrics?expected=" + encodeURIComponent(expected), next, "PUT");
         revision = saved.updated;
         values[index] = text;
         active.textContent = label(index);
+        onSaved?.(saved);
       } catch (cause) {
         error.firstElementChild.textContent = "保存失败：" + cause.message;
         field.after(error);
@@ -74,6 +81,11 @@ export function renderLyrics(results, project, post, {place} = {}) {
     field.value = values[Number(line.dataset.line)];
     field.setAttribute("aria-label", "第 " + (Number(line.dataset.line) + 1) + " 行歌词");
     line.replaceWith(field);
+    hint.textContent = editWarning?.() || "";
+    if (hint.textContent) {
+      field.after(hint);
+      field.setAttribute("aria-describedby", hint.id);
+    }
     field.focus({preventScroll:true});
   }
   field.onblur = event => {

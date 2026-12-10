@@ -1,3 +1,5 @@
+import {spaceBelongsToControl} from "./mv2-forms.js";
+
 // 拍摄 transport, in the timeline header. The playhead is a position on the
 // song's time axis and this module owns it. Only takes play, each with its own
 // sound: a shot without a take (or whose take will not load) stops playback
@@ -43,6 +45,7 @@ export function mountShotTransport(desk, clips, signal, {total = 0, onExport, on
   bar.innerHTML = `<button type="button" class="icon-button" data-shot-step="-1" aria-label="上一镜（[）" title="上一镜 ["><svg aria-hidden="true"><use href="#i-prev"/></svg></button>
     <button type="button" class="icon-button studio-tl-play" data-shot-play aria-label="播放（空格）" title="播放 · 空格"><svg aria-hidden="true"><use href="#i-play"/></svg></button>
     <button type="button" class="icon-button" data-shot-step="1" aria-label="下一镜（]）" title="下一镜 ]"><svg aria-hidden="true"><use href="#i-next"/></svg></button>
+    <button type="button" class="icon-button" data-shot-audition aria-label="试听本镜原曲" title="试听本镜原曲" aria-pressed="false"><svg aria-hidden="true"><use href="#i-headphones"/></svg></button>
     <span class="studio-tl-clock"><span data-shot-clock></span><span class="studio-tl-total"> / ${stamp(total)}</span></span>
     <span class="studio-tl-inner" data-shot-inner></span>
     <span class="studio-tl-modes">
@@ -63,7 +66,42 @@ export function mountShotTransport(desk, clips, signal, {total = 0, onExport, on
   band.hidden = true;
   band.setAttribute("aria-hidden", "true");
   tracks.append(seams, band);
+  const auditionButton = bar.querySelector("[data-shot-audition]");
+  const songAudio = () => document.querySelector("#studio-track audio");
+  let auditioning = false;
+  function stopAudition() {
+    if (!auditioning) return;
+    auditioning = false;
+    const audio = songAudio();
+    if (audio && !audio.paused) audio.pause();
+    auditionButton?.setAttribute("aria-pressed", "false");
+  }
+  function toggleAudition() {
+    const audio = songAudio();
+    if (!audio?.src) return;
+    if (auditioning) { stopAudition(); return; }
+    if (playing) pause();
+    const clip = clips[shot];
+    if (!clip) return;
+    auditioning = true;
+    auditionButton?.setAttribute("aria-pressed", "true");
+    audio.currentTime = clip.start;
+    audio.play().catch(() => stopAudition());
+  }
+  if (auditionButton) {
+    auditionButton.onclick = toggleAudition;
+    const audio = songAudio();
+    audio?.addEventListener("timeupdate", () => {
+      if (!auditioning) return;
+      const clip = clips[shot];
+      if (clip && audio.currentTime >= clip.end - 0.05) stopAudition();
+    }, {signal});
+    audio?.addEventListener("pause", () => {
+      if (auditioning) { auditioning = false; auditionButton.setAttribute("aria-pressed", "false"); }
+    }, {signal});
+  }
   signal.addEventListener("abort", () => {
+    stopAudition();
     stopMedia();
     clearInterval(timer);
     clearTimeout(noticeTimer);
@@ -386,7 +424,11 @@ export function mountShotTransport(desk, clips, signal, {total = 0, onExport, on
     else if (button.hasAttribute("data-shot-loop")) { prefs.loop = !prefs.loop; save(); paint(); }
     else if (button.hasAttribute("data-shot-chain")) { prefs.chain = !prefs.chain; save(); paint(); }
     else if (button.hasAttribute("data-shot-snap")) { prefs.snap = !prefs.snap; save(); paint(); }
-    else if (button.hasAttribute("data-range-clear")) markRange(null);
+    else if (button.hasAttribute("data-range-clear")) {
+      // The chip goes away with the selection; focus stays in the transport.
+      markRange(null);
+      bar.querySelector("[data-shot-play]").focus({preventScroll: true});
+    }
     else if (button.hasAttribute("data-range-export")) exportMark();
     else if (button.hasAttribute("data-range-reshoot")) reshootMark();
   }, {signal});
@@ -397,6 +439,19 @@ export function mountShotTransport(desk, clips, signal, {total = 0, onExport, on
   menu.setAttribute("role", "menu");
   document.body.append(menu);
   signal.addEventListener("abort", () => menu.remove());
+  // Closing the menu (a choice, Esc or a click elsewhere) returns focus to where it was, or to Play;
+  // 重拍 opens the batch dialog, which takes focus itself.
+  let opener = null;
+  menu.addEventListener("toggle", event => {
+    if (event.newState !== "closed") return;
+    const back = opener;
+    opener = null;
+    requestAnimationFrame(() => {
+      if (document.querySelector("dialog:modal")) return;
+      if (document.activeElement && document.activeElement !== document.body && !menu.contains(document.activeElement)) return;
+      (back?.isConnected && back.checkVisibility?.() ? back : bar.querySelector("[data-shot-play]")).focus({preventScroll: true});
+    });
+  }, {signal});
   tracks.addEventListener("contextmenu", event => {
     if (!mark || event.target.closest("nav, .studio-tl-seam")) return;
     const rect = tracks.getBoundingClientRect(), t = (event.clientX - rect.left) / rect.width * total;
@@ -407,6 +462,7 @@ export function mountShotTransport(desk, clips, signal, {total = 0, onExport, on
       + (onExport ? `<button type="button" role="menuitem" data-menu="export" ${exporting ? "disabled" : ""}><svg aria-hidden="true"><use href="#i-download"/></svg>导出选区</button>` : "")
       + (onReshoot ? `<button type="button" role="menuitem" data-menu="reshoot"><svg aria-hidden="true"><use href="#i-refresh"/></svg>重拍${esc(shotList(shots))}</button>` : "")
       + `<hr><button type="button" role="menuitem" data-menu="clear"><svg aria-hidden="true"><use href="#i-close"/></svg>清除选区<kbd>Esc</kbd></button>`;
+    opener = document.activeElement;
     menu.showPopover();
     menu.style.left = Math.min(event.clientX, innerWidth - menu.offsetWidth - 8) + "px";
     menu.style.top = Math.max(8, Math.min(event.clientY, innerHeight - menu.offsetHeight - 8)) + "px";
@@ -445,9 +501,10 @@ export function mountShotTransport(desk, clips, signal, {total = 0, onExport, on
     }
   }, {capture: true, signal});
   for (const name of ["waiting", "playing", "loadeddata", "loadedmetadata", "error", "emptied"]) desk.addEventListener(name, event => {
-    if (event.target !== playerOf(shot) || playing) return;
+    if (event.target !== playerOf(shot)) return;
+    if (playing && name !== "waiting" && name !== "playing") return;
     // Another version loaded into the viewer: show it at the playhead, not at its first frame.
-    if (event.type === "loadedmetadata") cue();
+    if (event.type === "loadedmetadata" && !playing) cue();
     paint();
   }, {capture: true, signal});
   // A take finishing or being deleted changes what can play.
@@ -455,6 +512,12 @@ export function mountShotTransport(desk, clips, signal, {total = 0, onExport, on
   for (const card of cards()) observer.observe(card, {attributes: true, attributeFilter: ["data-has-video"]});
   signal.addEventListener("abort", () => observer.disconnect());
   window.addEventListener("resize", () => paintStage(), {signal});
+  // The stage and its picture also change size without the window: the versions rail appears or
+  // steps aside, a warning above takes height from the picture.
+  const stageSize = new ResizeObserver(() => paintStage());
+  for (const element of desk.querySelectorAll("#mv-output > article .studio-stage, #mv-output > article .studio-stage > [data-stage-image], #mv-output > article .mv-desk-player .video-player"))
+    stageSize.observe(element);
+  signal.addEventListener("abort", () => stageSize.disconnect());
 
   const keys = event => {
     if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || desk.closest("[hidden]")) return;
@@ -464,12 +527,16 @@ export function mountShotTransport(desk, clips, signal, {total = 0, onExport, on
       event.preventDefault();
       return step(event.key === "[" ? -1 : 1);
     }
-    // Space, arrows and range keys belong to the transport only where they would
-    // not press a control in the inspector: on the page itself, the timeline or the viewer.
-    const ours = !target || target === document.body || target.closest(".mv-directory, .studio-stage");
+    // Space, arrows and range keys belong to the transport across the whole shooting desk
+    // (including the left version rail and inspector), except when focused on an interactive form control.
+    const ours = !target || target === document.body || target.closest(".mv-directory, .studio-stage, .studio-takes, .mv-desk");
     if (!ours) return;
     const key = event.key.toLowerCase();
-    if (key === " ") { event.preventDefault(); if (!event.repeat) toggle(); }
+    if (key === " ") {
+      if (spaceBelongsToControl(target)) return;
+      event.preventDefault();
+      if (!event.repeat) { stopAudition(); toggle(); }
+    }
     else if (key === "arrowleft" || key === "arrowright") {
       event.preventDefault();
       const delta = (event.shiftKey ? 1 : 0.1) * (key === "arrowleft" ? -1 : 1);

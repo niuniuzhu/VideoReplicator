@@ -63,7 +63,7 @@ function renderSceneGroup(group, number, groups, jobs, data, disabled, view) {
   return `<section class="scene-group${chosen ? " chosen" : ""}"><h5>候选组 ${number}${chosen ? " · 已选用" : ""}</h5>
     ${id ? `<button class="scene-preview" data-gallery="${index}" data-group="${esc(group.id)}" data-view="${view}" title="${esc(views[view] || viewName(view))}" aria-label="查看候选组 ${number} · ${viewName(view)}原图">
       <img loading="lazy" src="/api/assets/${esc(id)}/image" alt=""></button>` : `<div class="scene-preview muted">${viewName(view)}暂无图片</div>`}
-    ${!complete ? `<p class="muted">${latest ? esc(names[latest.status] || latest.status) : "未完成"} · 已有 ${group.images.filter(Boolean).length} / ${group.view_count || "待规划"} 个视角</p>` : ""}
+    ${!complete ? `<p class="muted">${latest ? esc(names[latest.status] || latest.status) : "未完成"} · 已有 ${group.images.filter(Boolean).length} / ${group.view_count || "待规划"} 个视角，全部生成后才能选用整组</p>` : ""}
     ${retry ? `<button class="secondary" data-retry="${esc(latest.id)}" ${disabled}>重试缺失视角</button>` : ""}
     ${!complete && !retry && latest?.request.edit_source && nextView < group.view_count ?
       `<button class="secondary" data-asset-index="${index}" data-group="${esc(group.id)}" data-view="${nextView}" ${disabled}>${hole < 0 ? "生成剩余机位" : "从缺失机位起生成新组"}</button>` : ""}
@@ -105,8 +105,8 @@ function renderAssetCards(story, data, attempts) {
   const sections = Object.entries(types).map(([kind, label]) => {
     const group = cards.filter(item => item.asset.kind === kind);
     if (!group.length) return "";
-    const markup = group.map(({asset,index})=>renderAssetCard(asset,index,data,attempts).replace("</article>",
-      `<button class="secondary" data-library-index="${index}">从资产库选</button></article>`));
+    const markup = group.map(({asset,index})=>renderAssetCard(asset,index,data,attempts).replace("</div></article>",
+      `<button class="secondary" data-library-index="${index}">从资产库选</button></div></article>`));
     return `<section class="asset-group"><h3>${label}</h3><div class="asset-cards">${markup.join("")}</div></section>`;
   });
   const hint = data.image_configured ? "" : '<p class="muted">生图模型尚未就绪。请检查配置文件中的 [models.image]，配置完成后刷新页面即可生成候选图。</p>';

@@ -66,6 +66,7 @@ export function lineStatus(p, tree, line, progress) {
     : {state: "done", sub: refs.ready + " 张"};
   status.storyboard = !refs || !refs.usable ? {state: "locked", sub: "先备参考图"}
     : !board ? {state: "todo", sub: "未切镜"}
+    : Object.hasOwn(board, "script_changes") ? {state: "warn", sub: "剧本有改动"}
     : tree.stale(line.board) ? {state: "warn", sub: "参考图有改动"}
     : {state: "done", sub: shots + " 镜"};
   // 拍摄 and 成片 fill in once the shot list's video jobs have been read.
@@ -113,13 +114,15 @@ export function historyItems(kind, p, tree, line, url, route) {
   }
   const own = tree.boardsOf(line.script).reverse();
   return `<p>这稿剧本的切镜 · 选一次设为当前</p>` + own.map((n, i) => item("第 " + (own.length - i) + " 次切镜", url(route + "/" + n),
-    p.boards[n - 1].clips.length + " 镜" + (tree.stale(n) ? " · 参考图有改动" : ""), n === line.board)).join("")
-    + `<hr>${item("重新切镜", url("storyboard/" + line.board + "?cut=1"), "", false, "data-add")}`;
+    p.boards[n - 1].clips.length + " 镜" + (Object.hasOwn(p.boards[n - 1], "script_changes") ? " · 剧本有改动"
+      : tree.stale(n) ? " · 参考图有改动" : ""), n === line.board)).join("");
 }
 
 // Shot progress of a shot list comes from its video jobs.
 export async function readProgress(pid, n) {
-  const jobs = await (await fetch(`/api/mv/records/mv2_${pid}/versions/${n}/videos`, {cache: "no-store"})).json();
+  const response = await fetch(`/api/mv/records/mv2_${pid}/versions/${n}/videos`, {cache: "no-store"});
+  if (!response.ok) throw Error("读取视频进度失败");
+  const jobs = await response.json();
   const list = Array.isArray(jobs) ? jobs : jobs.jobs || [];
   const done = new Set(), failed = new Set(), running = new Set(), used = new Map();
   for (const job of list) {

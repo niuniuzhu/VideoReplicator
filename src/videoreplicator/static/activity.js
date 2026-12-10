@@ -82,19 +82,19 @@
   chip.setAttribute("aria-controls", "activity-drawer");
   chip.innerHTML = '<span class="dot" aria-hidden="true"></span><span class="queue-chip-text"><b></b><small></small></span><span class="queue-chip-count" aria-hidden="true"></span>';
   foot.prepend(chip);
-  const drawer = document.createElement("aside");
+  const drawer = document.createElement("dialog");
   drawer.className = "activity-drawer";
   drawer.id = "activity-drawer";
   drawer.hidden = true;
   drawer.setAttribute("aria-labelledby", "activity-title");
   drawer.innerHTML = `<header><h2 id="activity-title">任务队列</h2><span class="activity-badges"></span>
       <button type="button" class="icon-button" data-close aria-label="关闭任务队列" title="关闭"><svg aria-hidden="true"><use href="#i-close"/></svg></button></header>
-    <div class="activity-body" aria-live="polite"></div>
+    <div class="activity-body"></div>
     <footer><span class="muted">显示进行中的任务和最近 24 小时未解决的失败</span><a href="#calls">全部调用记录 ›</a></footer>`;
   document.body.append(drawer);
 
   const KINDS = {video_generation: "视频生成", analyze: "视频分析", import: "导入视频", asset: "资产生图",
-    rewrite: "改写故事", story: "生成故事", mv2_directions: "导演方案"};
+    rewrite: "故事与分镜", story: "生成故事", mv2_directions: "生成方案"};
   let data = {active: [], failed: [], counts: {active: 0, failed: 0}}, projects = null, projectsRead = 0, timer;
   const clock = iso => { const d = new Date(iso); return isNaN(d) ? "" : pad2(d.getHours()) + ":" + pad2(d.getMinutes()); };
 
@@ -115,26 +115,26 @@
     let title = kind, href = callsHref("job_id", job.id);
     if (pid) {
       const name = projects?.[pid] || "MV 项目";
-      if (job.kind === "mv2_directions") { title = name + " · 导演方案"; href = "#mv-studio/" + pid + "/directions"; }
+      if (job.kind === "mv2_directions") { title = name + " · 生成方案"; href = "#mv-studio/" + pid + "/directions"; }
       else {
-        title = [name, t.version && "分镜 V" + t.version, shot].filter(Boolean).join(" · ");
+        title = [name, shot || "分镜"].join(" · ");
         href = "#mv-studio/" + pid + "/board" + (t.version ? "/" + t.version + (shot ? "/" + (t.clip_index + 1) : "") : "");
       }
     } else if (t.mv_record_id) {
-      title = ["MV 记录", t.version && "V" + t.version, shot].filter(Boolean).join(" · ");
-      href = "#mv/" + t.mv_record_id + (t.version ? "?version=" + t.version : "");
+      // Old-style MV records have no screen any more; the row keeps its link to the job's calls.
+      title = ["旧版 MV 记录", t.version && "V" + t.version, shot].filter(Boolean).join(" · ");
     } else if (t.video_id) {
       title = kind;
       href = "#video/" + encodeURIComponent(t.video_id);
-    } else if (shot) title = "分镜视频 · " + shot;
+    } else if (shot) title = "视频生成 · " + shot;
     return {title, kind, href};
   }
   function row(job) {
     const {title, kind, href} = describe(job);
     const state = job.status;
-    const meta = [kind, job.progress || {queued: "排队中", running: "进行中", failed: "失败", interrupted: "中断"}[state], clock(job.updated_at)].filter(Boolean).join(" · ");
+    const meta = [kind, job.progress || {queued: "排队中", running: "进行中", failed: "失败", interrupted: "已中断"}[state], clock(job.updated_at)].filter(Boolean).join(" · ");
     const action = job.can_resume_query ? `<button type="button" class="secondary" data-resume="${esc(job.id)}">继续查询</button>`
-      : ["failed"].includes(state) && job.kind !== "video_generation" ? `<button type="button" class="secondary" data-retry="${esc(job.id)}">重试</button>` : "";
+      : ["failed", "interrupted"].includes(state) && job.kind !== "video_generation" ? `<button type="button" class="secondary" data-retry="${esc(job.id)}">重试</button>` : "";
     return `<article class="activity-row" data-state="${esc(state)}"><span class="dot" aria-hidden="true"></span>
       <div class="activity-main"><a href="${esc(href)}">${esc(title)}</a><small>${esc(meta)}</small>
         ${job.error && state !== "running" ? `<p class="activity-error" title="${esc(job.error)}">${esc(job.error)}</p>` : ""}</div>
@@ -154,10 +154,10 @@
     drawer.querySelector(".activity-badges").innerHTML =
       (counts.active ? `<span class="badge running">${counts.active} 进行中</span>` : "") +
       (counts.failed ? `<span class="badge failed">${counts.failed} 失败</span>` : "");
-    drawer.querySelector(".activity-body").innerHTML =
+    replaceMarkup(drawer.querySelector(".activity-body"),
       (active.length ? `<section><h3>进行中</h3>${active.map(row).join("")}</section>` : "") +
       (failed.length ? `<section><h3>需要处理</h3>${failed.map(row).join("")}</section>` : "") +
-      (!active.length && !failed.length ? '<p class="activity-empty">没有进行中或失败的任务。</p>' : "");
+      (!active.length && !failed.length ? '<p class="activity-empty">没有进行中或失败的任务。</p>' : ""));
   }
   async function refresh() {
     clearTimeout(timer);
@@ -172,11 +172,26 @@
     timer = setTimeout(refresh, !drawer.hidden || data.counts.active ? 4000 : 20000);
   }
   function setOpen(open, focusChip) {
-    drawer.hidden = !open;
-    chip.setAttribute("aria-expanded", String(open));
-    if (open) { refresh(); drawer.querySelector("[data-close]").focus(); }
-    else if (focusChip && !chip.hidden) chip.focus();
+    if (open === drawer.open) return;
+    if (open) {
+      drawer.hidden = false;
+      drawer.showModal();
+      chip.setAttribute("aria-expanded", "true");
+      refresh();
+      drawer.querySelector("[data-close]").focus();
+    } else {
+      returnFocus = focusChip;
+      drawer.close();
+    }
   }
+  // Closing by any route (the button, Esc, the backdrop, leaving the page) ends here.
+  let returnFocus = true;
+  drawer.addEventListener("close", () => {
+    drawer.hidden = true;
+    chip.setAttribute("aria-expanded", "false");
+    if (returnFocus && !chip.hidden) chip.focus();
+    returnFocus = true;
+  });
   chip.onclick = () => setOpen(drawer.hidden);
   drawer.addEventListener("click", async event => {
     if (event.target.closest("[data-close]")) return setOpen(false, true);
@@ -190,14 +205,8 @@
         {method: "POST", headers: {"X-VideoReplicator": "1"}});
       if (!response.ok) throw Error((await response.json().catch(() => ({}))).detail || "操作失败");
       notice(button.dataset.retry ? "已重新排队" : "已继续查询远端任务");
-    } catch (error) { notice(error.message, true); }
+    } catch (error) { notice(error.message, true, {label: "重试", run: () => drawer.querySelector(`[data-${button.dataset.retry ? "retry" : "resume"}="${CSS.escape(id)}"]`)?.click()}); }
     refresh();
-  });
-  document.addEventListener("keydown", event => {
-    if (event.key === "Escape" && !drawer.hidden && !document.querySelector("dialog:modal")) setOpen(false, true);
-  });
-  document.addEventListener("pointerdown", event => {
-    if (!drawer.hidden && !drawer.contains(event.target) && !chip.contains(event.target)) setOpen(false);
   });
   window.addEventListener("hashchange", () => setOpen(false));
   document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });

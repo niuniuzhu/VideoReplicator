@@ -1,4 +1,4 @@
-import {bind, emptyStep, img, link, nextStepAction, referenceFormat, submit} from "./mv2-forms.js";
+import {bind, bindVaryPrompt, cutName, emptyStep, img, link, nextStepAction, refFormatBar, refPromptField, refPromptFooter, submit} from "./mv2-forms.js";
 import {openReferenceCompare} from "./mv2-ref-compare.js";
 import {animateFlip, applyLineageHighlight, buildDependencyGraph, createCanvasController, drawTreeEdges} from "./mv2-ref-graph.js";
 import {missingReferenceIndices, referenceSlot, renderScript, scriptSlots, staleReferenceIndices} from "./mv2-script.js";
@@ -34,7 +34,7 @@ function slotVisualState(s, state, batchItem, queuedPos) {
   if (isFailed) {
     return {
       tone: "failed",
-      badge: hasImage ? "重做失败" : "生成失败",
+      badge: "生成失败",
       sub: state?.message || batchItem?.error || "生成失败",
       busy: false,
       overlayKind: "",
@@ -45,7 +45,7 @@ function slotVisualState(s, state, batchItem, queuedPos) {
     return {tone: "failed", badge: "图片缺失", sub: "", busy: false, overlayKind: "", overlayText: ""};
   }
   if (hasImage && s.deps_stale) {
-    return {tone: "warn", badge: "待同步", sub: "上游已更新 · 待同步重生成", busy: false, overlayKind: "", overlayText: ""};
+    return {tone: "warn", badge: "待同步", sub: "依赖的图已更新 · 需重新生成", busy: false, overlayKind: "", overlayText: ""};
   }
   if (hasImage && s.stale) {
     return {tone: "warn", badge: "设定已改", sub: "设定已改 · 待重新生成", busy: false, overlayKind: "", overlayText: ""};
@@ -149,21 +149,20 @@ function refCard(entry, {url, state, batchItem, queuedPos, batchActive, referenc
       : `<svg aria-hidden="true"><use href="#i-${slot?.asset ? "eye" : "plus"}"/></svg>`;
   const thumb = `<span class="v2-slot-thumb">${thumbInner}
     <span class="v2-lineage-pill is-up" aria-hidden="true">上游母图</span>
-    <span class="v2-lineage-pill is-down" aria-hidden="true">将联动更新</span>
+    <span class="v2-lineage-pill is-down" aria-hidden="true">将随之更新</span>
   </span>`;
 
   const quick = hasImage || vs.busy ? "" : `<div class="v2-slot-quick">
-    <button type="button" class="secondary" data-op="generate" ${locked ? "disabled" : ""}>${vs.tone === "failed" ? "重试生成" : "生成图片"}</button>
+    <button type="button" class="secondary" data-op="generate" ${locked ? "disabled" : ""}>${vs.tone === "failed" ? "重试" : "生成图片"}</button>
     <button type="button" class="secondary" data-op="library" ${locked ? "disabled" : ""}>从资产库选</button>
   </div>`;
   const brief = !hasImage && (slot?.description || ref?.description)
     ? `<p class="v2-slot-brief">${esc((slot?.description || ref?.description).split(/\n\s*\n/)[0])}</p>` : "";
 
   const historyCount = hasImage ? (slot?.history || []).filter(h => h && h.id && h.id !== slot.asset?.id).length : 0;
-  const redoLabel = cascadeCount > 1 ? `联动重做（${cascadeCount}）` : "重做";
+  const redoLabel = cascadeCount > 1 ? `重新生成 ${cascadeCount} 张` : "重新生成";
   const footActions = [
     hasImage ? `<button type="button" class="v2-card-act${cascadeCount > 1 ? " is-cascade" : ""}" data-op="generate" ${locked ? "disabled" : ""}>${redoLabel}</button>` : "",
-    hasImage ? `<button type="button" class="v2-card-act" data-op="library" ${locked ? "disabled" : ""}>换图</button>` : "",
     historyCount > 0 ? `<button type="button" class="v2-card-act" data-op="compare" ${locked ? "disabled" : ""}>对比（${historyCount + 1}）</button>` : "",
     isScriptRef ? `<button type="button" class="studio-need-detail" data-need-detail="${refIndex}">设定</button>` : ""
   ].filter(Boolean).join("");
@@ -298,7 +297,7 @@ async function showReferenceDetail(view, p, slot, {back, url, go, reload, curren
   const arrows = filled.length > 1 ? `
     ${prev ? `<button type="button" class="icon-button v2-ref-arrow is-prev" data-ref-prev title="上一张：${esc(prev.slot.name)}（←）" aria-label="上一张：${esc(prev.slot.name)}"><svg aria-hidden="true"><use href="#i-prev"/></svg></button>` : ""}
     ${next ? `<button type="button" class="icon-button v2-ref-arrow is-next" data-ref-next title="下一张：${esc(next.slot.name)}（→）" aria-label="下一张：${esc(next.slot.name)}"><svg aria-hidden="true"><use href="#i-next"/></svg></button>` : ""}` : "";
-  view.innerHTML = `<div class="v2-ref-nav">${back}${pager}</div><div class="v2-ref-preview"><section><header class="v2-ref-heading"><h2><span class="v2-ref-slot-num">${number} ·</span> ${esc(asset.name)}</h2><div class="v2-tools"><button type="button" class="secondary" data-redo-detail>${esc(redoLabel || "重做")}</button>${historyCount > 0 ? `<button type="button" class="secondary" data-compare-detail>对比（${historyCount + 1}）</button>` : ""}<button class="secondary" data-repick>换图</button></div></header>
+  view.innerHTML = `<div class="v2-ref-nav">${back}${pager}</div><div class="v2-ref-preview"><section><header class="v2-ref-heading"><h2><span class="v2-ref-slot-num">${number} ·</span> ${esc(asset.name)}</h2><div class="v2-tools"><button type="button" class="secondary" data-redo-detail>${esc(redoLabel || "重新生成")}</button>${historyCount > 0 ? `<button type="button" class="secondary" data-compare-detail>对比（${historyCount + 1}）</button>` : ""}<button type="button" class="icon-button v2-detail-more" popovertarget="ref-detail-menu" aria-label="更多操作" title="更多操作"><svg aria-hidden="true"><use href="#i-more"/></svg></button></div><div id="ref-detail-menu" popover class="v2-slot-menu"><button type="button" data-repick>从资产库选</button></div></header>
     <p class="v2-detail-redo-status" data-redo-status role="status" hidden></p>
     <figure><div class="v2-ref-stage"><a href="/api/mv2/assets/${asset.id}" target="_blank" rel="noopener" aria-label="查看原尺寸图片">${img(asset)}</a>${arrows}</div>
     ${asset.source === "上传" ? "<figcaption>本地上传，无生图提示词</figcaption>" : ""}</figure></section>
@@ -311,9 +310,11 @@ async function showReferenceDetail(view, p, slot, {back, url, go, reload, curren
     const anyBusy = Boolean(batch?.active) || (slots || []).some((_, i) => ["running", "saving"].includes(referenceState?.(i + 1)?.state));
     const statusEl = view.querySelector("[data-redo-status]");
     const redoBtnEl = view.querySelector("[data-redo-detail]");
+    const moreBtnEl = view.querySelector(".v2-detail-more");
     const repickBtnEl = view.querySelector("[data-repick]");
     const cmpBtnEl = view.querySelector("[data-compare-detail]");
     if (redoBtnEl) redoBtnEl.disabled = anyBusy;
+    if (moreBtnEl) moreBtnEl.disabled = anyBusy;
     if (repickBtnEl) repickBtnEl.disabled = anyBusy;
     if (cmpBtnEl) cmpBtnEl.disabled = Boolean(own && ["running", "saving"].includes(own.state));
     if (statusEl) {
@@ -362,7 +363,20 @@ async function showReferenceDetail(view, p, slot, {back, url, go, reload, curren
     };
     document.addEventListener("keydown", onKey);
   }
-  view.querySelector("[data-repick]").onclick = pick;
+  const detailMenu = view.querySelector("#ref-detail-menu");
+  const detailMore = view.querySelector(".v2-detail-more");
+  if (detailMenu && detailMore) {
+    detailMenu.addEventListener("toggle", () => {
+      if (!detailMenu.matches(":popover-open")) return;
+      const rect = detailMore.getBoundingClientRect();
+      detailMenu.style.left = Math.max(4, Math.min(innerWidth - detailMenu.offsetWidth - 4, rect.right - detailMenu.offsetWidth)) + "px";
+      detailMenu.style.top = (rect.bottom + detailMenu.offsetHeight < innerHeight ? rect.bottom + 4 : Math.max(4, rect.top - detailMenu.offsetHeight - 4)) + "px";
+    });
+  }
+  view.querySelector("[data-repick]").onclick = () => {
+    detailMenu?.hidePopover();
+    pick();
+  };
   const cmpBtn = view.querySelector("[data-compare-detail]");
   if (cmpBtn && compare) cmpBtn.onclick = compare;
   const redoBtn = view.querySelector("[data-redo-detail]");
@@ -370,12 +384,12 @@ async function showReferenceDetail(view, p, slot, {back, url, go, reload, curren
   const uses = p.boards.flatMap((board, i) => board.refs.flatMap((ref, j) => {
     if (ref.asset.id !== asset.id) return [];
     return board.clips.flatMap((clip, k) => picturesOf(clip).includes(j + 1)
-      ? [link(url("board/" + (i + 1) + "/" + (k + 1)), "分镜 V" + (i + 1) + " · 镜 " + (k + 1) + (clip.picture === j + 1 ? " · 主参考" : ""))] : []);
+      ? [link(url("board/" + (i + 1) + "/" + (k + 1)), cutName(p, i + 1, boardNumber) + " · 镜 " + shotNumber(k) + (clip.picture === j + 1 ? " · 主参考" : ""))] : []);
   }));
   view.insertAdjacentHTML("beforeend", `<section class="studio-uses"><h3>提示词用到这张图的镜头 · ${uses.length}</h3><div class="v2-tools">${uses.join("") || "还没有镜头用到这张图"}</div></section>`);
   if (sharedIndex >= 0) {
     const panel = document.createElement("details");
-    panel.innerHTML = `<summary>分镜 V${boardNumber} 使用的图</summary>`;
+    panel.innerHTML = `<summary>当前分镜使用的图</summary>`;
     const body = document.createElement("div");
     panel.append(body);
     view.append(panel);
@@ -440,7 +454,7 @@ export async function renderReferences(view, p, page) {
     const detailGraph = buildDependencyGraph(refs);
     const refIdx = refs.findIndex((r, j) => referenceSlot(slots, r, j + 1).index === n - 1);
     const downstream = refIdx >= 0 ? detailGraph.cascadeIndices([refIdx]).filter(idx => idx !== refIdx) : [];
-    const redoLabel = downstream.length ? `联动重做（${downstream.length + 1}）` : "重做";
+    const redoLabel = downstream.length ? `重新生成 ${downstream.length + 1} 张` : "重新生成";
     const compare = () => openReferenceCompare(slot, n, {
       slots,
       references: refs,
@@ -453,29 +467,35 @@ export async function renderReferences(view, p, page) {
       const dialog = document.createElement("dialog");
       dialog.id = "ref-form";
       dialog.setAttribute("aria-labelledby", "ref-detail-redo-title");
-      const draft = slot.description || (slot.asset?.source === "生成" ? slot.asset.instruction : "") || "";
+      const linkedRef = refIdx >= 0 ? refs[refIdx] : null;
+      const effectiveRatio = linkedRef?.aspect_ratio || slot.aspect_ratio || "16:9";
+      const draft = (slot.stale && linkedRef?.description)
+        ? linkedRef.description
+        : (slot.description || (slot.asset?.source === "生成" ? slot.asset.instruction : "") || "");
       const filledDownstream = downstream.filter(dIdx => referenceSlot(slots, refs[dIdx], dIdx + 1).hasImage);
       const cascadeNote = filledDownstream.length
-        ? `<p class="v2-cascade-hint">重做此图后，将按依赖顺序自动联动重生成：<strong>${esc(filledDownstream.map(i => refs[i].name).join(" → "))}</strong>（旧图保留在历史与资产库）。</p>`
+        ? `<p class="v2-cascade-hint">重新生成这张图后，会按依赖顺序接着重新生成：<strong>${esc(filledDownstream.map(i => refs[i].name).join(" → "))}</strong>（旧图保留在历史与资产库）。</p>`
         : "";
       dialog.innerHTML = `<header class="dialog-heading"><h2 id="ref-detail-redo-title">为槽位 ${n} · ${esc(slot.name)} 重新生成</h2>
-        <button type="button" class="secondary" data-close>关闭</button></header>
-        <div data-form><form id="generate">${referenceFormat(slot)}${cascadeNote}
-        <label>槽位描述（原文用于生图）<textarea required name="instruction" maxlength="4000">${esc(draft)}</textarea></label>
-        <footer class="v2-ref-form-footer"><label class="v2-confirm-check"><input type="checkbox" name="vary" value="1"><span>换造型/款式重抽（保持方案基调，自动变换长相、穿搭或款式）</span></label>${submit(filledDownstream.length ? `开始联动重做（${filledDownstream.length + 1} 张）` : "开始生图")}</footer></form></div>`;
+        <button type="button" class="icon-button" data-close title="关闭" aria-label="关闭"><svg aria-hidden="true"><use href="#i-close"/></svg></button></header>
+        <div data-form><form id="generate">${refFormatBar(slot, effectiveRatio)}${cascadeNote}
+        ${refPromptField(draft)}
+        ${refPromptFooter(filledDownstream.length ? `重新生成 ${filledDownstream.length + 1} 张` : "重新生成")}</form></div>`;
       hostView.append(dialog);
       dialog.querySelector("[data-close]").onclick = () => dialog.close();
       dialog.addEventListener("close", () => dialog.remove(), {once: true});
-      bind(dialog.querySelector("form"), async fields => {
+      const formEl = dialog.querySelector("form");
+      bindVaryPrompt(formEl, {post: page.post, ver, target: slot, originalDraft: draft});
+      bind(formEl, async fields => {
         const instruction = fields.get("instruction");
-        const vary = fields.get("vary") === "1";
+        const aspectRatio = fields.get("aspect_ratio") || effectiveRatio;
         dialog.close();
-        const startMsg = vary ? "正在换造型重抽…" : "正在重新生成参考图…";
+        const startMsg = "正在重新生成参考图…";
         if (!filledDownstream.length) {
           page.referenceProgress?.(p.id, ver, n, slot.name, startMsg, undefined, "running");
           let latest;
           try {
-            latest = await page.post("slots/" + n + page.slotRevision(), {script: ver || null, instruction, ...(vary ? {vary: true} : {})});
+            latest = await page.post("slots/" + n + page.slotRevision(), {script: ver || null, instruction, aspect_ratio: aspectRatio});
           } catch (error) {
             page.referenceProgress?.(p.id, ver, n, slot.name, error.message || "重新生成失败", undefined, "failed");
             return;
@@ -518,7 +538,7 @@ export async function renderReferences(view, p, page) {
           const slotNum = i === 0 ? n : referenceSlot(curSlots, refs[item.refIndex], item.refIndex + 1).index + 1;
           item.slotNumber = slotNum;
           item.state = "running";
-          const msg = i === 0 ? startMsg : `正在联动更新「${item.name}」…`;
+          const msg = i === 0 ? startMsg : `正在重新生成依赖图「${item.name}」…`;
           item.message = msg;
           page.setReferenceBatch?.(batch);
           page.referenceProgress?.(p.id, ver, slotNum, item.name, msg, undefined, "running");
@@ -526,7 +546,7 @@ export async function renderReferences(view, p, page) {
             const body = {
               script: ver || null,
               instruction: i === 0 ? instruction : refs[item.refIndex].description,
-              ...(vary ? {vary: true} : {})
+              ...(i === 0 ? {aspect_ratio: aspectRatio} : {})
             };
             latest = await page.post("slots/" + slotNum + page.slotRevision(), body);
           } catch (error) {
@@ -601,7 +621,7 @@ export async function renderReferences(view, p, page) {
     <section class="studio-ref-batch" data-ref-batch hidden aria-live="polite"></section>
     <div data-requirements></div>
     <span data-sort-status role="status"></span>
-    ${workingBoard ? `<div class="v2-tools"><strong>分镜 V${boardNumber} 共用图</strong>${workingBoard.refs.map((r, i) => link(url("board/" + boardNumber + "/ref/" + (i + 1)), r.name)).join("")}</div>` : ""}
+    ${workingBoard ? `<div class="v2-tools"><strong>当前分镜共用图</strong>${workingBoard.refs.map((r, i) => link(url("board/" + boardNumber + "/ref/" + (i + 1)), r.name)).join("")}</div>` : ""}
     <div class="v2-ref-board" data-ref-board data-view-mode="${viewMode}" ${pending ? "hidden" : ""}>
       <div class="v2-order-viewport" data-order-view ${viewMode === "tree" ? "hidden" : ""}>
         <div class="v2-slot-list" data-order-list></div>
@@ -627,7 +647,7 @@ export async function renderReferences(view, p, page) {
     </div>
     <input type="file" hidden id="ref-file" accept="image/png,image/jpeg,image/webp">
     <dialog id="ref-form" aria-labelledby="ref-dialog-title"><header class="dialog-heading"><h2 id="ref-dialog-title"></h2>
-    <button type="button" class="secondary">关闭</button></header><div data-form></div></dialog>`;
+    <button type="button" class="icon-button" data-close title="关闭" aria-label="关闭"><svg aria-hidden="true"><use href="#i-close"/></svg></button></header><div data-form></div></dialog>`;
 
   const filter = view.querySelector("[data-pending-filter]");
   if (filter) filter.onchange = () => go("refs?v=" + ver + (filter.checked ? "&filter=needs" : ""));

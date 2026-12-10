@@ -53,6 +53,41 @@ class ContractTests(unittest.TestCase):
         self.assertEqual(summaries, {active['id']: (2, 'failed', True),
                                      empty['id']: (0, 'not_started', False)})
 
+    def test_library_filters_before_pagination_and_links_the_latest_round(self):
+        for i in range(14):
+            self.store.save("video", {"name": f"排练_{i}.mp4"})
+        video = self.store.save("video", {"name": "排练_final.MP4"})
+        job = self.store.enqueue("analyze", {"video_id": video["id"]})
+        self.store.update_job(job["id"], status="failed")
+        self.assertEqual(self.store.video_page(q=".mp4", page=2)["total"], 15)
+        self.assertEqual(len(self.store.video_page(q=".mp4", page=2)["items"]), 3)
+        result = self.store.video_page(q="排练_", status="failed", page=3)
+        self.assertEqual((result["page"], result["total"]), (1, 1))
+        self.assertEqual(result["items"][0]["latest_round_id"], job["id"])
+        self.assertEqual(self.store.video_page(q="%")["total"], 0)
+
+    def test_work_name_matches_nested_video_jobs_and_mv_project_calls(self):
+        video = self.store.save("video", {"name": "雨夜.mp4"})
+        analysis = self.store.save("analysis", {}, parent_id=video["id"])
+        story = self.store.save("story", {}, parent_id=analysis["id"])
+        job = self.store.enqueue("asset", {"story_id": story["id"]})
+        project = self.store.root / "mv2" / ("a" * 32)
+        write_json(project / "project.json", {"name": "乐队", "song": {"name": "雨夜.mp3"}})
+        log = {"id":"call_demo", "role":"vision", "status":"failed", "started_at":"2026-01-01"}
+        for owner in (self.store.root / "jobs" / job["id"], project):
+            write_json(owner / "calls" / "call_demo.json", log)
+        direction_job = self.store.enqueue("mv2_directions", {"project_id": project.name, "version": 1})
+        write_json(self.store.root / "jobs" / direction_job["id"] / "calls" / "call_fed.json",
+                   dict(log, id="call_fed", started_at="2025-01-01"))
+        matches = self.store.calls(q="雨夜", status="failed")
+        self.assertEqual({r["source"]["name"] for r in matches["items"]}, {"乐队", "雨夜.mp4"})
+        group = "mv2_" + project.name
+        self.assertEqual(self.store.calls(q="乐队", mv_record_id=group)["items"][0]["job_id"], group)
+        self.assertEqual(self.store.calls(q="乐队", mv_record_id=group)["total"], 2)
+        self.assertEqual(self.store.call_folder(group), project)
+        self.assertEqual(self.store.calls(q="乐队", status="succeeded")["total"], 0)
+        self.assertEqual(self.store.calls(q="另一个作品")["total"], 0)
+
     def test_job_activity_lists_running_jobs_and_unresolved_failures(self):
         from datetime import datetime, timedelta, timezone
         clock = datetime.now(timezone.utc)

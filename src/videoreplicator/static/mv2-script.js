@@ -1,4 +1,4 @@
-import {bind, emptyStep, link, referenceFormat} from "./mv2-forms.js";
+import {bind, emptyStep, holdPage, link, referenceFormat} from "./mv2-forms.js";
 import {buildDependencyGraph} from "./mv2-ref-graph.js";
 
 export function scriptSlots(project, version) {
@@ -11,7 +11,7 @@ export function referenceSlot(slots, ref, number){
   const used=slots.findIndex(s=>matches(s) && s.asset && !s.asset.missing);
   const index=used>=0?used:pending;
   const full=index<0 && slots.length>=9;
-  const label=used>=0?"重新生成":"生成缺图";
+  const label=used>=0?"重新生成":"生成图片";
   return {
     pending, index, full, label,
     hasImage: used>=0,
@@ -75,6 +75,16 @@ function bindScriptEditor(view, edit, draftKey, groupCount) {
     const group = target.closest("[data-fields]");
     if (group) choose(group.dataset.fields);
   }, true);
+  const discard = edit.querySelector("[data-discard]");
+  if (discard) {
+    discard.onclick = () => {
+      for (const k of Object.keys(draft)) delete draft[k];
+      sessionStorage.removeItem(draftKey);
+      edit.reset();
+      status.textContent = "";
+      endInline();
+    };
+  }
   choose(Math.min(groupCount - 1, 0));
 
   delegateClicks(view.querySelector(".v2-script-text"), {
@@ -168,7 +178,7 @@ function bindReferenceGeneration(view, p, ver, references, {post, slotRevision, 
         statusText = pos ? `排队等待生成（第 ${pos} 位）` : "排队等待生成";
       } else if (slotProgress?.state === "failed" || bItem?.state === "failed") {
         tone = "failed";
-        badgeLabel = hasImage ? "重做失败" : "生成失败";
+        badgeLabel = "生成失败";
         statusText = slotProgress?.message || bItem?.error || "生成失败";
       } else if (depsStale) {
         tone = "warn";
@@ -190,11 +200,11 @@ function bindReferenceGeneration(view, p, ver, references, {post, slotRevision, 
       if (staleNote) {
         staleNote.hidden = !needsUpdate;
         staleNote.lastChild.textContent = depsStale && !stale
-          ? "上游依赖参考图已更新，建议同步重新生成。"
+          ? "依赖的参考图已更新，建议重新生成。"
           : "设定改过，现有参考图是按旧设定生成的。";
       }
       item.querySelector("#use-ref-" + i).hidden = hasImage && !needsUpdate;
-      item.querySelector("#use-ref-" + i + " button").textContent = needsUpdate ? "同步重新生成" : tone === "failed" ? "重试生成" : "生成缺图";
+      item.querySelector("#use-ref-" + i + " button").textContent = needsUpdate ? "重新生成" : tone === "failed" ? "重试" : "生成图片";
       item.querySelectorAll(".v2-tools button").forEach(button => button.disabled = generating || active || (full && !needsUpdate));
       item.querySelector("[role=status]").textContent = statusText;
     });
@@ -261,7 +271,7 @@ function bindReferenceGeneration(view, p, ver, references, {post, slotRevision, 
         const chainText = indices.map(i => references[i].name).join(" → ");
         if (titleEl) {
           titleEl.textContent = mode === "all" ? "确认重新生成全部参考图"
-            : mode === "cascade" && indices.length > 1 ? "确认联动重新生成"
+            : mode === "cascade" && indices.length > 1 ? "确认重新生成 " + indices.length + " 张"
             : mode === "sync" ? "确认同步更新参考图"
             : "确认生成参考图";
         }
@@ -330,6 +340,7 @@ function bindReferenceGeneration(view, p, ver, references, {post, slotRevision, 
         };
         setReferenceBatch?.(batchState);
         const blocked = new Set();
+        const release = holdPage();
         try {
           for (let idx = 0; idx < batchState.items.length; idx++) {
             const item = batchState.items[idx];
@@ -358,7 +369,8 @@ function bindReferenceGeneration(view, p, ver, references, {post, slotRevision, 
             setReferenceBatch?.(batchState);
             try {
               const promptText = options.instructionOverride?.[item.refIndex] ?? r.description;
-              const body = {script: ver, instruction: promptText, ...(options.vary ? {vary: true} : {})};
+              const ratioVal = options.ratioOverride?.[item.refIndex];
+              const body = {script: ver, instruction: promptText, ...(options.vary ? {vary: true} : {}), ...(ratioVal ? {aspect_ratio: ratioVal} : {})};
               const {number, updated} = await saveImage(
                 item.refIndex,
                 body,
@@ -391,6 +403,7 @@ function bindReferenceGeneration(view, p, ver, references, {post, slotRevision, 
             }
           }
         } finally {
+          release();
           batchState.active = false;
           batchState.finishedAt = Date.now();
           setReferenceBatch?.(batchState);
@@ -404,7 +417,8 @@ function bindReferenceGeneration(view, p, ver, references, {post, slotRevision, 
         if (status) status.textContent = "正在生成参考图…";
         try {
           const promptText = options.instructionOverride?.[i] ?? r.description;
-          const body = {script: ver, instruction: promptText, ...(options.vary ? {vary: true} : {})};
+          const ratioVal = options.ratioOverride?.[i];
+          const body = {script: ver, instruction: promptText, ...(options.vary ? {vary: true} : {}), ...(ratioVal ? {aspect_ratio: ratioVal} : {})};
           const {number, updated} = await saveImage(i, body, options.vary ? "正在换造型重抽…" : "正在生成参考图…", "running");
           if (status) status.textContent = "已生成，保存在槽位 " + number;
           const prevBatch = referenceBatch?.();
@@ -476,7 +490,7 @@ function bindReferenceGeneration(view, p, ver, references, {post, slotRevision, 
         if (downstream.length) {
           void generateReferences(downstream, true, {
             mode: "sync",
-            reason: `「${ref.name}」已更换新图，以下依赖它的参考图需要同步重生成。`
+            reason: `「${ref.name}」已更换新图，以下依赖它的参考图需要重新生成。`
           });
         }
       }
@@ -505,7 +519,7 @@ function bindReferenceGeneration(view, p, ver, references, {post, slotRevision, 
     if (downstream.length) {
       void generateReferences(downstream, true, {
         mode: "sync",
-        reason: `「${references[refIndex].name}」已更换新图，以下依赖它的参考图需要同步重生成。`
+        reason: `「${references[refIndex].name}」已更换新图，以下依赖它的参考图需要重新生成。`
       });
     }
     return {number, updated};
@@ -575,8 +589,19 @@ export function renderScript(view, p, ver, page) {
     const formatGroup = groups.length - 1;
     const lookGroup = 1 + sections.length;
     const entityGroup = (list, name) => lookGroup + 1 + entityGroups.findIndex(g => g.list === list && g.entity.name === name);
+    const validNames = {
+      characters: [...(bible.characters || []), ...(bible.groups || [])].map(e => e.name),
+      location: (bible.locations || []).map(e => e.name),
+      props: (bible.props || []).map(e => e.name),
+    };
+    const fieldHint = (path, f) => {
+      if (!path.startsWith("sections.")) return "";
+      const list = validNames[f.key];
+      if (!list?.length) return "";
+      return `<small class="muted">仅限设定中的名称：${esc(list.join("、"))}</small>`;
+    };
     const editor = groups.map(({title, parts}, i) => `<div data-fields="${i}"><h3>${esc(title)}</h3>${parts.map(([path, spec, record]) =>
-      spec.filter(f => record[f.key] !== undefined).map(f => `<label>${esc(f.label)}${fieldInput(path, f, record[f.key])}</label>`).join("")).join("")}</div>`).join("");
+      spec.filter(f => record[f.key] !== undefined).map(f => `<label>${esc(f.label)}${fieldInput(path, f, record[f.key])}${fieldHint(path, f)}</label>`).join("")).join("")}</div>`).join("");
     const editButton=(label,group)=>`<button type="button" class="icon-button" data-edit-group="${group}" data-action-label="${label}" title="${label}" aria-label="${label}"><svg aria-hidden="true"><use href="#i-edit"/></svg></button>`;
     const cast = s => {
       const rows = [["人物", (s.characters || []).join("、")], ["地点", s.location], ["道具", (s.props || []).join("、")]].filter(([,v]) => v);
@@ -585,7 +610,8 @@ export function renderScript(view, p, ver, page) {
         + extra.map(f => `<p class="script-note"><b>${esc(f.label)}</b>${esc(s[f.key])}</p>`).join("");
     };
     const sectionMenu=sections.length?`<label class="studio-chapters">定位段落<select data-chapter>${sections.map((r,i)=>`<option value="${i}">${esc(sectionTitles[i])}</option>`).join("")}</select></label>`:"";
-    const sectionReader = `<div class="v2-story-reader">${sectionMenu}${sections.map((r,i)=>`<section tabindex="-1">
+    const conceptBlock = `<section class="bible-card v2-script-concept" tabindex="-1"><header class="v2-ref-heading"><h3>${esc(doc.title || "剧本构想")}</h3>${editButton("编辑剧本标题与构想", 0)}</header><div data-reading>${doc.concept ? `<p class="v2-prose">${esc(doc.concept)}</p>` : ""}</div><div data-inline></div></section>`;
+    const sectionReader = `<div class="v2-story-reader">${conceptBlock}${sectionMenu}${sections.map((r,i)=>`<section tabindex="-1">
       <header class="v2-ref-heading"><h3>${esc(sectionTitles[i])}</h3>${editButton("编辑本段",i+1)}${r.time_range?`<small>${esc(r.time_range)}</small>`:""}</header>
       <div data-reading><p class="v2-prose">${esc(r.narrative)}</p>${cast(r)}</div><div data-inline></div></section>`).join("")}</div>`;
     const pictureState = (list, name) => {
@@ -608,7 +634,7 @@ export function renderScript(view, p, ver, page) {
     const refReader = `
       <header class="studio-needs-head" data-needs-head hidden><h3>待补剧本参考图（<span data-needs-count>0</span>）</h3><span class="muted">尚未建槽位，可单张补图或点击上方「生成全部缺图」按序生成</span></header>
       <p data-capacity hidden>9 个槽位已用完。 ${link(url("refs?v="+ver),"查看槽位")}</p>
-      <div data-complete hidden class="v2-tools"><strong>本版剧本参考图已齐</strong><button type="button" class="secondary" data-board-next>继续生成分镜</button></div>
+      <div data-complete hidden class="v2-tools"><strong>本版剧本参考图已齐</strong><a class="secondary" data-board-next href="${esc(url(page.boardSettings || "storyboard"))}">设置分镜</a></div>
       <dialog id="ref-batch-confirm" aria-labelledby="ref-batch-title"><h2 id="ref-batch-title">确认生成参考图</h2><p></p><div data-confirm-extra hidden></div><div class="v2-tools"><button type="button" class="secondary" data-choice="cancel" autofocus>取消</button><button type="button" class="primary" data-choice="all">继续生成</button></div></dialog>
       ${references.map((r,i)=>`<article class="studio-need" data-ref-item="${i}" data-need-state="idle">
         <div class="studio-need-main"><details><summary><strong>${esc(r.name)}</strong> <small>${esc(r.category)}${r.depends_on?.length ? ` · 依赖：${esc(r.depends_on.join("、"))}` : ""}</small><span class="v2-ref-badge" data-need-badge data-state="idle">待补图</span></summary>
@@ -616,7 +642,7 @@ export function renderScript(view, p, ver, page) {
         <div data-reading><p class="v2-prose">${esc(r.description)}</p></div><div data-inline></div></details>
         <p class="studio-need-brief">${esc(r.description.split(/\n/).slice(1,3).join("；").trim() || r.description.trim())}</p>
         <p class="studio-need-stale" data-stale hidden><svg aria-hidden="true"><use href="#i-alert"/></svg>设定改过，现有参考图是按旧设定生成的。</p></div>
-        <form id="use-ref-${i}"><div class="v2-tools"><button class="secondary">生成缺图</button>
+        <form id="use-ref-${i}"><div class="v2-tools"><button class="secondary">生成图片</button>
         <button type="button" class="secondary" data-upload>上传图片</button><button type="button" class="secondary" data-library>从资产库选</button></div>
         <input hidden type="file" accept="image/png,image/jpeg,image/webp"><span role="status"></span></form></article>`).join("")}`;
     const adopted=record.adopted_direction;
@@ -633,12 +659,12 @@ export function renderScript(view, p, ver, page) {
       <section id="doc-panel-bible" role="tabpanel" aria-label="设定" ${shown==="bible"?"":"hidden"}>${bibleReader}</section>`;
     view.innerHTML = `<div class="studio-script-layout${needs ? " is-needs" : ""}">
       <article class="v2-script-main">${kicker}
-      <div class="v2-edit" hidden><form id="edit"><div class="v2-tools"><button class="primary" type="submit">保存修改</button><span data-draft role="status"></span></div>${editor}</form></div>
+      <div class="v2-edit" hidden><form id="edit"><div class="v2-tools"><button class="primary" type="submit">保存修改</button><button type="button" class="secondary" data-discard>放弃修改</button><span data-draft role="status"></span></div>${editor}</form></div>
       <div class="v2-script-text">${body}</div></article></div>`;
     const edit=view.querySelector("#edit"), draftKey=key+"-draft-"+ver;
     let syncNeeds;
     const chapter=view.querySelector("[data-chapter]");
-    if(chapter)chapter.onchange=()=>view.querySelectorAll(".v2-story-reader>section")[chapter.selectedIndex].focus();
+    if(chapter)chapter.onchange=()=>view.querySelectorAll(".v2-story-reader>section:not(.v2-script-concept)")[chapter.selectedIndex]?.focus();
     view.querySelectorAll("[data-view]").forEach(tab=>tab.onclick=()=>{
       endInline();
       sessionStorage.setItem(viewKey,tab.dataset.view);
@@ -650,7 +676,7 @@ export function renderScript(view, p, ver, page) {
       const dialog=document.createElement("dialog");
       dialog.dataset.needDialog="";
       dialog.setAttribute("aria-label","剧本参考图要求");
-      dialog.innerHTML='<button type="button" class="secondary">关闭</button>';
+      dialog.innerHTML='<button type="button" class="icon-button" title="关闭" aria-label="关闭"><svg aria-hidden="true"><use href="#i-close"/></svg></button>';
       view.querySelector(".v2-script-text").append(dialog);
       dialog.querySelector("button").onclick=()=>dialog.close();
       const listView=view.parentElement;
@@ -672,7 +698,6 @@ export function renderScript(view, p, ver, page) {
           syncNeeds?.();
         },{once:true});
       });
-      view.querySelector("[data-board-next]")?.addEventListener("click",()=>document.querySelector("#prep-board-title")?.focus());
     }
     const endInline = bindScriptEditor(view, edit, draftKey, groups.length);
     // Edits change this script in place; pictures made from an earlier 设定 are marked for an update.

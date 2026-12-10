@@ -587,7 +587,7 @@ class Store:
         with self.connect() as con:
             rows = con.execute("""SELECT id, created_at, json_extract(payload,'$.job_id') AS job_id,
                 json_extract(payload,'$.version_number') AS version_number,
-                json_extract(payload,'$.result.title') AS title,
+                json_extract(payload,'$.result.title') AS title, json_array_length(payload,'$.result.clips') AS clip_count,
                 json_extract(payload,'$.selected_images') AS selected_images,
                 json_extract(payload,'$.selected_scene_groups') AS selected_scene_groups FROM records
                 WHERE parent_id=? AND kind='storyboard' ORDER BY created_at DESC, id DESC""", (story_id,))
@@ -815,33 +815,38 @@ class Store:
             con.execute("UPDATE jobs SET status='queued', error=NULL, progress='等待继续分析', updated_at=? WHERE id=?", (now(), job_id))
         return self.job(job_id)
 
-    def video_page(self, page=1, page_size=12):
+    def video_page(self, page=1, page_size=12, *, q='', status=None):
         if page < 1 or not 1 <= page_size <= 48:
             raise ValueError("分页参数无效")
         with self.connect() as con:
-            total = con.execute("SELECT count(*) FROM records WHERE kind='video'").fetchone()[0]
+            prefix = """WITH rounds AS (
+                SELECT id, json_extract(request,'$.video_id') AS video_id, status,
+                       row_number() OVER (PARTITION BY json_extract(request,'$.video_id')
+                                          ORDER BY created_at DESC,id DESC) AS position,
+                       count(*) OVER (PARTITION BY json_extract(request,'$.video_id')) AS round_count,
+                       max(status IN ('queued','running')) OVER (PARTITION BY json_extract(request,'$.video_id')) AS busy
+                FROM jobs WHERE kind='analyze'
+            ) """
+            body = """ FROM records v LEFT JOIN rounds r ON r.video_id=v.id AND r.position=1
+            WHERE v.kind='video' AND (?='' OR instr(lower(json_extract(v.payload,'$.name')),lower(?))>0)
+                AND (? IS NULL OR coalesce(r.status,'not_started')=?)"""
+            filters = (q, q, status, status)
+            total = con.execute(prefix + " SELECT count(*)" + body, filters).fetchone()[0]
             pages = max(1, (total + page_size - 1) // page_size)
             page = min(page, pages)
-            rows = con.execute("SELECT payload FROM records WHERE kind='video' ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?", (page_size, (page - 1) * page_size))
-            items = [dict(json.loads(row[0]), round_count=0, analysis_status="not_started", busy=False)
-                     for row in rows]
-            by_id = {item["id"]: item for item in items}
-            if by_id:
-                placeholders = ",".join("?" for _ in by_id)
-                rounds = con.execute(f"""
-                    SELECT json_extract(request, '$.video_id'), status FROM jobs
-                    WHERE kind='analyze' AND json_extract(request, '$.video_id') IN ({placeholders})
-                    ORDER BY created_at DESC, id DESC
-                """, tuple(by_id))
-                for video_id, status in rounds:
-                    item = by_id[video_id]
-                    if not item["round_count"]:
-                        item["analysis_status"] = status
-                    item["round_count"] += 1
-                    item["busy"] |= status in ("queued", "running")
+            rows = con.execute(prefix + " SELECT v.payload,r.id,r.status,r.round_count,r.busy" + body
+                               + " ORDER BY v.created_at DESC,v.id DESC LIMIT ? OFFSET ?",
+                               (*filters, page_size, (page-1)*page_size))
+            items = [dict(json.loads(payload), latest_round_id=rid, analysis_status=state or "not_started",
+                          round_count=count or 0, busy=bool(busy)) for payload,rid,state,count,busy in rows]
         return {"items": items, "total": total, "page": page, "page_size": page_size, "pages": pages}
 
     def call_folder(self, owner):
+        if owner.startswith("mv2_") and len(owner) == 36 and all(ch in "0123456789abcdef" for ch in owner[4:]):
+            folder = self.root / "mv2" / owner[4:]
+            if not (folder / "project.json").is_file():
+                raise KeyError("MV 项目不存在")
+            return folder
         if owner.startswith("mvtrace_") and owner[8:].isalnum():
             folder = next((self.root / "mv-calls").glob("*/" + owner), None)
             if folder is None:
@@ -852,7 +857,11 @@ class Store:
 
     def call_state(self, folder, entry):
         if entry["status"] == "running":
-            if folder.name.startswith("mvtrace_"):
+            if folder.parent == self.root / "mv2":
+                with process_lock(folder / "project.lock") as idle:
+                    if idle:
+                        entry["status"] = "interrupted"
+            elif folder.name.startswith("mvtrace_"):
                 with process_lock(folder / "active.lock") as idle:
                     if idle:
                         entry["status"] = "interrupted"
@@ -860,7 +869,41 @@ class Store:
                 entry["status"] = "interrupted"
         return entry
 
-    def calls(self, job_id=None, page=1, page_size=20, *, round_id=None, mv_record_id=None, status=None, fold_polls=False):
+    def _work_call_sources(self, name):
+        """Map matching project, trace and job owners back to the creator's work."""
+        needle = name.casefold()
+        with self.connect() as con:
+            sources = {rid: {"kind": "mv_record", "id": rid, "name": title}
+                       for rid, title in con.execute("SELECT id,name FROM mv_records")
+                       if needle in title.casefold()}
+            for path in (self.root / "mv2").glob("*/project.json"):
+                try:
+                    project = read_json(path)
+                except FileNotFoundError:
+                    continue
+                title = project["name"]
+                song = (project.get("song") or {}).get("name", "")
+                owner = "mv2_" + path.parent.name
+                if owner in sources or any(needle in value.casefold() for value in (title, song)):
+                    sources[owner] = {"kind": "project", "id": path.parent.name, "name": title}
+            groups = json.dumps(list(sources))
+            for job, owner in con.execute("""SELECT id, coalesce(json_extract(request,'$.mv_record_id'),
+                    'mv2_' || json_extract(request,'$.project_id')) AS owner
+                    FROM jobs WHERE owner IN (SELECT value FROM json_each(?))""", (groups,)):
+                sources[job] = sources[owner]
+            # A clip or asset job can belong to a story several levels below the video.
+            for job, video, title in con.execute("""WITH RECURSIVE related(id,video,title) AS (
+                    SELECT id,id,json_extract(payload,'$.name') FROM records
+                    WHERE kind='video' AND instr(lower(json_extract(payload,'$.name')),lower(?))>0
+                    UNION ALL SELECT r.id,parent.video,parent.title FROM records r JOIN related parent
+                        ON r.parent_id=parent.id WHERE r.kind IN ('analysis','story','storyboard')
+                ) SELECT jobs.id,related.video,related.title FROM jobs JOIN related
+                    ON related.id=coalesce(json_extract(request,'$.video_id'),json_extract(request,'$.story_id'),
+                        json_extract(request,'$.analysis_id'),json_extract(request,'$.storyboard_id'))""", (name,)):
+                sources[job] = {"kind": "video", "id": video, "name": title}
+        return sources
+
+    def calls(self, job_id=None, page=1, page_size=20, *, round_id=None, mv_record_id=None, status=None, fold_polls=False, q=""):
         if page < 1 or not 1 <= page_size <= 100:
             raise ValueError("分页参数无效")
         if round_id:
@@ -879,18 +922,27 @@ class Store:
             owners = [self.call_folder(job_id)]
         elif mv_record_id:
             with self.connect() as con:
-                jobs = con.execute("""SELECT id FROM jobs WHERE kind='video_generation'
-                                      AND json_extract(request,'$.mv_record_id')=?""", (mv_record_id,)).fetchall()
+                jobs = con.execute("""SELECT id FROM jobs WHERE json_extract(request,'$.mv_record_id')=?
+                                      OR 'mv2_' || json_extract(request,'$.project_id')=?""", (mv_record_id, mv_record_id)).fetchall()
             traces = (p for p in (self.root / "mv-calls").glob("*") if p.name == mv_record_id)
-            owners = chain((self.root / "jobs" / job["id"] for job in jobs),
+            projects = (p.parent for p in self.root.glob("mv2/*/project.json") if "mv2_" + p.parent.name == mv_record_id)
+            owners = chain(projects, (self.root / "jobs" / job["id"] for job in jobs),
                            (calls.parent for trace in traces for calls in trace.glob("*/calls")))
         else:
-            owners = (calls.parent for calls in chain(self.root.glob("jobs/*/calls"), self.root.glob("mv-calls/*/*/calls")))
+            owners = (calls.parent for calls in chain(self.root.glob("jobs/*/calls"), self.root.glob("mv-calls/*/*/calls"), self.root.glob("mv2/*/calls")))
         if round_id or job_id or mv_record_id:
             rows = (CallSummary.from_entry(owner, item) for owner in owners
                     for item in call_summaries(owner) if "status" in item)
         else:
             rows = self._call_index.rows(owners, call_summaries)
+        def source_key(owner):
+            if owner.parent == self.root / "mv2":
+                return "mv2_" + owner.name
+            return owner.parent.name if owner.name.startswith("mvtrace_") else owner.name
+
+        sources = self._work_call_sources(q.strip()) if q.strip() else None
+        if sources is not None:
+            rows = (row for row in rows if source_key(row.owner) in sources)
         entries = []
         for row in rows:
             current = row.status
@@ -916,9 +968,16 @@ class Store:
             entries = visible
         pages = max(1, (len(entries) + page_size - 1) // page_size)
         page = min(page, pages)
+        page_entries = entries[(page - 1) * page_size:page * page_size]
+        page_sources = sources if sources is not None else (self._work_call_sources("") if page_entries else {})
         items = []
-        for row, current in entries[(page - 1) * page_size:page * page_size]:
+        for row, current in page_entries:
             item = row.item(current)
+            if row.owner.parent == self.root / "mv2":
+                item["job_id"] = item["mv_record_id"] = "mv2_" + row.owner.name
+            source = page_sources.get(source_key(row.owner))
+            if source is not None:
+                item["source"] = source
             if fold_polls and row.is_poll and current == "succeeded":
                 item["poll_count"] = polls[row.owner.name]
             items.append(item)

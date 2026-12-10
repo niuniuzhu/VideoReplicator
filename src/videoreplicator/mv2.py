@@ -19,18 +19,19 @@ from PIL import Image, UnidentifiedImageError
 from pydantic import BaseModel, Field
 
 from . import media, mv_records
+from .config import Config
 from .models import ModelClient
 from .music_listening import request_analysis
 from .mv import MVInput, generate_mv_prompt, picture_content, rewrite_clip_content, song_lyrics, source_sections
-from .mv2_projects import ProjectBusy, Projects, adapt_for_display, item, load, requested_slot_version, set_picture, slot_indices
+from .mv2_projects import ProjectBusy, Projects, cut_label, adapt_for_display, item, load, requested_slot_version, set_picture, slot_indices
 from .mv_clip import sync_vocal_revision, validate_prompt
 from .mv_records import uploaded_frame
 from .mv2_formats import (AUTO, FormatKey, batch_model, direction_format, direction_prompt, direction_rules, format_of, formats,
                           pick_model, pick_prompt, public_formats, stored_direction, PICK_SECTIONS)
 from .mv2_frames import FRAME_RATIOS, first_frame_request
 from .mv2_song import analyze_structure
-from .mv2_script import (board_rules, document_text, edited_document, film_brief, picture_subjects,
-                         public_fields, reference_prompt, variant_prompt, write_script)
+from .mv2_script import (bible_prompt, board_rules, derive_references, document_text, edited_document, film_brief,
+                         picture_subjects, public_fields, reference_prompt, variant_prompt, write_script)
 from .storage import now, write_json
 
 
@@ -80,10 +81,19 @@ class PictureRequest(BaseModel):
     script: int | None = Field(default=None, ge=1)
     vary: bool = False
     restore_matched: bool = False
+    aspect_ratio: Literal["16:9", "9:16", "1:1"] | None = None
 
 
 class ReferenceVariant(BaseModel):
     appearance: str = Field(min_length=1, description="改写后的外观设定段落（不含构图版式与解释说明）")
+
+
+class VaryPromptRequest(BaseModel):
+    script: int | None = Field(default=None, ge=1)
+    instruction: str = Field(min_length=1, max_length=4000)
+    name: str = Field(default="", max_length=255)
+    subject_type: str = Field(default="", max_length=40)
+    layout: str = Field(default="", max_length=40)
 
 
 class FrameRequest(BaseModel):
@@ -182,6 +192,32 @@ def vary_reference_instruction(config, folder, project, owner, slot, instruction
     return f"{varied}\n\n{tail}" if tail else varied
 
 
+def sync_bible_shape(project, owner, slot, aspect_ratio, prompts):
+    """Sync a user-chosen slot aspect_ratio back to the linked bible entity's shape & derived references."""
+    if not owner or owner > len(project.get("scripts", [])):
+        return
+    script = project["scripts"][owner - 1]
+    doc = script.get("document") or {}
+    refs = doc.get("references") or []
+    ref_num = slot.get("reference")
+    ref = refs[ref_num - 1] if ref_num and 1 <= ref_num <= len(refs) else None
+    entity_info = ref.get("entity") if ref else None
+    if not entity_info or entity_info.get("list") not in ("locations", "props"):
+        return
+    group = entity_info["list"]
+    shape_map = {"16:9": "横向", "9:16": "纵向"} if group == "locations" else {"16:9": "横向", "9:16": "纵向", "1:1": "紧凑"}
+    shape = shape_map.get(aspect_ratio)
+    if not shape:
+        return
+    bible = doc.get("bible") or {}
+    entity = next((e for e in bible.get(group, []) if e.get("name") == entity_info.get("name")), None)
+    if not entity or entity.get("shape") == shape:
+        return
+    entity["shape"] = shape
+    doc["references"] = derive_references(bible, bible_prompt(prompts), reference_prompt(prompts))
+    script["text"] = document_text(doc, prompts)
+
+
 def restore_matched_downstream(project, owner, root_slot, select_asset):
     """When an upstream slot is restored to a previous version, also restore any downstream slots
     that already have a matching historical version generated from the same upstream asset ids."""
@@ -277,8 +313,8 @@ def copied_project(source, name, numbers=(), boards=False):
         last = len(numbers)
         own = [n for n, b in enumerate(project["boards"], 1) if b["script"] == last]
         project["current"] = dict(direction=script_direction(project, last), script=last, board=own[-1] if own else None)
-        project["stage"] = f"已有分镜 V{len(project['boards'])}" if project["boards"] else \
-            f"剧本 V{last} 草稿" if project["scripts"][-1].get("draft") else f"已有剧本 V{last}"
+        project["stage"] = "已切分镜" if project["boards"] else \
+            f"剧本草稿 · 第 {last} 稿" if project["scripts"][-1].get("draft") else f"已有剧本 · 第 {last} 稿"
     return project
 
 
@@ -470,8 +506,14 @@ def library_direction(p, did):
     raise ValueError("导演方案已移除或不存在")
 
 
+def shot_sections(shot):
+    return shot.get("section_numbers") or [shot.get("section")]
+
+
 def mark_script_changes(p, version, script):
-    """Shot lists cut from an edited script take the new section text and note which sections changed."""
+    """Shot lists cut from an edited script take the new section text and note which sections changed.
+    script_changes_rewritten lists the affected shots already rewritten since; a further change to a
+    shot's section puts it back on the list."""
     for board in p["boards"]:
         if board["script"] != version or board.get("strategy", "planned") != "planned":
             continue
@@ -479,12 +521,18 @@ def mark_script_changes(p, version, script):
             sections = board_sections(script, p["song"]["duration"])
         except ValueError:
             board["script_changes"] = None
+            board.pop("script_changes_rewritten", None)
             continue
         changes = changed_sections(board.get("sections", []), sections)
         if changes is None:
             board["script_changes"] = None
+            board.pop("script_changes_rewritten", None)
         elif changes:
             board["script_changes"] = sorted(set(board.get("script_changes") or []) | set(changes))
+            if "script_changes_rewritten" in board:
+                board["script_changes_rewritten"] = [
+                    n for n in board["script_changes_rewritten"]
+                    if not set(shot_sections(board["clips"][n - 1])) & set(changes)]
             for n in changes:
                 board["sections"][n - 1] = sections[n - 1]
 
@@ -556,9 +604,17 @@ class Desk:
 
     def __init__(self, config, catalog):
         self.config = config
+        self._config_mtime = self._file_mtime(getattr(config, "path", None))
         self.catalog = catalog
         self.files = Projects(config)
         self.assets = self.files.root / "assets"
+
+    @staticmethod
+    def _file_mtime(path):
+        try:
+            return Path(path).stat().st_mtime_ns if path else None
+        except OSError:
+            return None
 
     def asset_bytes(self, aid):
         with self.catalog.store.connect() as db:
@@ -599,6 +655,7 @@ class Desk:
     def project_view(self, pid):
         """The project as the desk shows it: latest shot prompts from the workspace and missing assets marked."""
         p = adapt_for_display(self.files.read(pid))
+        p["running"] = self.files.running(pid)
         owner = workspace_owner(pid)
         checked = {}
         with self.catalog.store.connect() as db:
@@ -639,11 +696,19 @@ class Desk:
             raise KeyError("未找到这张图片的生图提示词")
         return {"prompt": snapshot.read_bytes().decode("utf-8")}
 
+    def current_config(self):
+        path = getattr(self.config, "path", None)
+        mtime = self._file_mtime(path)
+        if path and mtime is not None and mtime != self._config_mtime:
+            self.config = Config(path)
+            self._config_mtime = mtime
+        return self.config
+
     def generate_image(self, folder, prompt, ratio, inputs=()):
         """One picture from the image model, sized to the ratio. inputs are catalog pictures to hold to,
         each a dict with asset_id, name and use; they are listed after the prompt and sent with it.
         Returns the prompt as sent and the PNG."""
-        config = self.config
+        config = self.current_config()
         settings = None
         files = []
         if inputs:
@@ -790,6 +855,7 @@ class Desk:
                     clips.append(clip)
                 snapshot = dict(song=track, images=images, clips=clips, duration=song["duration"],
                                 strategy=board.get("strategy", "planned"), max_shot=board.get("max_shot", 15),
+                                frame_ratio=board.get("frame_ratio", ""),
                                 seed="", listening_version=0, writer_model=board.get("writer_model"),
                                 sections=board.get("sections", []), script_version=board["script"],
                                 instruction=project["scripts"][board["script"]-1]["text"],
@@ -851,19 +917,29 @@ def register(app, config, catalog):
             fmt = script_format(config.prompts, p, version)
             old_refs = script["document"].get("references", [])
             script["document"] = edited_document(config.prompts, fmt, script["document"], body.document, fmt.bible_facets)
-            new_index = {r["name"]: idx for idx, r in enumerate(script["document"]["references"], 1)}
+            new_refs = script["document"]["references"]
+            new_index = {r["name"]: idx for idx, r in enumerate(new_refs, 1)}
             for idx in slot_indices(p, version):
                 s = p["slots"][idx]
                 num = s.get("reference")
                 if num and num <= len(old_refs) and old_refs[num - 1]["name"] in new_index:
-                    s["reference"] = new_index[old_refs[num - 1]["name"]]
+                    new_num = new_index[old_refs[num - 1]["name"]]
+                    s["reference"] = new_num
+                    ref = new_refs[new_num - 1]
+                    for key in ("subject_type", "aspect_ratio", "layout"):
+                        if key in ref:
+                            s[key] = ref[key]
             script["text"] = document_text(script["document"], config.prompts)
             mark_script_changes(p, version, script)
         return project_files.change(pid, save, expected)
 
     @router.post("/projects/{pid}/boards/{version}/script-changes/clear")
     def clear_script_changes(pid: UUID, version: int, expected: str):
-        return project_files.change(pid, lambda p, folder: item(p["boards"], version).pop("script_changes", None), expected)
+        def clear(p, folder):
+            board = item(p["boards"], version)
+            board.pop("script_changes", None)
+            board.pop("script_changes_rewritten", None)
+        return project_files.change(pid, clear, expected)
 
     @router.delete("/projects/{pid}")
     def delete_project(pid: UUID):
@@ -914,6 +990,12 @@ def register(app, config, catalog):
     def project(pid: UUID):
         return desk.project_view(pid)
 
+    @router.get("/projects/{pid}/running")
+    def running(pid: UUID):
+        if not project_files.path(pid).exists():
+            raise KeyError("项目不存在")
+        return {"running": project_files.running(pid)}
+
     # Song
 
     @router.post("/projects/{pid}/audio")
@@ -946,7 +1028,9 @@ def register(app, config, catalog):
 
     @router.post("/projects/{pid}/listen")
     def listen(pid: UUID, redo: bool = False):
-        return project_files.change(pid, lambda p, folder: analyze_song(config, project_files, pid, p, folder, redo))
+        current = desk.current_config()
+        return project_files.change(pid, lambda p, folder: analyze_song(current, project_files, pid, p, folder, redo),
+                                    label="分析歌曲（通常 1–3 分钟）")
 
     @router.put("/projects/{pid}/lyrics")
     def edit_lyrics(pid: UUID, expected: str, lines: list[str]):
@@ -1035,7 +1119,7 @@ def register(app, config, catalog):
                     raise ValueError("请选择尚未采用方案的草稿")
                 p["scripts"][version-1] = draft
             move_line(p, version or len(p["scripts"]))
-            p["stage"] = f"剧本 V{version or len(p['scripts'])} 草稿"
+            p["stage"] = f"剧本草稿 · 第 {version or len(p['scripts'])} 稿"
         return project_files.change(pid, save, expected)
 
     @router.post("/projects/{pid}/scripts")
@@ -1045,12 +1129,13 @@ def register(app, config, catalog):
             draft = item(p["scripts"], version)
             if not draft.get("draft") or draft.get("direction_id") != body.direction_id.hex:
                 raise ValueError("请选择当前草稿已采用的方案")
-            document = plan_script(config, folder, p, version)
-            p["scripts"][version - 1] = dict(text=document_text(document, config.prompts), document=document,
+            current = desk.current_config()
+            document = plan_script(current, folder, p, version)
+            p["scripts"][version - 1] = dict(text=document_text(document, current.prompts), document=document,
                                              **{k: draft[k] for k in ("direction_id", "adopted_direction", "instruction", "song_interpretation")})
             move_line(p, version)
-            p["stage"] = f"已有剧本 V{version}"
-        return project_files.change(pid, save, expected)
+            p["stage"] = f"已有剧本 · 第 {version} 稿"
+        return project_files.change(pid, save, expected, label="写剧本")
 
     # Reference slots and assets
 
@@ -1121,6 +1206,23 @@ def register(app, config, catalog):
     def asset_prompt(aid: UUID):
         return desk.asset_prompt(aid)
 
+    @router.post("/projects/{pid}/refs/vary-prompt")
+    def vary_prompt(pid: UUID, body: VaryPromptRequest):
+        p = project_files.read(pid)
+        owner = requested_slot_version(p, None, body.script)
+        instruction = body.instruction.strip()
+        if not instruction:
+            raise ValueError("请先填写槽位描述")
+        slot_stub = {
+            "name": body.name.strip(),
+            "subject_type": body.subject_type.strip(),
+            "layout": body.layout.strip(),
+        }
+        varied = vary_reference_instruction(
+            desk.current_config(), project_files.path(pid).parent, p, owner, slot_stub, instruction
+        )
+        return {"instruction": varied}
+
     @router.post("/projects/{pid}/slots/{number}")
     def picture(pid: UUID, number: int, body: PictureRequest, expected: str | None = None, version: int | None = None):
         def choose(p, folder):
@@ -1142,8 +1244,17 @@ def register(app, config, catalog):
             instruction = body.instruction.strip()
             if not instruction:
                 raise ValueError("请填写生图提示词")
-            inputs = slot_reference_inputs(p, owner, number, slot, config.prompts)
-            send_instruction = vary_reference_instruction(config, folder, p, owner, slot, instruction) if body.vary else instruction
+            current = desk.current_config()
+            if body.aspect_ratio:
+                slot["aspect_ratio"] = body.aspect_ratio
+                sync_bible_shape(p, owner, slot, body.aspect_ratio, current.prompts)
+            else:
+                refs = p["scripts"][owner - 1].get("document", {}).get("references", []) if owner and owner <= len(p["scripts"]) else []
+                ref_num = slot.get("reference")
+                if ref_num and 1 <= ref_num <= len(refs) and refs[ref_num - 1].get("aspect_ratio"):
+                    slot["aspect_ratio"] = refs[ref_num - 1]["aspect_ratio"]
+            inputs = slot_reference_inputs(p, owner, number, slot, current.prompts)
+            send_instruction = vary_reference_instruction(current, folder, p, owner, slot, instruction) if body.vary else instruction
             prompt, data = desk.generate_image(folder, send_instruction, slot.get("aspect_ratio") or "16:9", inputs)
             white_background = slot.get("layout") in ("人物五视图", "生物多视图", "单件白底图")
             width, height, data = prepare_slot_image(data, "image/png", white_background)
@@ -1151,7 +1262,8 @@ def register(app, config, catalog):
             dep_assets = {src["name"]: src["asset_id"] for src in inputs}
             set_picture(p, slot, desk.add_asset(p, slot["name"], "image/png", data, meta), dep_assets=dep_assets)
             slot["description"] = instruction
-        project_files.change(pid, choose, expected)
+        project_files.change(pid, choose, expected,
+                             label="更新参考图" if body.asset or body.upload else "生成参考图")
         desk.sync_shot_images(pid)
         return adapt_for_display(project_files.read(pid))
 
@@ -1185,15 +1297,16 @@ def register(app, config, catalog):
             subjects = picture_subjects(script["document"], refs)
             bindings = [dict(picture=i, slot=r["name"], subject_type=r.get("subject_type"), selected_asset=r["asset"]["name"],
                              **({"subject": subjects[i - 1]} if subjects[i - 1] else {})) for i, r in enumerate(refs, 1)]
-            clips = generate_mv_prompt(config, request, call_folder=folder, listening_text=p["listening"],
+            current = desk.current_config()
+            clips = generate_mv_prompt(current, request, call_folder=folder, listening_text=p["listening"],
                                        reference_bindings=bindings, script_brief=script_brief,
                                        transcript=([p["lyrics"]], p.get("lyric_ranges", [])) if "lyrics" in p else None)
             p["boards"].append(dict(script=body.script, refs=refs, clips=clips, sections=sections,
                                     strategy="planned", max_shot=body.max_shot, requirements=body.requirements,
                                     listening=p["listening"], writer_model=request._writer_model))
             move_line(p, body.script, len(p["boards"]))
-            p["stage"] = f"已有分镜 V{len(p['boards'])}"
-        return project_files.change(pid, generate, expected)
+            p["stage"] = "已切分镜"
+        return project_files.change(pid, generate, expected, label="切分镜")
 
     @router.post("/projects/{pid}/boards/{version}/workspace")
     def board_workspace(pid: UUID, version: int):
@@ -1222,6 +1335,10 @@ def register(app, config, catalog):
                         current["edit_number"] = current.get("edit_number", 0) + 1
                         mv_records.save_board(db, workspace_owner(pid), version, snapshot)
             shot["prompt"] = prompt
+            # A shot revised after its script section changed no longer needs the script-change rewrite.
+            changes = board.get("script_changes")
+            if changes and set(shot_sections(shot)) & set(changes):
+                board["script_changes_rewritten"] = sorted(set(board.get("script_changes_rewritten", [])) | {number})
         return project_files.change(pid, save, expected)
 
     @router.post("/projects/{pid}/boards/{version}/shots/{number}/rewrite")
@@ -1241,9 +1358,10 @@ def register(app, config, catalog):
                      direction=board.get("requirements", ""),
                      film=film_brief(config.prompts, item(project["scripts"], board["script"])["document"], refs),
                      music_listening=board.get("listening", ""), rewrite_requirements=body.requirements)
+        current = desk.current_config()
         content = [dict(type="text", text=json.dumps(brief, ensure_ascii=False)),
-                   *picture_content(config, desk.board_images(refs), [r["asset"]["name"] for r in refs])]
-        prompt = rewrite_clip_content(config, {**board, "strategy": board.get("strategy", "planned")},
+                   *picture_content(current, desk.board_images(refs), [r["asset"]["name"] for r in refs])]
+        prompt = rewrite_clip_content(current, {**board, "strategy": board.get("strategy", "planned")},
                                       number-1, duration, len(refs), [], content, project_files.path(pid).parent)
         return {"prompt": prompt}
 
@@ -1259,7 +1377,7 @@ def register(app, config, catalog):
             raise ValueError("这个镜头的参考图已缺失，请先重新切镜或补图")
         prompt, data = desk.generate_image(project_files.path(pid).parent, prompt, body.ratio, inputs)
         width, height, data = prepare_slot_image(data, "image/png", False)
-        asset = desk.add_asset(project, f"分镜 V{version} · 镜 {number} 首帧", "image/png", data, dict(
+        asset = desk.add_asset(project, f"{cut_label(project, version)} · 镜 {number:02d} 首帧", "image/png", data, dict(
             width=width, height=height, script=board["script"], source="生成", instruction=prompt))
 
         def save(p, folder):

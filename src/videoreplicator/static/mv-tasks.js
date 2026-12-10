@@ -91,12 +91,13 @@ export function createMVTasks(currentOwner, refreshRecords) {
       return current.refreshVideos;
     }
   };
+  if (channel) channel.onmessage = ({data}) => current?.refresh(data?.owner ?? data, data?.scope);
+  // Re-read the open board's snapshot after something outside the shot desk changed its record.
   document.addEventListener("vr-mv-refresh", event => {
     const path = event.detail;
     if (path && !path.startsWith("/mv/")) return;
     void tasks.snapshot(path);
   });
-  if (channel) channel.onmessage = ({data}) => current?.refresh(data?.owner ?? data, data?.scope);
   window.addEventListener("focus", () => current?.activate());
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden) current?.activate();

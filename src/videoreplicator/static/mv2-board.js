@@ -1,4 +1,6 @@
-import {img, link, selectedImageCaption} from "./mv2-forms.js";
+import {cutName, img, link, selectedImageCaption} from "./mv2-forms.js";
+
+const maxShot = board => board.max_shot ? " · 单镜 ≤ " + board.max_shot + " 秒" : "";
 import {displayBoard, mvElement} from "./mv-results.js";
 import {createMVTasks} from "./mv-tasks.js";
 import {openBatch} from "./mv-batch.js";
@@ -45,7 +47,7 @@ export function leaveBoard() {
 export async function showSharedImage(v, number, container, {post, current}){
   const record=await post("boards/"+v+"/workspace",{});
   if(!current())return;
-  container.innerHTML=`<h3>分镜 V${v} 共用图</h3><figure><img class="studio-shared-preview" alt="当前共用图"></figure>`;
+  container.innerHTML=`<h3>本分镜共用图</h3><figure><img class="studio-shared-preview" alt="当前共用图"></figure>`;
   container.querySelector("img").src=record.snapshot.images[number-1].url;
 }
 async function showBoardReference(view, board, v, number, page) {
@@ -58,8 +60,8 @@ async function showBoardReference(view, board, v, number, page) {
     <span class="v2-ref-counter">${number} / ${board.refs.length}</span>
     <button type="button" class="icon-button" data-ref-next ${next ? 'title="下一张（→）" aria-label="下一张"' : 'title="已是最后一张" aria-label="下一张" disabled'}><svg aria-hidden="true"><use href="#i-next"/></svg></button>
   </nav>` : "";
-  const uses=board.clips.flatMap((clip,i)=>clip.picture===number?[link(url("board/"+v+"/"+(i+1)),"镜头 "+(i+1)+" · "+time(clip.start))]:[]);
-  view.innerHTML=`<div class="v2-ref-nav">${link(url("board/"+v),"‹ 返回分镜 V"+v)}${pager}</div><header class="v2-ref-heading"><h2>${esc(ref.name)}</h2></header><p>分镜 V${v} · 生成时使用的参考图 · 槽位 ${ref.number}</p><figure>${img(ref.asset)}<figcaption>${selectedImageCaption(ref)}</figcaption></figure><h3>引用镜头</h3><div class="v2-tools">${uses.join("")||"本版没有镜头引用"}</div>`;
+  const uses=board.clips.flatMap((clip,i)=>clip.picture===number?[link(url("board/"+v+"/"+(i+1)),"镜 "+shotNumber(i)+" · "+time(clip.start))]:[]);
+  view.innerHTML=`<div class="v2-ref-nav">${link(url("board/"+v),"‹ 返回拍摄")}${pager}</div><header class="v2-ref-heading"><h2>${esc(ref.name)}</h2></header><p>本分镜生成时使用的参考图 · 槽位 ${ref.number}</p><figure>${img(ref.asset)}<figcaption>${selectedImageCaption(ref)}</figcaption></figure><h3>引用镜头</h3><div class="v2-tools">${uses.join("")||"没有镜头用到这张图"}</div>`;
   if (board.refs.length > 1) {
     if (prev) view.querySelectorAll("[data-ref-prev]").forEach(btn => btn.onclick = () => go("board/"+v+"/ref/"+prev));
     if (next) view.querySelectorAll("[data-ref-next]").forEach(btn => btn.onclick = () => go("board/"+v+"/ref/"+next));
@@ -82,8 +84,8 @@ function bindBoardHeader(view, p, board, v, step, page) {
   view.innerHTML=`<header class="v2-tools v2-board-head">
     <button type="button" class="secondary" data-batch disabled>批量生成视频</button>
     <details class="studio-board-options"><summary>分镜设置</summary><div class="v2-tools">
-    <span class="muted">${board.strategy==="classic"?`按剧本直出 · 单镜 ≤ ${board.max_shot} 秒`:board.sections?`按剧本规划切镜 · 单镜 ≤ ${board.max_shot} 秒`:"先规划切镜"}</span>
-    <details class="v2-source"><summary>本版来源 · 剧本 V${board.script}</summary><p class="v2-prose">${esc(p.scripts[board.script-1].text)}</p>
+    <span class="muted">${board.strategy==="classic"?"按剧本直出"+maxShot(board):board.sections?"按剧本规划切镜"+maxShot(board):"先规划切镜"}</span>
+    <details class="v2-source"><summary>本版来源 · 剧本第 ${board.script} 稿</summary><p class="v2-prose">${esc(p.scripts[board.script-1].text)}</p>
     ${board.requirements?`<p>补充分镜要求 · ${esc(board.requirements)}</p>`:""}${board.listening?`<details><summary>生成时的听感</summary><p class="v2-prose">${esc(board.listening)}</p></details>`:""}
     <div class="v2-grid">${board.refs.map((r,j)=>`<figure><a href="${url("board/"+v+"/ref/"+(j+1))}">${img(r.asset)}</a><figcaption>参考图 ${j+1} · ${esc(r.name)}</figcaption></figure>`).join("")}</div></details></div></details></header>
     <p role="status">正在读取分镜工作区…</p>`;
@@ -139,9 +141,10 @@ export async function renderBoard(view, p, page, {step, v, ver, referenceNumber,
     videoTasks.reset();
     removeMaterials();
     let materials, materialApi, shotBar, delivery, program, music, shot = initialShot ?? 0;
-    displayBoard({...record.snapshot,script_version:board.script,record_id:record.id,number:v}, {
-      tasks:videoTasks,currentOwner:()=>videoOwner,nameBusy:()=>false,
-      refreshRecords:async()=>{},syncImages:()=>{}, projectTitle:p.name,
+    // The shot desk names other shot lists (frame sources) the way the director desk does.
+    const cutNames=Object.fromEntries(p.boards.map((_,i)=>[i+1,cutName(p,i+1,v)]));
+    displayBoard({...record.snapshot,script_version:board.script,record_id:record.id,number:v,cut_names:cutNames}, {
+      tasks:videoTasks,syncImages:()=>{}, projectTitle:p.name,
       onVersionMissing:()=>go("board"),
       initialShot,
       studio:{

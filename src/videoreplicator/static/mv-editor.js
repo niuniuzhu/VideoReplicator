@@ -8,6 +8,8 @@ export {asDataURL, storedBlob, readReference, positionPhoto, bindPhotoStack} fro
 export const effectivePrompt = clip => clip.revisions?.at(-1) ?? clip.prompt;
 
 function showEditorDialog(card, review, button, focusPrompt) {
+  // Focus goes back to what opened the editor (生成视频, 查看草稿, a take's 编辑…), or 生成视频.
+  const opener = document.activeElement !== document.body ? document.activeElement : null;
   card.append(review);
   document.documentElement.style.setProperty("--mv-scrollbar-gap", (innerWidth - document.documentElement.clientWidth) + "px");
   review.showModal();
@@ -24,7 +26,8 @@ function showEditorDialog(card, review, button, focusPrompt) {
     if (!review.open) document.documentElement.style.removeProperty("--mv-scrollbar-gap");
     viewport?.removeEventListener("resize",sizeViewport);
     viewport?.removeEventListener("scroll",sizeViewport);
-    if (!review.open && !document.querySelector("dialog:modal")) button.focus({preventScroll:true});
+    if (!review.open && !document.querySelector("dialog:modal"))
+      (opener?.isConnected && opener.checkVisibility?.() ? opener : button).focus({preventScroll:true});
   },{once:true});
   if (focusPrompt) {
     review.querySelector("[data-prompt-editor]").open = true;
@@ -65,12 +68,13 @@ function bindPromptEditing(card, board, index, {review, select, clipPath, tasks,
     confirmVersion.disabled = locked || picker.reading;
     history.lock(locked);
     references.updateReferenceSelection(locked);
-    dismiss.textContent = busy ? "关闭" : "取消";
+    dismiss.textContent = busy ? "关闭" : review.dataset.discardArmed ? "放弃修改" : "取消";
     draft.hidden = !task?.result?.prompt;
     saveDefault.disabled = stale || locked;
     if (stale) {
       editorStatus.textContent = "本镜默认内容已更新。请重新打开后再保存。";
     } else if (task?.error) editorStatus.textContent = task.error;
+    return busy;
   }
   review.addEventListener("close",() => { if (!review.open && tasks.refreshEditor === syncEditor) tasks.refreshEditor = null; });
   bindSaveDefault(review, clip, clipPath, versions, references, () => {
@@ -98,7 +102,7 @@ function bindPromptEditing(card, board, index, {review, select, clipPath, tasks,
   return {prepare, sourceChanged, submitted, syncEditor, syncRewriteFeedback:session.syncRewriteFeedback};
 }
 
-function bindGenerationSubmit(card, review, index, {clipPath, references, picker, versions, updateJumpStatus, refresh, onSubmitted}) {
+function bindGenerationSubmit(card, review, index, {clipPath, references, picker, versions, refresh, onSubmitted}) {
   const button = card.querySelector("[data-generate]");
   const status = card.querySelector("[data-clip-status]");
   const confirmVersion = review.querySelector("[data-confirm-version]");
@@ -107,37 +111,51 @@ function bindGenerationSubmit(card, review, index, {clipPath, references, picker
     if (!review.open || confirmVersion.disabled || event.detail > 1 || button.disabled || card.dataset.submitting === "true") return;
     if (!versions.validEnding()) return;
     if (!references.checkReferences(prompt)) return;
-    review.close();
+    const prevLabel = confirmVersion.textContent;
+    confirmVersion.disabled = true;
+    confirmVersion.textContent = "正在提交…";
     button.disabled = true;
     card.dataset.submitting = "true";
     status.dataset.state = "running";
     status.setAttribute("role", "status");
     status.textContent = "正在提交…";
-    updateJumpStatus(index, "正在提交", "running");
     try {
+      const genSettings = versions.generationSettings();
+      try {
+        sessionStorage.setItem("mv-output-prefs", JSON.stringify({
+          model: genSettings.model, resolution: genSettings.resolution, ratio: genSettings.ratio
+        }));
+      } catch {}
       await post(clipPath + "/videos", {
-        ...versions.generationSettings(),
+        ...genSettings,
         ...await references.requestInputs(),
         prompt:prompt.value,
         ...await picker.submission(),
         edit_number:versions.expectedEdit
       });
       delete card.dataset.submitting;
+      confirmVersion.textContent = prevLabel;
+      confirmVersion.disabled = false;
+      review.close();
       onSubmitted();
       await refresh();
     } catch (error) {
       delete card.dataset.submitting;
+      confirmVersion.textContent = prevLabel;
+      confirmVersion.disabled = false;
       status.dataset.state = "failed";
       status.setAttribute("role", "status");
       status.textContent = error.message;
+      const modalStatus = review.querySelector("[data-editor-status]");
+      modalStatus.hidden = false;
+      modalStatus.textContent = "提交失败：" + error.message;
       button.disabled = false;
-      updateJumpStatus(index, "提交失败", "failed");
       if (error.message.includes("已有视频生成任务")) await refresh();
     }
   };
 }
 
-export function bindClipEditor(card, board, index, {path, refresh, updateJumpStatus, updatePrompt}, tasks) {
+export function bindClipEditor(card, board, index, {path, refresh, updatePrompt}, tasks) {
   const clip = board.clips[index];
   const heading = card.querySelector("h3").textContent;
   const picker = setupFramePicker(card, board, index, () => editing.syncEditor());
@@ -146,13 +164,38 @@ export function bindClipEditor(card, board, index, {path, refresh, updateJumpSta
   const review = card.querySelector(".mv-regenerate-dialog");
   const confirmVersion = review.querySelector("[data-confirm-version]");
   const dismiss = review.querySelector("[data-dismiss]");
-  dismiss.onclick = () => review.close();
-  review.onclick = event => {
-    if (event.target !== review || event.detail > 1) return;
-    const rect = review.getBoundingClientRect();
-    if (event.clientX < rect.left || event.clientX > rect.right ||
-        event.clientY < rect.top || event.clientY > rect.bottom) review.close();
+  // Only the prompt text survives a close (as a local draft); model, ratio, frames and the rest
+  // reset on the next open. So the first close after an edit asks once, in place, before discarding.
+  let edited = false;
+  const editorStatus = review.querySelector("[data-editor-status]");
+  const markEdited = () => {
+    edited = true;
+    if (!review.dataset.discardArmed) return;
+    delete review.dataset.discardArmed;
+    editorStatus.textContent = "";
+    editing.syncEditor();
   };
+  review.addEventListener("input", markEdited);
+  review.addEventListener("change", markEdited);
+  review.querySelector("[data-frames]").addEventListener("framechange", markEdited);
+  review.addEventListener("close", () => { if (!review.open) delete review.dataset.discardArmed; });
+  function requestClose() {
+    // While a rewrite runs the editor closes as 关闭: the rewrite carries on and reopening resumes it.
+    const busy = editing.syncEditor();
+    if (!edited || busy || review.dataset.discardArmed || card.dataset.submitting === "true") { review.close(); return; }
+    review.dataset.discardArmed = "true";
+    editorStatus.hidden = false;
+    editorStatus.textContent = "本次修改尚未提交。关闭后提示词会存为草稿，模型、画面比例、首尾帧等设置不会保留。再点一次「放弃修改」或按 Esc 关闭。";
+    editing.syncEditor();
+    dismiss.focus();
+  }
+  dismiss.onclick = requestClose;
+  review.addEventListener("cancel", event => {
+    if (!edited || review.dataset.discardArmed || editing.syncEditor()) return;
+    event.preventDefault();
+    requestClose();
+  });
+  // Backdrop clicks arrive as cancel too (app.js), so they get the same guard as Esc.
   const clipPath = path + "/clips/" + index;
   const promptDraft = bindPromptDraft(review);
   const references = bindEditorReferences(review, board, clip, {
@@ -165,7 +208,7 @@ export function bindClipEditor(card, board, index, {path, refresh, updateJumpSta
     review, select, clipPath, tasks, promptDraft, picker, references, versions, updatePrompt
   });
   bindGenerationSubmit(card, review, index, {
-    clipPath, references, picker, versions, updateJumpStatus, refresh, onSubmitted() {
+    clipPath, references, picker, versions, refresh, onSubmitted() {
       editing.submitted();
       tasks.notify(board.record_id);
     }
@@ -177,6 +220,7 @@ export function bindClipEditor(card, board, index, {path, refresh, updateJumpSta
     review.querySelector("h3").textContent = hasVideo ? "生成" + heading + " 的新版本" : "生成" + heading + " 的视频";
     confirmVersion.textContent = hasVideo ? "生成新版本" : "确认生成";
     editing.prepare(trigger === openDraft);
+    edited = trigger === openDraft && edited;
     showEditorDialog(card, review, button, trigger === openDraft);
   }
   button.onclick = openDraft.onclick = event => openEditor(event.currentTarget);

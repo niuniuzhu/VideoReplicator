@@ -11,7 +11,7 @@ function bindAudition(card, board, clip, heading) {
     if (!board.song?.url) return notice("此版本缺少原曲", true);
     const dialog = document.createElement("dialog");
     dialog.className = "mv-frame-dialog";
-    dialog.innerHTML = '<form method="dialog" class="section-heading"><h3></h3><button class="secondary">关闭</button></form><audio preload="metadata"></audio>';
+    dialog.innerHTML = '<form method="dialog" class="section-heading"><h3></h3><button class="icon-button" title="关闭" aria-label="关闭"><svg aria-hidden="true"><use href="#i-close"/></svg></button></form><audio preload="metadata"></audio>';
     dialog.querySelector("h3").textContent = heading + " · 原曲 " + formatClipTime(clip.start) + "–" + formatClipTime(clip.end);
     const player = dialog.querySelector("audio");
     let objectUrl;
@@ -31,7 +31,7 @@ function bindAudition(card, board, clip, heading) {
     dialog.append(loading);
     player.onloadedmetadata = () => {
       if (start >= player.duration) {
-        loading.textContent = "此分镜的起点超出原曲时长。";
+        loading.textContent = "本镜的起点超出原曲时长。";
         return;
       }
       player.currentTime = start;
@@ -59,7 +59,7 @@ function bindAudition(card, board, clip, heading) {
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
     document.body.append(dialog);
-    document.getElementById("mv-audio").pause();
+    document.getElementById("mv-audio")?.pause();
     dialog.showModal();
     try {
       const file = await storedBlob(board.song.url);
@@ -71,7 +71,7 @@ function bindAudition(card, board, clip, heading) {
 }
 
 export function bindClipPlayback(card, tray, board, index, {cards, active, projectTitle, studio, sequenceKey, syncQuality}) {
-  const heading = "分镜 " + (index + 1);
+  const heading = "镜 " + shotNumber(index);
   const select = card.querySelector("[data-history]");
   const preview = card.querySelector("[data-video-preview]");
   const previewPanel = tray.querySelector("[id^=mv-player-]");
@@ -88,14 +88,14 @@ export function bindClipPlayback(card, tray, board, index, {cards, active, proje
   const sequencePanel = card.querySelector(".mv-inline-sequence");
   sequence.setAttribute("aria-controls", sequencePanel.id);
   sequence.setAttribute("aria-expanded", "false");
-  const inlinePrompt = studio && !studio.review;
+  const inlinePrompt = !studio.review;
   const panels = [
     [recoveryToggle, recoveryPanel, "中断任务"],
     [preview, previewPanel, "成片预览"],
     [detailToggle, detailPanel, "成片详情"], [inputsToggle, inputsPanel, "生成输入"],
     [sequence, sequencePanel, "连看"]
   ];
-  if (!inlinePrompt) panels.push([promptToggle, promptPanel, "完整分镜提示词"]);
+  if (!inlinePrompt) panels.push([promptToggle, promptPanel, "完整镜头提示词"]);
   let currentTrigger = null;
   let resumeAfterSequence = false;
   function showPanel(trigger) {
@@ -155,7 +155,7 @@ export function bindClipPlayback(card, tray, board, index, {cards, active, proje
     showPanel(sequence);
     const defaults = histories.map((history, i) => i === index ? history.value :
       history.takes?.has(board.clips[i].selected_video) ? board.clips[i].selected_video : history.options[0]?.value);
-    stopSequence = showClipSequence(defaults, index, projectTitle || document.getElementById("mv-title").textContent, histories,
+    stopSequence = showClipSequence(defaults, index, projectTitle || "", histories,
       sequenceKey, sequencePanel, studio?.shotUrl);
     closeBoardSequence = closeSequence;
     window.addEventListener("hashchange", closeSequence, {once:true});

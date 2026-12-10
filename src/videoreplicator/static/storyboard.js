@@ -105,6 +105,9 @@ function updateRewriteButtons() {
   const writing = storyJob && isActiveJob(storyJob);
   $("generate-story").disabled = !rewrite.analysis || writing || submitting;
   $("generate-storyboard").disabled = !rewrite.story || active || submitting;
+  // A disabled button says why.
+  $("generate-storyboard-reason").textContent = !rewrite.story ? "先在上方生成或选择一版故事，才能生成分镜方案。"
+    : active ? "分镜方案正在生成，完成后可以再生成一版。" : "";
   $("rewrite-busy").textContent = writing || (storyJob && storyJob.id === rewrite.pendingStory)
     ? "本次故事改写：" + names[storyJob.status] + (storyJob.error ? " · " + storyJob.error : "")
     : "";
@@ -114,36 +117,48 @@ function updateRewriteButtons() {
 }
 
 
-function saveStoryLocation() {
-  if (!state.video || state.view !== "detail" || !state.round) return;
-  const params = new URLSearchParams({round: state.round.id});
-  if (state.detailTab === "calls") params.set("view", "calls");
-  if (state.detailTab === "storyboard") {
+// The address of a view of this video: the analysis (result), its calls, or a story step.
+function videoLocation(tab = state.detailTab, storyTab = rewrite.tab) {
+  if (!state.video) return "";
+  const params = new URLSearchParams(state.round ? {round: state.round.id} : {});
+  if (tab === "calls") params.set("view", "calls");
+  if (tab === "storyboard") {
     params.set("view","stories");
     if (rewrite.storyId) params.set("story",rewrite.storyId);
-    params.set("tab",rewrite.tab || "text");
-    if (rewrite.tab === "boards" && rewrite.selected) params.set("board", rewrite.selected);
+    params.set("tab",storyTab || "text");
+    if (storyTab === "boards" && rewrite.selected) params.set("board", rewrite.selected);
   }
-  history.replaceState(null,"","#video/" + state.video.id + "?" + params);
+  return "#video/" + state.video.id + (params.size ? "?" + params : "");
 }
-function showStoryTab(tab) {
-  if (tab !== "text") $("rewrite-brief").open = false;
+// In-page changes (a story or board picked) update the address in place.
+function saveStoryLocation() {
+  if (state.view !== "detail") return;
+  const nextHash = videoLocation();
+  if (nextHash && location.hash !== nextHash) history.replaceState(null, "", nextHash);
+}
+// Moving between steps adds a history entry, so Back returns to the previous step.
+function openVideoView(tab, storyTab) {
+  const nextHash = videoLocation(tab, storyTab || rewrite.tab);
+  if (nextHash && location.hash !== nextHash) history.pushState(null, "", nextHash);
+  if (tab !== state.detailTab) detailTab(tab);
+  if (tab === "storyboard" && storyTab) showStoryTab(storyTab);
+}
+function showStoryTab(tab, fromPoll = false) {
+  if (!fromPoll && tab !== "text") $("rewrite-brief").open = false;
   if (rewrite.tab === "assets" && tab !== "assets") leaveAssetPage();
   rewrite.tab = tab;
   for (const name of ["text","assets","boards"]) {
     $("story-" + name).hidden = name !== tab;
-    $("story-" + name + "-tab").setAttribute("aria-pressed", String(name === tab));
   }
   saveStoryLocation();
   if (typeof syncVideoSteps === "function") syncVideoSteps();
 }
-for (const tab of ["text","assets","boards"]) $("story-" + tab + "-tab").onclick = () => showStoryTab(tab);
-$("open-assets").onclick = () => showStoryTab("assets");
-$("open-boards").onclick = () => showStoryTab("boards");
+$("open-assets").onclick = () => openVideoView("storyboard", "assets");
+$("open-boards").onclick = () => openVideoView("storyboard", "boards");
 $("delete-story").onclick = () => {
   const story = rewrite.story;
   if (!story) return;
-  confirmDelete("删除故事版本",`删除《${story.result.title}》及其全部资产图、分镜和任务记录？`,async () => {
+  confirmDelete("删除故事版本",`删除《${story.result.title}》及其全部资产图、分镜和任务记录？此操作不可撤销。`,async () => {
     const result = await api("/stories/" + story.id,{method:"DELETE"});
     if (rewrite.storyId === story.id) rewrite.storyId = "";
     await refreshStoryboards();
@@ -305,7 +320,7 @@ candidateDialog.addEventListener("keydown", event => {
 });
 let swipeStart = null;
 candidateCanvas.onpointerdown = event => {
-  if (!event.isPrimary) { swipeStart = null; return; }
+  if (!event.isPrimary || candidateCanvas.classList.contains("actual-size")) { swipeStart = null; return; }
   if (event.button !== 0 || event.target !== $("candidate-image") || gallerySequence.length < 2) return;
   swipeStart = {x:event.clientX, y:event.clientY, pointer:event.pointerId, image:originalId};
   candidateCanvas.setPointerCapture(event.pointerId);
@@ -405,7 +420,7 @@ delegateClicks($("rewrite-workspace"), {
   "[data-delete-image]": (b) => {
     const id = rewrite.storyId;
     const selectionNote = b.hasAttribute("data-selected") ? "删除后将取消此图的选用。" : "";
-    confirmDelete("删除此图", `删除「${b.dataset.label}」及其生图任务记录？${selectionNote}此操作无法撤销。`, async () => {
+    confirmDelete("删除此图", `删除「${b.dataset.label}」及其生图任务记录？${selectionNote}此操作不可撤销。`, async () => {
       const result = await api("/assets/" + b.dataset.deleteImage, {method: "DELETE"});
       if (rewrite.storyId === id) await refreshStoryboards();
       return result;
@@ -415,7 +430,7 @@ delegateClicks($("rewrite-workspace"), {
   "[data-pick-group]": b => submitWorkspaceRequest(b, `/stories/${rewrite.storyId}/assets/${b.dataset.index}/groups/${b.dataset.pickGroup}/select`),
   "[data-delete-group]": b => {
     const id = rewrite.storyId;
-    confirmDelete("删除候选组", "删除这组场景图？其他候选组复用的图片会保留。", async () => {
+    confirmDelete("删除候选组", "删除这组场景图？其他候选组复用的图片会保留。此操作不可撤销。", async () => {
       const result = await api("/scene-groups/" + b.dataset.deleteGroup, {method:"DELETE"});
       if (rewrite.storyId === id) await refreshStoryboards();
       return result;
@@ -455,10 +470,11 @@ function setOptions(picker, markup, value) {
     picker.innerHTML = markup;
     picker.dataset.options = markup;
   }
-  picker.value = value;
+  // With nothing to choose the placeholder shows, not a blank box.
+  if (value) picker.value = value; else picker.selectedIndex = 0;
   picker.disabled = !value;
 }
-async function refreshStoryboards() {
+async function refreshStoryboards(fromPoll = false) {
   const analysis = rewrite.analysis;
   if (!analysis) return;
   const serial = ++rewrite.refresh;
@@ -527,7 +543,7 @@ async function refreshStoryboards() {
   setOptions($("storyboard-select"),workspace.boards.map((b,i) => `<option value="${esc(b.id)}">v${b.version_number || workspace.boards.length-i} · ${esc(b.title)} · ${date(b.created_at)}</option>`).join("") || "<option>尚无分镜版本</option>",board?.id || "");
   $("story-loading").hidden = true;
   $("story-workspace").hidden = false;
-  showStoryTab(rewrite.tab || "text");
+  showStoryTab(rewrite.tab || "text", fromPoll);
   await showBoard(board);
 }
 $("storyboard-select").onchange = () => action(null,() => showBoard(rewrite.boards.find(b => b.id === $("storyboard-select").value)));
@@ -536,6 +552,7 @@ async function showBoard(board) {
   const seq = ++rewrite.selection;
   const story = rewrite.story;
   rewrite.selected = board?.id;
+  syncVideoSteps();
   saveStoryLocation();
   rewrite.callJob = board?.job_id;
   $("rewrite-calls-link").hidden = !rewrite.callJob;
@@ -628,7 +645,7 @@ async function submitClipVideo(button, boardId) {
       : `/storyboards/${boardId}/clips/${index}/videos`);
     await refreshStoryboards();
   } catch (error) {
-    notice(error.message, true);
+    notice(error.message, true, {label: "重试", run: () => button.isConnected && submitClipVideo(button, boardId)});
   } finally {
     submittingClips.delete(key);
     if (rewrite.selected === boardId) renderVideoJobs(boardId);
@@ -667,7 +684,7 @@ function renderStoryboard(record, story) {
             <button class="icon-button" data-video-preview aria-label="预览视频" title="预览视频" hidden>${icon("eye")}</button>
             <button class="secondary" data-sequence="${i}" hidden>连看</button>
             <a class="secondary" data-video-download download hidden>下载 MP4</a>
-            <button class="primary" data-generate-video="${i}">生成视频</button>
+            <button class="${i === 0 ? "primary" : "secondary"}" data-generate-video="${i}">生成视频</button>
           </div>
           <details><summary>镜头与来源时间（${clip.shots.length}）</summary>${renderShots(clip, start)}</details>
           <div class="clip-prompt">
@@ -679,7 +696,7 @@ function renderStoryboard(record, story) {
       })
       .join("");
   const result = $("storyboard-result");
-  result.insertAdjacentHTML("beforeend", '<button type="button" class="secondary" data-return-version>返回分镜版本</button>');
+  result.insertAdjacentHTML("beforeend", `<div class="story-board-foot"><a class="secondary" href="/api/storyboards/${esc(record.id)}/export?format=markdown" download>导出 Markdown</a><a class="secondary" href="/api/storyboards/${esc(record.id)}/export?format=json" download>导出 JSON</a><button type="button" class="secondary" data-return-version>返回分镜版本</button></div>`);
   if ($("clip-jump")) $("clip-jump").onchange = event => {
     if (event.target.value) focusReadingControl($("board-clip-" + event.target.value));
     event.target.value = "";

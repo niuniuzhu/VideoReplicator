@@ -1,6 +1,6 @@
 import {renderDirections} from "./mv2-directions.js";
 import {renderLyrics} from "./mv2-lyrics.js";
-import {bind, emptyStep, submit} from "./mv2-forms.js";
+import {bind, emptyStep, holdPage, submit} from "./mv2-forms.js";
 import {missingReferenceIndices, renderScript, scriptSlots, startScriptWrite} from "./mv2-script.js";
 import {mountWave} from "./mv2-wave.js";
 import {clockSeconds, songSections} from "./mv2-music.js";
@@ -41,10 +41,31 @@ document.addEventListener("studio-seek", event => {
 let generation = 0;
 let queues;
 
-// A reference request (single or batch) outlives the view or filter that started it.
+// A reference request (single or batch) or storyboard cut outlives the view or filter that started it.
 const referenceStates = new Map();
 const referenceBatches = new Map();
+const boardCutStates = new Map();
 let receiveReferences;
+let receiveBoardCut;
+function boardCutUpdate(id, next, project) {
+  if (next) boardCutStates.set(id, next);
+  else boardCutStates.delete(id);
+  const handled = receiveBoardCut?.(id, next, project);
+  if (next?.state === "running") {
+    dispatchEvent(new Event("vr-project-busy"));
+  } else if (!next && project) {
+    const onThisProject = location.hash.startsWith("#mv-studio/" + id + "/");
+    const onStoryboard = onThisProject && /^#mv-studio\/[a-f0-9]+\/storyboard(?:\/|\?|$)/.test(location.hash);
+    if (onStoryboard) {
+      notice("新分镜已切好");
+      location.hash = "mv-studio/" + id + "/storyboard/" + project.boards.length;
+    } else if (onThisProject) {
+      notice("新分镜已切好，可前往「分镜」查看");
+    }
+  } else if (next?.state === "failed" && !handled) {
+    notice("切分镜失败：" + next.message, true);
+  }
+}
 function referenceProgress(id, version, number, name, message, project, state) {
   const key = [id, version, number].join("/");
   if (message) referenceStates.set(key, {name, message, state: state || "running"});
@@ -56,6 +77,7 @@ function referenceBatchUpdate(id, version, batch, project) {
   if (batch) referenceBatches.set(key, batch);
   else referenceBatches.delete(key);
   receiveReferences?.(id, version, project);
+  queues?.showReferenceBatch?.();
 }
 function readReferenceState(id, version, number) {
   const direct = referenceStates.get([id, version, number].join("/"));
@@ -76,6 +98,7 @@ function readReferenceState(id, version, number) {
 function leaveProjectPage() {
   generation++;
   receiveReferences = undefined;
+  receiveBoardCut = undefined;
   queues?.stop();
   queues = null;
   leaveBoard();
@@ -102,8 +125,12 @@ async function api(path,body,method = body === undefined ? "GET" : "POST") {
     method, headers:{"Content-Type":"application/json","X-VideoReplicator":"1"}, body:JSON.stringify(body)
   });
   if (!response.ok) {
-    const error = await response.json().catch(()=>({}));
-    throw Error(typeof error.detail === "string" ? error.detail : "请求失败，请检查输入并重试");
+    const body = await response.json().catch(()=>({}));
+    const error = Error(typeof body.detail === "string" ? body.detail : "请求失败，请检查输入并重试");
+    error.status = response.status;
+    // A project held by a long operation: the strip under the project head shows what is running.
+    if (response.status === 409) dispatchEvent(new Event("vr-project-busy"));
+    throw error;
   }
   return response.json();
 }
@@ -289,7 +316,20 @@ function showAudio(view, p, {post, go, url, readProject, current}) {
         const index=start===null ? 0 : rows.findIndex((s,i)=>start < s.end || i===rows.length-1);
         return cells[Math.max(0,index)];
       };
-      renderLyrics(board, project, post, {place});
+      renderLyrics(board, project, post, {
+        place,
+        getRevision: () => p.updated,
+        editWarning: () => p.song_structure
+          ? "改歌词会清除歌曲分析，保存后需重新分析（约 1 分钟），方案和剧本保留。Esc 放弃修改。" : "",
+        onSaved(saved) {
+          const clearedStructure = Boolean(p.song_structure) && !saved.song_structure;
+          p = saved;
+          if (clearedStructure) {
+            notice("歌词已修改，原有歌曲分析已清除，请重新生成歌曲分析。");
+            void go("audio");
+          }
+        },
+      });
       for(const cell of cells)if(!cell.children.length)cell.innerHTML="<p class=\"muted\">器乐段，无歌词</p>";
     }
     highlight(track.currentTime || 0);
@@ -489,7 +529,11 @@ export async function open(hash, loadedProject) {
   }
   if(!sameLine(line,p.current)){
     p.current=line;
-    api(path+"/current",line,"PUT").catch(()=>{});
+    // A long operation holding the project refuses the save; try again until it ends.
+    const saveLine=tries=>api(path+"/current",line,"PUT").catch(error=>{
+      if(error.status===409 && tries<120 && current())setTimeout(()=>saveLine(tries+1),3000);
+    });
+    saveLine(0);
   }
   const key="mv2-script-"+p.id;
   const owner=ver || 1;
@@ -527,10 +571,16 @@ export async function open(hash, loadedProject) {
   const stepActions=stepHead.querySelector(".studio-step-actions");
   // The step head: one line of context beside the title, 历史 when there are
   // earlier versions, secondary actions and the one next step on the right.
-  function headline({note, history, also, next, nextLabel, secondary}){
+  function headline({note, history, also, alsoDisabled, alsoAccent, next, nextLabel, secondary}){
     if(note)stepTitle.insertAdjacentHTML("beforeend",`<span class="studio-step-note">${esc(note)}</span>`);
     if(history)stepActions.insertAdjacentHTML("beforeend",`<button type="button" class="secondary studio-history-button" data-history="${history[0]}" aria-haspopup="true"><svg aria-hidden="true"><use href="#i-clock"/></svg>${esc(history[1])}</button>`);
-    if(also)stepActions.insertAdjacentHTML("beforeend",`<a class="secondary" href="${esc(url(also[0]))}">${esc(also[1])}</a>`);
+    if(also){
+      const cls = alsoAccent ? "studio-accent-action" : "secondary";
+      const inner = alsoAccent ? `<svg aria-hidden="true"><use href="#i-refresh"/></svg><span>${esc(also[1])}</span>` : esc(also[1]);
+      stepActions.insertAdjacentHTML("beforeend", alsoDisabled
+        ? `<button type="button" class="${cls}" data-step-also disabled title="正在后台切分新分镜…">${inner}</button>`
+        : `<a class="${cls}" data-step-also href="${esc(url(also[0]))}">${inner}</a>`);
+    }
     if(next)stepActions.insertAdjacentHTML("beforeend",`<a class="${secondary?"secondary":"primary"} studio-step-next" href="${esc(url(next))}">${esc(nextLabel)}<svg aria-hidden="true"><use href="#i-next"/></svg></a>`);
   }
   const pickerMenu=root.querySelector(".studio-picker");
@@ -578,17 +628,46 @@ export async function open(hash, loadedProject) {
   if (["script", "refs"].includes(step)) {
     try { fields = await loadFields(); } catch (error) { fieldsError = error.message; }
   }
-  const page = {url, go, current, post, revision, formats: loadFormats, fields, fieldsError, reload: project => open(hash, project)};
-  queues = mountQueues(head, p, boardSteps.includes(step) ? boardNumber : null, page);
+  const activeCut = boardCutStates.get(id);
+  if (!p.running && activeCut?.state === "running") {
+    p.running = {label: "切分镜", elapsed: Math.max(0, Math.round((Date.now() - activeCut.startedAt) / 1000))};
+  }
+  const page = {
+    url, go, current, post, revision, formats: loadFormats, fields, fieldsError,
+    reload: project => open(hash, project),
+    boardCutState: () => boardCutStates.get(id) || null,
+    setBoardCutState: (next, updated) => boardCutUpdate(id, next, updated),
+    onBoardCutUpdate: fn => {
+      receiveBoardCut = (projectId, next, updated) => {
+        if (projectId !== id || !current()) return false;
+        fn(next, updated);
+        return true;
+      };
+    }
+  };
+  queues = mountQueues(head, p, boardNumber || null, {...page, step, refsRoute:ver?"refs?v="+ver:"refs",
+    referenceBatch:()=>ver?referenceBatches.get([id, ver].join("/")):null,
+    onQueue:version=>{ if(version===boardNumber)refreshProgress(); }});
   bindProjectName(p, page);
   // Shot progress fills in the 拍摄 and 成片 steps once the video jobs are read.
-  let onProgress=()=>{};
-  if(boardNumber)readProgress(p.id,boardNumber).then(known=>{
-    if(!current())return;
-    progress.set(boardNumber,known);
-    root.querySelector(".studio-steps").innerHTML=stepsHtml(lineStatus(p,tree,line,progress),step,line,url);
-    onProgress(known);
-  }).catch(()=>{});
+  // While shots are generating (here, in a queue or in another tab) it is read again, so the steps and
+  // the storyboard's badges keep up; the steps are repainted only when their text changes.
+  let onProgress=()=>{}, progressTimer=0, progressRead=null, lastSteps="", lastRead=0;
+  function refreshProgress(){
+    if(!boardNumber || !current() || progressRead)return;
+    clearTimeout(progressTimer);
+    if(Date.now()-lastRead<4000){ progressTimer=setTimeout(refreshProgress,4000-(Date.now()-lastRead)); return; }
+    lastRead=Date.now();
+    progressRead=readProgress(p.id,boardNumber).then(known=>{
+      if(!current())return;
+      progress.set(boardNumber,known);
+      const steps=stepsHtml(lineStatus(p,tree,line,progress),step,line,url);
+      if(steps!==lastSteps){ lastSteps=steps; root.querySelector(".studio-steps").innerHTML=steps; }
+      onProgress(known);
+      if(known.shots.running.size)progressTimer=setTimeout(refreshProgress,5000);
+    }).catch(()=>{ if(current())progressTimer=setTimeout(refreshProgress,10000); }).finally(()=>{ progressRead=null; });
+  }
+  refreshProgress();
 
   const script=ver && p.scripts[ver-1];
   const blocked=(icon,title,text,target,label)=>{view.innerHTML=emptyStep(icon,title,text,target?`<a class="primary" href="${esc(url(target))}">${esc(label)}</a>`:"");};
@@ -614,7 +693,7 @@ export async function open(hash, loadedProject) {
       startScriptWrite.add(copy.id+"/1");
       location.hash="mv-studio/"+copy.id+"/script?v=1";
     } : null;
-    return renderDirections(view,p,{...page,line,writeElsewhere});
+    return renderDirections(view,p,{...page,line,writeElsewhere,tree});
   }
   if(step==="script"){
     if(!script){
@@ -633,7 +712,7 @@ export async function open(hash, loadedProject) {
   }
   const refsInfo=script && !script.draft ? tree.refs(ver) : null;
   const referencePage = {
-    ...page, ver, key, params, referenceProgress, pendingOnly:arg==="needs" || params.get("filter")==="needs",
+    ...page, ver, key, params, boardSettings:boardNumber ? "storyboard/"+boardNumber+"?cut=1" : "storyboard", referenceProgress, pendingOnly:arg==="needs" || params.get("filter")==="needs",
     onReferenceUpdate: fn => {
       syncReferences=(version,project)=>{
         fn(version,project);
@@ -673,11 +752,11 @@ export async function open(hash, loadedProject) {
     // Missing images don't block the cut, but the way on says so and steps back from primary.
     const syncNext=project=>{
       const {usable, missing}=projectTree(project).refs(ver);
-      nextLink.hidden=!usable;
-      nextLink.classList.toggle("primary",!missing);
-      nextLink.classList.toggle("secondary",!!missing);
-      nextLink.firstChild.textContent=missing?"下一步：分镜（还缺 "+missing+" 张）":"下一步：分镜";
-      nextLink.title=missing?"剧本要的参考图还没备齐，也可以先用已有的图切镜":"";
+      // With no usable image yet the way on stays visible and says what it waits for.
+      nextLink.classList.toggle("primary",!missing && !!usable);
+      nextLink.classList.toggle("secondary",!!missing || !usable);
+      nextLink.firstChild.textContent=!usable?"下一步：分镜（先准备参考图）":missing?"下一步：分镜（还缺 "+missing+" 张）":"下一步：分镜";
+      nextLink.title=!usable?"切镜至少要用到一张参考图":missing?"剧本要的参考图还没备齐，也可以先用已有的图切镜":"";
     };
     syncNext(p);
     view.innerHTML='<section class="studio-prep-refs" aria-label="参考图"></section>';
@@ -710,27 +789,37 @@ export async function open(hash, loadedProject) {
   const own=tree.boardsOf(board.script);
   if(route!=="review" && Object.hasOwn(board,"script_changes")){
     const changes=board.script_changes;
-    const shots=changes ? board.clips.flatMap((clip,i)=>(clip.section_numbers || [clip.section]).some(n=>changes.includes(n))?[i+1]:[]) : [];
+    const affected=changes ? board.clips.flatMap((clip,i)=>(clip.section_numbers || [clip.section]).some(n=>changes.includes(n))?[i+1]:[]) : [];
+    // Shots already rewritten since the change (here or by hand) are left out, so a run that stopped part-way resumes.
+    const done=new Set(board.script_changes_rewritten || []);
+    const shots=affected.filter(n=>!done.has(n));
+    const doneNote=done.size?`其中 ${done.size} 镜已改过，还剩 ${shots.length} 镜。`:"";
     const note=document.createElement("p");
     note.className="studio-line-note is-warn";
     note.innerHTML=changes
-      ? `<svg aria-hidden="true"><use href="#i-alert"/></svg><span>切镜之后剧本改过第 ${changes.join("、")} 段，影响镜头 ${shots.map(n=>pad2(n)).join("、") || "（无）"}。可以只按新剧本重写这几镜的描述，已生成的视频不会删除。</span>
-        ${shots.length?'<button type="button" class="primary" data-rewrite-shots>重写这几镜</button>':""}<button type="button" class="secondary" data-keep-shots>保持不变</button>`
+      ? `<svg aria-hidden="true"><use href="#i-alert"/></svg><span>切镜之后剧本改过第 ${changes.join("、")} 段，影响镜头 ${affected.map(n=>pad2(n)).join("、") || "（无）"}。${doneNote}可以只按新剧本重写这几镜的描述，已生成的视频不会删除。</span>
+        ${shots.length?`<button type="button" class="primary" data-rewrite-shots>${done.size?"继续重写剩余 "+shots.length+" 镜":"重写这几镜"}</button>`:""}<button type="button" class="secondary" data-keep-shots>${affected.length && !shots.length?"完成":"保持不变"}</button>`
       : `<svg aria-hidden="true"><use href="#i-alert"/></svg><span>剧本的段落或时间改过，这次切镜对不上新剧本了。可以重新切镜，旧的分镜会留在切镜历史里。</span>
         <a class="primary" href="${esc(url("storyboard/"+boardNumber+"?cut=1"))}">重新切镜</a><button type="button" class="secondary" data-keep-shots>保持不变</button>`;
     stepHead.after(note);
     const status=document.createElement("span");
     status.setAttribute("role","status");
     note.querySelector("span").append(" ",status);
+    const buttons=disabled=>{ for(const button of note.querySelectorAll("button"))button.disabled=disabled; };
     note.querySelector("[data-keep-shots]").onclick=async()=>{
-      await post("boards/"+boardNumber+"/script-changes/clear"+revision(),{});
-      if(current())await open(hash);
+      buttons(true);
+      try{
+        await post("boards/"+boardNumber+"/script-changes/clear"+revision(),{});
+        if(current())await open(hash);
+      }catch(error){ status.textContent=error.message; buttons(false); }
     };
     const rewrite=note.querySelector("[data-rewrite-shots]");
-    if(rewrite)rewrite.onclick=async()=>{
-      for(const button of note.querySelectorAll("button"))button.disabled=true;
+    const run=async()=>{
+      buttons(true);
+      const release=holdPage();
       try{
         for(const [k,n] of shots.entries()){
+          if(!current())return;
           status.textContent="正在重写镜 "+pad2(n)+"（"+(k+1)+"/"+shots.length+"）…";
           const {prompt}=await post("boards/"+boardNumber+"/shots/"+n+"/rewrite",{prompt:board.clips[n-1].prompt,requirements:"剧本对应段落已修改：按新的段落内容改写本镜，保持时长、图片编号和前后镜头的衔接。"});
           const saved=await post("boards/"+boardNumber+"/shots/"+n+"/edit"+revision(),{prompt});
@@ -739,20 +828,35 @@ export async function open(hash, loadedProject) {
         await post("boards/"+boardNumber+"/script-changes/clear"+revision(),{});
         if(current())await open(hash);
       }catch(error){
-        status.textContent=error.message;
-        for(const button of note.querySelectorAll("button"))button.disabled=false;
-      }
+        status.textContent=error.message+" 已重写的镜头会保留，再点一次只重写剩下的。";
+        buttons(false);
+      }finally{ release(); }
     };
+    if(rewrite)rewrite.onclick=()=>confirmDelete(rewrite.textContent,
+      `将逐镜请模型按新剧本重写镜 ${shots.map(n=>pad2(n)).join("、")} 的描述（每镜一次模型调用），并替换这些镜头当前的描述，包括手动改过的。已生成的视频不会删除。中途离开页面会停下，已重写的镜头会保留。`,
+      ()=>{ void run(); return {message:""}; }, "开始重写", "取消", "primary");
   }
+  const cuttingNow = boardCutStates.get(id)?.state === "running" || p.running?.label === "切分镜";
   const boardHistory=own.length>1 && ["board","切镜历史 · "+own.length];
-  const shotsNote=board.clips.length+" 镜 · 单镜 ≤ "+board.max_shot+" 秒";
+  const shotsNote=board.clips.length+" 镜"+(board.max_shot?" · 单镜 ≤ "+board.max_shot+" 秒":"");
   if(route==="review")headline({note:board.clips.length+" 镜"});
   else if(route==="board")headline({note:shotsNote, next:"review/"+boardNumber, nextLabel:"下一步：成片"});
-  // 重新切镜 sits at the end of 切镜历史; with no history yet it gets its own link.
-  else headline({note:shotsNote, history:boardHistory, also:!boardHistory && ["storyboard/"+boardNumber+"?cut=1","重新切镜"],
+  // 重新切镜 is always directly visible in the step header alongside 切镜历史 (disabled while cutting).
+  else headline({note:shotsNote, history:boardHistory,
+    also:["storyboard/"+boardNumber+"?cut=1", cuttingNow ? "正在切分镜…" : "重新切镜"],
+    alsoDisabled:cuttingNow,
+    alsoAccent:true,
     next:"board/"+boardNumber, nextLabel:"下一步：拍摄"});
   if(route==="storyboard"){
-    const storyboard=showStoryboard(view, p, tree, boardNumber, page);
+    const storyboard=showStoryboard(view, p, tree, boardNumber, {
+      ...page,
+      onCutFinished: () => {
+        const alsoEl = stepActions.querySelector("[data-step-also]");
+        if (alsoEl && alsoEl.tagName === "BUTTON") {
+          alsoEl.outerHTML = `<a class="studio-accent-action" data-step-also href="${esc(url("storyboard/"+boardNumber+"?cut=1"))}"><svg aria-hidden="true"><use href="#i-refresh"/></svg><span>重新切镜</span></a>`;
+        }
+      }
+    });
     onProgress=known=>storyboard.progress(known);
     return;
   }

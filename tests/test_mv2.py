@@ -306,6 +306,19 @@ class ProjectListeningTest(unittest.TestCase):
             self.assertEqual(body["boards"][0]["sections"][1]["narrative"], "没有回家")
             self.assertEqual(body["slots"][0]["asset"]["id"], asset["id"])
             self.assertFalse(body["slots"][0]["stale"])
+            # Revising an affected shot records it, so a rewrite that stopped part-way only redoes the rest;
+            # an unaffected shot is not recorded, and a further change to its section puts it back.
+            for number, prompt in ((2, "<Picture 1> 没有回家"), (1, "<Picture 1> 慢慢出门")):
+                saved_shot = client.post(route + f"/boards/1/shots/{number}/edit", params={"expected": body["updated"]},
+                                         json={"prompt": prompt})
+                self.assertEqual(saved_shot.status_code, 200, saved_shot.text)
+                body = saved_shot.json()
+            self.assertEqual(body["boards"][0]["script_changes_rewritten"], [2])
+            doc["sections"][1]["narrative"] = "还是没有回家"
+            changed_again = client.put(route + "/scripts/1", params={"expected": body["updated"]}, json={"document": doc})
+            self.assertEqual(changed_again.status_code, 200, changed_again.text)
+            body = changed_again.json()
+            self.assertEqual((body["boards"][0]["script_changes"], body["boards"][0]["script_changes_rewritten"]), ([2], []))
             # Changing how the man looks marks his picture as drawn from an older 设定.
             doc["bible"]["characters"][0]["hair"] = "灰白卷发"
             restyled = client.put(route + "/scripts/1", params={"expected": body["updated"]}, json={"document": doc})
@@ -323,6 +336,7 @@ class ProjectListeningTest(unittest.TestCase):
             self.assertIn("名称", refused.text)
             cleared = client.post(route + "/boards/1/script-changes/clear", params={"expected": body["updated"]}).json()
             self.assertNotIn("script_changes", cleared["boards"][0])
+            self.assertNotIn("script_changes_rewritten", cleared["boards"][0])
             # Copying with the shot list keeps its images tied to the copy's own slots.
             copy = client.post(route + "/copy", json={"name": "带镜头", "upto": "board"}).json()
             copied = client.get("/api/mv2/projects/" + copy["id"]).json()
@@ -1235,6 +1249,14 @@ class ProjectListeningTest(unittest.TestCase):
             with patch("videoreplicator.mv2.ModelClient") as model, patch.object(config, "model", return_value={"model": "fixture"}):
                 model.return_value.chat_result.return_value = ReferenceVariant(appearance="主角\n服装与配饰：全新酒红皮夹克")
                 model.return_value.request.return_value = {"data": [{"b64_json": encoded}]}
+                preview = client.post(route + "/refs/vary-prompt", json={
+                    "instruction": "主角\n服装与配饰：灰色夹克\n\n16:9 横版构图要求",
+                    "name": "主角",
+                    "subject_type": "角色",
+                    "layout": "人物五视图",
+                })
+                self.assertEqual(preview.status_code, 200, preview.text)
+                self.assertEqual(preview.json()["instruction"], "主角\n服装与配饰：全新酒红皮夹克\n\n16:9 横版构图要求")
                 res = client.post(route + "/slots/1", json={"instruction": "主角\n服装与配饰：灰色夹克\n\n16:9 横版构图要求", "vary": True})
                 self.assertEqual(res.status_code, 200, res.text)
                 sent_prompt = model.return_value.request.call_args.kwargs["json"]["prompt"]
@@ -1244,3 +1266,75 @@ class ProjectListeningTest(unittest.TestCase):
                 slot1 = res.json()["slots"][0]
                 self.assertIn("灰色夹克", slot1["description"])
                 self.assertEqual(client.get("/api/mv2/assets/" + slot1["asset"]["id"] + "/prompt").json()["prompt"], sent_prompt)
+
+    def test_aspect_ratio_syncs_between_slot_and_bible(self):
+        import base64
+        import io
+        from PIL import Image
+
+        buffer = io.BytesIO()
+        Image.new("RGB", (4, 4), (100, 120, 140)).save(buffer, "PNG")
+        encoded = base64.b64encode(buffer.getvalue()).decode()
+        with tempfile.TemporaryDirectory() as tmp:
+            app = create_app(initialize(Path(tmp) / "config.toml"), start_worker=False)
+            client = TestClient(app, headers={"X-VideoReplicator": "1"})
+            p = client.post("/api/mv2/projects", json={"name": "画幅同步"}).json()
+            route = "/api/mv2/projects/" + p["id"]
+            saved = app.state.service.config.data / "mv2" / p["id"] / "project.json"
+            s = script()
+            s["document"]["bible"]["locations"][0]["shape"] = "纵向"
+            from videoreplicator.mv2_script import bible_prompt, derive_references, reference_prompt
+            s["document"]["references"] = derive_references(
+                s["document"]["bible"], bible_prompt(app.state.service.config.prompts), reference_prompt(app.state.service.config.prompts)
+            )
+            p["scripts"] = [s]
+            write_json(saved, p)
+            loc_idx = next(i for i, r in enumerate(s["document"]["references"], 1) if r["entity"]["list"] == "locations")
+            added = client.post(route + "/slots?version=1", json={"name": s["document"]["references"][loc_idx - 1]["name"], "reference": loc_idx}).json()
+            self.assertEqual(added["slots"][0]["aspect_ratio"], "9:16")
+
+            # 1) Regenerating with aspect_ratio="16:9" updates slot AND syncs bible location.shape to 横向.
+            config = app.state.service.config
+            with patch("videoreplicator.mv2.ModelClient") as model, patch.object(config, "model", return_value={"model": "fixture"}):
+                model.return_value.request.return_value = {"data": [{"b64_json": encoded}]}
+                res = client.post(route + "/slots/1?version=1", json={"script": 1, "instruction": "天台\n\n16:9 场景", "aspect_ratio": "16:9"})
+                self.assertEqual(res.status_code, 200, res.text)
+                updated = res.json()
+                self.assertEqual(updated["slots"][0]["aspect_ratio"], "16:9")
+                self.assertEqual(updated["scripts"][0]["document"]["bible"]["locations"][0]["shape"], "横向")
+                self.assertEqual(updated["scripts"][0]["document"]["references"][loc_idx - 1]["aspect_ratio"], "16:9")
+
+            # 2) Editing bible back to 纵向 syncs slot.aspect_ratio back to 9:16.
+            doc = updated["scripts"][0]["document"]
+            doc["bible"]["locations"][0]["shape"] = "纵向"
+            edited = client.put(route + "/scripts/1", params={"expected": updated["updated"]}, json={"document": doc})
+            self.assertEqual(edited.status_code, 200, edited.text)
+            self.assertEqual(edited.json()["slots"][0]["aspect_ratio"], "9:16")
+
+
+class ProjectBusyMessageTest(unittest.TestCase):
+    def test_refusal_names_the_running_operation(self):
+        from videoreplicator.config import Config
+        from videoreplicator.mv2_projects import Projects
+        with tempfile.TemporaryDirectory() as tmp:
+            config_path = initialize(Path(tmp) / "config.toml")
+            client = TestClient(create_app(config_path, start_worker=False), headers={"X-VideoReplicator": "1"})
+            project = client.post("/api/mv2/projects", json={"name": "原名称"}).json()
+            files = Projects(Config(config_path))
+            from uuid import UUID
+            route = f"/api/mv2/projects/{project['id']}"
+            with files.locked(UUID(project["id"]), "写剧本"):
+                refused = client.post(route + "/name", params={"expected": project["updated"]},
+                                      json={"name": "新名称"})
+                # Every step can show what holds the project; quick saves are not reported.
+                running = client.get(route + "/running").json()["running"]
+                self.assertEqual(running["label"], "写剧本")
+                self.assertEqual(client.get(route).json()["running"]["label"], "写剧本")
+            with files.locked(UUID(project["id"])):
+                self.assertIsNone(client.get(route + "/running").json()["running"])
+            self.assertIsNone(client.get(route + "/running").json()["running"])
+            self.assertEqual(refused.status_code, 409)
+            self.assertIn("项目正在写剧本", refused.json()["detail"])
+            self.assertFalse(files.path(UUID(project["id"])).with_suffix(".busy").exists())
+            client.post(f"/api/mv2/projects/{project['id']}/name", params={"expected": project["updated"]},
+                        json={"name": "新名称"}).raise_for_status()

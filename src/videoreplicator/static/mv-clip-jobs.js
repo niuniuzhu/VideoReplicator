@@ -1,7 +1,7 @@
 import {effectivePrompt} from "./mv-editor.js";
 import {showVideoMetadata} from "./mv-clip-takes.js";
 
-function renderGenerationStatus(card, clip, index, latest, pending, videos, updateJumpStatus) {
+function renderGenerationStatus(card, clip, index, latest, pending, videos) {
   const cancel = card.querySelector("[data-cancel-running]");
   cancel.hidden = !(pending && (latest.request.remote_id || latest.status === "queued") && !latest.cancel_state && latest.progress !== "正在下载 MP4");
   cancel.dataset.job = latest?.id || "";
@@ -10,9 +10,15 @@ function renderGenerationStatus(card, clip, index, latest, pending, videos, upda
   const generateClip = card.querySelector("[data-generate]");
   generateClip.dataset.active = String(pending);
   generateClip.disabled = pending || card.dataset.submitting === "true";
-  generateClip.className = videos.length ? "secondary" : "primary";
-  generateClip.textContent = pending ? (latest.status === "queued" ? "排队中…" : "正在生成…") :
+  const isRegen = !pending && latest?.status !== "failed" && videos.length > 0;
+  generateClip.className = isRegen ? "mv-regenerate-cta" : "primary";
+  const label = pending ? (latest.status === "queued" ? "排队中…" : "正在生成…") :
     latest?.status === "failed" ? "重试生成…" : videos.length ? "再次生成" : "生成视频";
+  if (isRegen) {
+    generateClip.innerHTML = `<svg aria-hidden="true"><use href="#i-refresh"/></svg><span>${label}</span>`;
+  } else {
+    generateClip.textContent = label;
+  }
   const status = card.querySelector("[data-clip-status]");
   const submitting = card.dataset.submitting === "true";
   status.dataset.state = submitting ? "running" : latest?.status || "idle";
@@ -26,7 +32,7 @@ function renderGenerationStatus(card, clip, index, latest, pending, videos, upda
     const prompt = inputs?.prompt || latest.request.prompt_override || effectivePrompt(clip);
     if (text.textContent !== prompt) text.textContent = prompt;
     const image = preview.querySelector("img");
-    const source = inputs?.images?.[clip.picture-1]?.url || card.querySelector(".mv-desk-excerpt img")?.getAttribute("src");
+    const source = inputs?.images?.[clip.picture-1]?.url || card.querySelector("[data-stage-image], .mv-desk-excerpt img")?.getAttribute("src");
     image.hidden = !source || (inputs?.excluded_images || []).includes(clip.picture);
     if (!image.hidden && image.getAttribute("src") !== source) image.src = source;
   }
@@ -39,23 +45,18 @@ function renderGenerationStatus(card, clip, index, latest, pending, videos, upda
   const phase = {preparing:"准备模型与输入", sampling:"采样中" + steps + (percent ? " · " + percent : ""),
     decoding:"解码与帧处理", deflickering:"去闪烁中" + (percent ? " · " + percent : ""), encoding:"正在编码"}[stage] ||
     (queued && !latest.request.retry_delay && Number.isInteger(meta.queue_ahead) ? (meta.queue_ahead === 0 ? "排队中 · 下一位" : "排队中 · 前方 " + meta.queue_ahead + " 个任务") : "");
-  const jumpState = {queued:"排队中", running:"生成中", succeeded:"已生成", failed:"生成失败",
-    interrupted:"任务中断", cancelled:"已取消"}[latest?.status] || "尚未生成";
-  updateJumpStatus(index, submitting ? "正在提交"
-    : cancelling ? "正在确认取消" : latest?.can_resume_query ? "状态查询中断" : pending && latest.progress ? latest.progress : jumpState,
-    status.dataset.state);
   status.textContent = submitting ? "正在提交…" : cancelling ? "正在确认取消" : latest?.status === "cancelled" ? "已取消" : latest?.can_resume_query ? "状态查询中断" : latest?.error || (pending
     ? phase || latest.progress || (latest.status === "queued" ? "排队中" : "生成中")
     : latest?.status === "succeeded"
       ? ""
       : latest?.status === "failed" ? "生成失败 · 可重新生成"
-        : latest?.status === "interrupted" ? "任务中断 · 可重新生成" : "");
+        : latest?.status === "interrupted" ? "已中断 · 可重新生成" : "");
   if (pending || latest?.error) status.setAttribute("role", "status");
   else status.removeAttribute("role");
 }
 
 function bindRecovery(card, tray, board, index, {refresh, panels, openGeneration}) {
-  const heading = "分镜 " + (index + 1);
+  const heading = "镜 " + shotNumber(index);
   const recoveryToggle = card.querySelector("[data-recovery-toggle]");
   const taskDetails = card.querySelector("[data-task-details]");
   const recoveryPanel = tray.querySelector("[data-recovery-panel]");
@@ -67,10 +68,10 @@ function bindRecovery(card, tray, board, index, {refresh, panels, openGeneration
     openGeneration();
   };
   function confirmCancel(jobId) {
-    confirmDelete("取消视频生成", `取消 V${board.number} 的${heading}任务？如果视频已完成，仍会保存成片。`, async () => {
+    confirmDelete("取消视频生成", `取消${heading}正在进行的生成？如果视频已经生成完，仍会保存为成片。`, async () => {
       await api("/jobs/" + encodeURIComponent(jobId) + "/cancel", {method:"POST"});
       await refresh();
-      return {message:"取消操作已登记，请查看分镜状态。"};
+      return {message:"取消操作已登记，请查看镜头状态。"};
     }, "确认取消生成", "返回");
   }
   const cancel = card.querySelector("[data-cancel-running]");
@@ -141,7 +142,7 @@ export function bindClipJobs(card, tray, board, index, options) {
     const videos = history.filter(job => job.status === "succeeded");
     card.dataset.upscaling = String(history.some(job =>
       (job.upscales || [job.upscale]).some(item => ["queued", "running"].includes(item?.status))));
-    renderGenerationStatus(card, board.clips[index], index, latest, !!running, videos, options.updateJumpStatus);
+    renderGenerationStatus(card, board.clips[index], index, latest, !!running, videos);
     updateRecovery(history, latest, !!running);
     options.takes.updateHistory(videos, latest);
   };

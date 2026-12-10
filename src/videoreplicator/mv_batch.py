@@ -90,22 +90,59 @@ def start(store, owner, version, body):
                     (owner, version, "running", json.dumps(plan)))
 
 
+def _paused(con, owner, version, run_id, state="failed"):
+    row = con.execute("SELECT plan FROM mv_batches WHERE owner=? AND version=? AND state=?",
+                      (owner, version, state)).fetchone()
+    if not row or (plan := json.loads(row[0]))["id"] != run_id:
+        raise ValueError("队列状态已更新，请刷新")
+    return plan
+
+
+def _save(con, owner, version, state, plan):
+    con.execute("UPDATE mv_batches SET state=?, plan=? WHERE owner=? AND version=?",
+                (state, json.dumps(plan), owner, version))
+
+
 def resume(store, owner, version, run_id):
     with store.connect() as con:
         con.execute("BEGIN IMMEDIATE")
-        row = con.execute("SELECT plan FROM mv_batches WHERE owner=? AND version=? AND state='failed'",
-                          (owner, version)).fetchone()
-        if not row or (plan := json.loads(row[0]))["id"] != run_id:
-            raise ValueError("队列状态已更新")
-        item = next(i for i in plan["items"] if i["state"] in ("failed", "source_failed"))
-        old = con.execute("SELECT * FROM jobs WHERE id=?", (item["job"],)).fetchone()
-        if old and (decode_job(old).get("can_resume_query") or old["status"] in ("queued","running","succeeded")):
-            item["state"] = "resume"
-        else:
-            item.update(state="waiting", job=None, attempt=item["attempt"]+1)
+        plan = _paused(con, owner, version, run_id)
+        # A queue paused by hand has no failed shot: it picks up where it stopped.
+        if not plan.pop("stopped", False):
+            item = next(i for i in plan["items"] if i["state"] in ("failed", "source_failed"))
+            old = con.execute("SELECT * FROM jobs WHERE id=?", (item["job"],)).fetchone()
+            if old and (decode_job(old).get("can_resume_query") or old["status"] in ("queued","running","succeeded")):
+                item["state"] = "resume"
+            else:
+                item.update(state="waiting", job=None, attempt=item["attempt"]+1)
         plan["error"] = ""
-        con.execute("UPDATE mv_batches SET state='running', plan=? WHERE owner=? AND version=?",
-                    (json.dumps(plan), owner, version))
+        _save(con, owner, version, "running", plan)
+
+
+def stop(store, owner, version, run_id):
+    """Pause a running queue: no further shots are submitted. A shot already submitted keeps generating."""
+    with store.connect() as con:
+        con.execute("BEGIN IMMEDIATE")
+        plan = _paused(con, owner, version, run_id, "running")
+        plan.update(stopped=True, error="")
+        _save(con, owner, version, "failed", plan)
+
+
+def skip(store, owner, version, run_id):
+    """Leave the failed shot without footage and go on with the next one."""
+    with store.connect() as con:
+        con.execute("BEGIN IMMEDIATE")
+        plan = _paused(con, owner, version, run_id)
+        if plan.get("stopped"):
+            raise ValueError("队列是手动暂停的，没有失败的分镜可跳过")
+        index = next(i for i, item in enumerate(plan["items"]) if item["state"] in ("failed", "source_failed"))
+        plan["items"][index].update(state="skipped", job=None)
+        following = plan["items"][index + 1] if index + 1 < len(plan["items"]) else None
+        # The next shot can no longer start from this shot's last frame.
+        if following and following.get("tail"):
+            following.update(tail=False, motion=False)
+        plan["error"] = ""
+        _save(con, owner, version, "running", plan)
 
 
 def _advance_item(store, config, row, plan, index, output, token):

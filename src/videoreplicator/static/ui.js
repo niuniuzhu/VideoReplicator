@@ -29,6 +29,28 @@ const time = (v) =>
 const pad2 = (n) => String(n).padStart(2, "0");
 const shotNumber = (index) => pad2(index + 1);
 
+// Breakpoints: the same scale as the media queries (see tokens.css). narrowerThan("compact") is a
+// MediaQueryList, so callers can read .matches and listen for "change".
+const BREAKPOINTS = {phone: "32.5rem", compact: "40rem", tablet: "48rem", shell: "54rem", laptop: "70rem", desktop: "80rem", wide: "100rem"};
+const narrowerThan = (name) => matchMedia(`(width <= ${BREAKPOINTS[name]})`);
+
+// Polled lists are rebuilt from markup. An unchanged list is left alone, and a rebuilt one puts focus
+// back on the same control (matched by its data-* attributes, href or id), so a keyboard user is not
+// thrown to the top of the page every few seconds.
+function replaceMarkup(element, markup) {
+  if (element.dataset.markup === markup) return false;
+  const focused = element.contains(document.activeElement) ? document.activeElement : null;
+  const key = focused && [...focused.attributes].filter(a => a.name.startsWith("data-") || a.name === "href" || a.name === "id")
+    .map(a => `[${a.name}="${CSS.escape(a.value)}"]`).join("");
+  element.innerHTML = markup;
+  element.dataset.markup = markup;
+  if (key) {
+    const again = element.querySelector(focused.localName + key);
+    (again || element).focus({preventScroll: true});
+  }
+  return true;
+}
+
 // mm:ss song position; missing or negative times show as 00:00.
 const clock = (seconds) => {
   const s = Math.max(0, seconds || 0);

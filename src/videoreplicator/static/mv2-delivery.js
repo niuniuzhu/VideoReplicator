@@ -1,3 +1,4 @@
+import {cutName, holdPage} from "./mv2-forms.js";
 // 成片 delivery column: how much of the song has footage, which shots are still
 // missing (each links back to 拍摄), and the export. It owns the export settings, so
 // the program monitor shows exactly what the export will contain. Junctions are
@@ -18,9 +19,10 @@ export function bestUpscale(take) {
 }
 
 // onProgress, if given, hears the download's share (0–1) once the server has the file ready.
-export async function postVideo(path, body, onProgress) {
+// signal aborts the request and the download.
+export async function postVideo(path, body, onProgress, signal) {
   const response = await fetch(path, {method: "POST", headers: {"Content-Type": "application/json", "X-VideoReplicator": "1"},
-    body: JSON.stringify(body)});
+    body: JSON.stringify(body), signal});
   if (!response.ok) throw Error((await response.json().catch(() => ({}))).detail || "请求失败，请重试");
   const size = Number(response.headers.get("Content-Length"));
   if (!onProgress || !size || !response.body) return response.blob();
@@ -64,11 +66,13 @@ export function mountDelivery(desk, p, v, snapshot, {url}, signal, onChange = ()
         ${Object.entries({still: "参考图静帧", black: "黑场", skip: "跳过"}).map(([value, label]) =>
           `<label><input type="radio" name="mv2-export-gaps" value="${value}"><span>${label}</span></label>`).join("")}</div></fieldset>
       <p class="studio-export-summary" data-export-summary></p>
-      <button type="button" class="primary" data-export-board><svg aria-hidden="true"><use href="#i-download"/></svg><span>合并导出全片</span></button>
+      <div class="studio-export-actions"><button type="button" class="primary" data-export-board><svg aria-hidden="true"><use href="#i-download"/></svg><span>合并导出全片</span></button>
+        <button type="button" class="secondary" data-export-cancel hidden>取消</button></div>
       <p role="status" data-export-status></p></section>`;
   desk.append(panel);
   const quality = panel.querySelector("[data-export-quality]"), radios = [...panel.querySelectorAll("[name=mv2-export-gaps]")];
   const exportButton = panel.querySelector("[data-export-board]"), status = panel.querySelector("[data-export-status]");
+  const cancelButton = panel.querySelector("[data-export-cancel]");
   let saved = {};
   try { saved = {quality: localStorage.getItem("mv2-export-quality"), gaps: localStorage.getItem("mv2-export-gaps")}; }
   catch { /* Defaults stay selected. */ }
@@ -83,12 +87,12 @@ export function mountDelivery(desk, p, v, snapshot, {url}, signal, onChange = ()
   const title = i => desk.querySelectorAll(".mv-directory nav button")[i]?.querySelector(".mv-shot-caption")?.textContent || "参考图 " + clips[i].picture;
   function stateOf(i) {
     const card = cards()[i];
-    if (card && !card.querySelector("[data-recovery-toggle]")?.hidden) return ["interrupted", "任务中断"];
+    if (card && !card.querySelector("[data-recovery-toggle]")?.hidden) return ["interrupted", "已中断"];
     const state = card?.querySelector("[data-clip-status]")?.dataset.state;
     if (["running", "loading"].includes(state)) return ["running", "生成中"];
     if (state === "queued") return ["running", "排队中"];
     if (["failed", "error"].includes(state)) return ["failed", "生成失败"];
-    return ["idle", "未生成"];
+    return ["idle", "待生成"];
   }
   function paint() {
     read();
@@ -139,22 +143,40 @@ export function mountDelivery(desk, p, v, snapshot, {url}, signal, onChange = ()
     });
     exporting = true;
     paint();
+    const abort = new AbortController();
+    cancelButton.hidden = false;
+    cancelButton.onclick = () => abort.abort();
+    const release = holdPage();
     const label = exportButton.querySelector("span");
+    const started = Date.now();
     label.textContent = "正在合并 " + items.length + " 个镜头…";
-    status.textContent = "";
+    status.dataset.tone = "";
+    status.textContent = "正在服务端合成视频，请稍候…";
+    const tick = setInterval(() => {
+      const sec = Math.floor((Date.now() - started) / 1000);
+      label.textContent = `正在合并 ${items.length} 个镜头（${sec}s）…`;
+    }, 1000);
     try {
-      const blob = await postVideo("/api/videos/export-board", items);
+      const blob = await postVideo("/api/videos/export-board", items, share => {
+        clearInterval(tick);
+        label.textContent = `正在下载成片 ${Math.round(share * 100)}%…`;
+      }, abort.signal);
       const link = document.createElement("a");
       link.href = URL.createObjectURL(blob);
-      link.download = p.name + "_分镜V" + v + ".mp4";
+      // Named like the desk names the cut (第 s 稿 · 第 k 次切镜), without spaces.
+      link.download = p.name + "_第" + p.boards[v - 1].script + "稿_" + cutName(p, v, null).replace(/ /g, "") + ".mp4";
       link.click();
       setTimeout(() => URL.revokeObjectURL(link.href), 60000);
       status.dataset.tone = "success";
       status.textContent = "已导出「" + link.download + "」· " + items.length + " 个镜头";
     } catch (error) {
-      status.dataset.tone = "danger";
-      status.textContent = "导出失败：" + error.message;
+      // A cancelled export only drops the download; the server may still finish its merge in the background.
+      status.dataset.tone = abort.signal.aborted ? "" : "danger";
+      status.textContent = abort.signal.aborted ? "已取消导出。" : "导出失败：" + error.message;
     } finally {
+      clearInterval(tick);
+      cancelButton.hidden = true;
+      release();
       exporting = false;
       label.textContent = "合并导出全片";
       if (panel.isConnected) paint();

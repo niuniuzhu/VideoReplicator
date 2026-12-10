@@ -17,14 +17,14 @@ function createClipCard(clip, index, heading) {
     <button class="icon-button danger" type="button" data-cancel-running aria-label="取消生成" title="取消生成" hidden>${icon("close")}</button>
         <div class="mv-view-modes" role="group" aria-label="审片模式">
           <button class="secondary" type="button" data-single-mode aria-pressed="true">单镜</button>
-          <button class="secondary" type="button" data-sequence aria-pressed="false">连看分镜</button>
+          <button class="secondary" type="button" data-sequence aria-pressed="false">连看镜头</button>
         </div>
     </div></header>
     <details id="mv-task-details-${index}" class="mv-metadata" data-task-details hidden><summary>本次任务详情</summary><div class="mv-metadata-groups"></div></details>
 
 
     <div class="clip-output-row">
-      <section class="mv-saved-settings" data-results aria-label="分镜 ${index+1} 成片">
+      <section class="mv-saved-settings" data-results aria-label="镜 ${shotNumber(index)} 成片">
         <span class="muted" data-empty-version>暂无成片</span>
         <div class="mv-pending-preview" hidden><img alt="本镜参考图"><div><h4>本次生成提示词</h4><p></p></div></div>
         <div id="mv-sequence-${index}" class="mv-inline-sequence" hidden></div>
@@ -77,8 +77,8 @@ function createClipCard(clip, index, heading) {
             <button type="button" class="icon-button" popovertarget="mv-prompt-menu-${index}" title="提示词操作" aria-label="提示词操作">${icon("more")}</button>
             <div class="mv-file-actions" popover id="mv-prompt-menu-${index}"><button type="button" class="secondary" data-save-default>设为本镜默认内容</button></div>
           </div>
-          <details data-prompt-editor open><summary data-prompt-label>分镜提示词</summary>
-          <textarea id="mv-run-prompt-${index}" data-run-prompt aria-label="分镜提示词" rows="5" maxlength="20000"></textarea>
+          <details data-prompt-editor open><summary data-prompt-label>镜头提示词</summary>
+          <textarea id="mv-run-prompt-${index}" data-run-prompt aria-label="镜头提示词" rows="5" maxlength="20000"></textarea>
           <label>改写要求<textarea data-requirements rows="2" maxlength="4000" placeholder="例如：保留舞台和人物，改为固定近景"></textarea></label>
           <button type="button" data-rewrite class="secondary">改写</button>
           <small class="muted" data-rewrite-frames role="status" hidden></small>
@@ -137,7 +137,7 @@ function bindClipPrompt(card, promptPanel, clip, clipPath, {inlinePrompt, prompt
   const promptText = promptPanel.querySelector("pre");
   if (inlinePrompt) {
     field.parentElement.replaceWith(field);
-    field.setAttribute("aria-label", "分镜提示词");
+    field.setAttribute("aria-label", "镜头提示词");
     field.className = "h3-prompt";
     field.addEventListener("keydown", event => {
       if (event.key === "Escape" && !event.isComposing) closeEditor();
@@ -177,7 +177,7 @@ function bindClipPrompt(card, promptPanel, clip, clipPath, {inlinePrompt, prompt
   const displayedPrompt = () => select.value && !inlinePrompt ? select.videoRequests?.get(select.value)?.clip_inputs?.prompt : effectivePrompt(clip);
   const updatePrompt = () => {
     const text = displayedPrompt();
-    if (promptLabel) promptLabel.textContent = "分镜提示词";
+    if (promptLabel) promptLabel.textContent = "镜头提示词";
     promptPanel.querySelector("pre").textContent = text ?? "此成片未保存提示词。";
     copy.disabled = !text;
     panels.updateTitle();
@@ -188,35 +188,27 @@ function bindClipPrompt(card, promptPanel, clip, clipPath, {inlinePrompt, prompt
 }
 
 function arrangeClipCard(card, tray, studio, promptPanel, promptLabel) {
-  if (studio) {
-    const main = document.createElement("div");
-    main.className = "studio-shot-main";
-    const controls = card.querySelector(".clip-output-row");
-    controls.before(main);
-    main.append(controls, tray);
-    if (promptLabel) {
-      const promptToggle = card.querySelector("[data-prompt-disclosure]");
-      const editDefault = promptPanel.querySelector("[data-edit-default]");
-      const tools = promptToggle.parentElement;
-      promptToggle.replaceWith(promptLabel);
-      editDefault.className="icon-button";
-      editDefault.innerHTML=icon("edit");
-      editDefault.title="编辑本镜默认提示词";
-      editDefault.setAttribute("aria-label","编辑本镜默认提示词");
-      tools.append(editDefault);
-      promptPanel.prepend(tools);
-      promptPanel.classList.add("studio-inline-prompt");
-      promptPanel.hidden = false;
-      main.append(promptPanel);
-    }
-  } else {
-    card.after(tray);
+  const main = document.createElement("div");
+  main.className = "studio-shot-main";
+  const controls = card.querySelector(".clip-output-row");
+  controls.before(main);
+  main.append(controls, tray);
+  if (promptLabel) {
+    const promptToggle = card.querySelector("[data-prompt-disclosure]");
+    const editDefault = promptPanel.querySelector("[data-edit-default]");
+    const tools = promptToggle.parentElement;
+    promptToggle.replaceWith(promptLabel);
+    if (editDefault) editDefault.hidden = true;
+    promptPanel.prepend(tools);
+    promptPanel.classList.add("studio-inline-prompt");
+    promptPanel.hidden = false;
+    main.append(promptPanel);
   }
 }
 
-export function mountClipCard(board, index, {cards, shots, path, active, projectTitle, studio, refresh, tasks, updateJumpStatus, desk}) {
+export function mountClipCard(board, index, {cards, shots, path, active, projectTitle, studio, refresh, tasks, desk}) {
   const clip = board.clips[index];
-  const heading = "分镜 " + (index + 1);
+  const heading = "镜 " + shotNumber(index);
   const card = createClipCard(clip, index, heading);
   const files = card.querySelector(".mv-file-actions");
   files.addEventListener("click", event => {
@@ -225,7 +217,7 @@ export function mountClipCard(board, index, {cards, shots, path, active, project
   const tray = createClipTray(index, heading);
   const previewPanel = tray.querySelector("[id^=mv-player-]");
   const promptPanel = tray.querySelector("[id^=mv-read-]");
-  const inlinePrompt = studio && !studio.review;
+  const inlinePrompt = !studio.review;
   const promptLabel = inlinePrompt ? document.createElement("strong") : null;
   const video = previewPanel.querySelector("video");
   const row = Math.floor(index / 2);
@@ -238,13 +230,9 @@ export function mountClipCard(board, index, {cards, shots, path, active, project
   });
   const title = card.querySelector("h3");
   title.id = "mv-shot-title-" + (index + 1);
-  const jump = new Option("", index);
-  jump.dataset.detail = `${formatClipTime(clip.start)} · ${clip.plan?.entry || "图 #" + clip.picture}`;
-  document.getElementById("mv-jumps").add(jump);
-  updateJumpStatus(index, "读取中", "loading");
   const takes = bindClipTakes(card, tray, board, index, {cards, path, video, sequenceKey, panels, refresh, tasks, updatePrompt, shots});
-  const editor = bindClipEditor(card, board, index, {path, refresh, updateJumpStatus, updatePrompt}, tasks);
-  const renderJobs = bindClipJobs(card, tray, board, index, {refresh, panels, takes, updateJumpStatus, openGeneration:editor.openGeneration});
+  const editor = bindClipEditor(card, board, index, {path, refresh, updatePrompt}, tasks);
+  const renderJobs = bindClipJobs(card, tray, board, index, {refresh, panels, takes, openGeneration:editor.openGeneration});
   const sections = (clip.section_numbers || clip.plan?.section_numbers || [clip.section]).map(n => board.sections?.[n-1]).filter(Boolean);
   if (sections.length) {
     const source = document.createElement("details");

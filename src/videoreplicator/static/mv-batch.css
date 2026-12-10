@@ -11,7 +11,9 @@ dialog.batch[open] {display:flex;flex-direction:column}
 .batch p,.batch small {color:var(--muted);font-size:var(--text-label)}
 .batch .toolbar {padding-block:var(--space-2) var(--space-4)}
 .batch .toolbar button {flex-shrink:0}
+.batch .toolbar [data-secondary] {margin-inline-start:auto}
 .batch .output-options {display:flex;flex-wrap:wrap;gap:var(--space-2) var(--space-4);margin-bottom:var(--space-2)}
+.batch .batch-bulk-bar {display:flex;flex-wrap:wrap;gap:var(--space-2);padding-bottom:var(--space-2)}
 .batch [data-motion-hint],.batch [data-error] {padding-bottom:var(--space-3);overflow-wrap:anywhere}
 .batch .shot {align-items:flex-start;border-top:1px solid var(--line);padding-block:var(--space-3)}
 .batch img {width:4.5rem;height:auto;aspect-ratio:16/10;object-fit:cover;border-radius:var(--radius-control)}
@@ -24,11 +26,13 @@ dialog.batch[open] {display:flex;flex-direction:column}
 .batch .ending input {width:4.5rem;height:var(--control-height)}
 .batch .ending small {flex-basis:100%;font-size:var(--text-small)}
 .batch label:has(:disabled) {color:var(--muted)}
-.batch [data-state=running] strong {color:var(--brand)}
+.batch :is([data-state=running],[data-state=waiting_source],[data-state=resume]) strong {color:var(--pending)}
+.batch [data-state=done] strong {color:var(--success)}
 .batch [data-error],.batch :is([data-state=failed],[data-state=source_failed]) strong {color:var(--danger)}
-@media (max-width:40rem) {
+@media (width <= 40rem) {
   .batch .shot {flex-wrap:wrap}
   .batch .choices {display:flex;flex-wrap:wrap;width:100%;gap:var(--space-1) var(--space-2);font-size:var(--text-label)}
-  .batch .toolbar {align-items:flex-start}
+  .batch .toolbar {align-items:flex-start;flex-wrap:wrap}
+  .batch .toolbar [data-summary] {flex-basis:100%}
   dialog.batch {padding:var(--space-3)}
 }

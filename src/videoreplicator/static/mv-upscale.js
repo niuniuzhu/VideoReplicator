@@ -22,8 +22,8 @@ export function bindUpscale(card, video, {path, refresh, sequenceKey}) {
   const sequenceStatus = controls.querySelector("[role=status]");
   const dialog = document.createElement("dialog");
   dialog.className = "mv-upscale-dialog";
-  dialog.setAttribute("aria-label", "分镜成片超分");
-  dialog.innerHTML = '<form method="dialog" class="section-heading"><h3></h3><button class="secondary">关闭</button></form><label>缩放倍率<select data-scale></select></label><label hidden>自定义倍率（0.5–8）<input data-custom type="number" min="0.5" max="8" step="any" inputmode="decimal"></label><p data-spec aria-live="polite"></p><p role="status"></p><button type="button" class="primary" data-submit>开始超分</button>';
+  dialog.setAttribute("aria-label", "成片超分");
+  dialog.innerHTML = '<form method="dialog" class="section-heading"><h3></h3><button class="icon-button" title="关闭" aria-label="关闭"><svg aria-hidden="true"><use href="#i-close"/></svg></button></form><label>缩放倍率<select data-scale></select></label><label hidden>自定义倍率（0.5–8）<input data-custom type="number" min="0.5" max="8" step="any" inputmode="decimal"></label><p data-spec aria-live="polite"></p><p role="status"></p><button type="button" class="primary" data-submit>开始超分</button>';
   card.append(dialog);
   const submit = dialog.querySelector("[data-submit]");
   const specLine = dialog.querySelector("[data-spec]");
@@ -199,7 +199,7 @@ export function bindUpscale(card, video, {path, refresh, sequenceKey}) {
   dialog.onclose = () => { clearTimeout(previewTimer); previewRead++; };
   function openSettings(initial) {
     dialogTake = take.id;
-    dialog.querySelector("h3").textContent = "分镜 " + (Number(card.dataset.clipIndex) + 1) + " · 成片 V" +
+    dialog.querySelector("h3").textContent = "镜 " + shotNumber(Number(card.dataset.clipIndex)) + " · 成片 V" +
       (history.length - history.selectedIndex) + " · 生成超分";
     const value = initial == null ? "" : String(initial);
     scales.value = Array.from(scales.options).some(o => o.value === value) ? value : "custom";

@@ -46,6 +46,20 @@
   --studio-divider: var(--line);
   --media-overlay-bg: #000000a3;
   --media-overlay-ink: #f1f1f3;
+  /* On media: drawn over pictures or the screening-room timeline, which stay dark in both themes */
+  --media-panel: #1b1b1f;               /* clip blocks on the dark timeline */
+  --media-control-bg: #18181cd1;        /* buttons over a picture */
+  --media-control-hover: #24242af2;
+  --media-scrim: #0e0e10c2;             /* busy overlay over a picture */
+  --media-line: #ffffff26;
+  --media-line-faint: #ffffff14;
+  --media-ink-faint: #ffffff80;
+  --media-hatch: #ffffff0f;             /* empty or missing footage stripes */
+  --media-caption-bg: #00000073;        /* subtitles over the picture */
+  --media-veil: #0a142320;              /* hover tint over a thumbnail */
+  --media-glow: 0 0 10px #00000099;
+  --shadow-raise: 0 12px 32px #0000004d; /* menus */
+  --shadow-up: 0 -10px 24px #0000002e;  /* panels docked to the bottom */
   --code-bg-dark: #0e0e10;
   --wave: #63636f;
   --wave-played: #c08a3e;
@@ -57,6 +71,7 @@
   /* Type */
   --font-ui: "Inter", "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif;
   --font-mono: "JetBrains Mono", "Cascadia Mono", ui-monospace, Consolas, monospace;
+  --text-micro: .6875rem;      /* 11 · only for labels packed into timeline rows and step numbers */
   --text-small: .75rem;        /* 12 · timecodes, badges, captions */
   --text-label: .8125rem;      /* 13 · UI text, controls, tables */
   --text-body: .875rem;        /* 14 · reading text */
@@ -77,10 +92,14 @@
   --space-8: 32px;
 
   /* Shape and sizing */
+  --radius-mark: 2px;          /* badges, thumbnails and marks inside dense rows */
   --radius-control: 4px;
   --radius: 6px;
   --radius-dialog: 10px;
+  --radius-pill: 999px;
   --target: 32px;
+  --target-compact: 28px;      /* icon buttons in dense toolbars and menus; grows with --target on touch */
+  --target-mini: 24px;         /* chips and segmented buttons packed into timeline and panel headers; grows on touch */
   --control-height: 30px;
   --card-padding: var(--space-3) var(--space-4);
   --card-gap: var(--space-3);
@@ -116,14 +135,14 @@
   --on-brand: #1d1305;
   --tint: rgba(236, 148, 22, .14);
 
-  --success: #1d8653;
-  --success-bg: rgba(29, 134, 83, .12);
-  --pending: #1f6cd0;
-  --pending-bg: rgba(31, 108, 208, .12);
-  --warning: #7656c6;
-  --warning-bg: rgba(118, 86, 198, .12);
-  --danger: #cf3a3a;
-  --danger-bg: rgba(207, 58, 58, .12);
+  --success: #146c43;
+  --success-bg: rgba(20, 108, 67, .12);
+  --pending: #1455b0;
+  --pending-bg: rgba(20, 85, 176, .12);
+  --warning: #5f3dc4;
+  --warning-bg: rgba(95, 61, 196, .12);
+  --danger: #b42323;
+  --danger-bg: rgba(180, 35, 35, .12);
   --on-danger: #fff;
 
   --scrim: #10101880;
@@ -133,13 +152,26 @@
   --wave: #b9b9c3;
   --wave-played: #c99a5a;
   --shadow: 0 12px 40px #14141e2e, 0 0 0 1px var(--control-line);
+  --shadow-raise: 0 12px 32px #14141e24;
+  --shadow-up: 0 -10px 24px #14141e14;
 }
+
+/* Breakpoints. Custom properties can't be used inside @media, so this is the list every
+   stylesheet writes out by hand, always as (width <= X) or (width > X), and ui.js's BREAKPOINTS
+   mirrors it for scripts. Don't add other widths.
+     phone   32.5rem (520px)   one-column phone tweaks
+     compact 40rem   (640px)   phones held upright: stacked forms, folded panels
+     tablet  48rem   (768px)   tablets and narrow windows: two-column grids drop to one
+     shell   54rem   (864px)   the sidebar becomes a top bar; side panels move below content
+     laptop  70rem   (1120px)  inspectors and secondary columns give way
+     desktop 80rem   (1280px)  wide desks narrow their side panels
+     wide    100rem  (1600px)  extra columns on very wide screens */
 
 @media (pointer: coarse) {
-  :root, :root[data-theme] { --target: 44px; --control-height: 44px; --select-option-height: 44px; }
+  :root, :root[data-theme] { --target: 44px; --target-compact: 44px; --target-mini: 44px; --control-height: 44px; --select-option-height: 44px; }
 }
 
-@media (max-width: 35rem) {
+@media (width <= 40rem) {
   :root, :root[data-theme] { --action-gap: var(--space-1); --card-padding: var(--space-3); }
 }
 

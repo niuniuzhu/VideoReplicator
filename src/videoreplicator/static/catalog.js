@@ -36,7 +36,7 @@ const AssetLibrary = (() => {
     el.className = "catalog-dialog";
     el.setAttribute("aria-label", title);
     el.innerHTML =
-      '<header class="dialog-heading"><h2></h2><button class="secondary" data-close>关闭</button></header><section class="catalog-content"></section>';
+      '<header class="dialog-heading"><h2></h2><button type="button" class="icon-button" data-close title="关闭" aria-label="关闭"><svg aria-hidden="true"><use href="#i-close"/></svg></button></header><section class="catalog-content"></section>';
     el.querySelector("h2").textContent = title;
     el.querySelector("[data-close]").onclick = () => el.close();
     el.addEventListener("close", () => el.remove(), { once: true });
@@ -51,7 +51,7 @@ const AssetLibrary = (() => {
     const chosen = new Map();
     container.innerHTML = `<form class="catalog-filters"><label>搜索图片<input type="search" placeholder="输入图片名称"></label><label>来源项目<select data-project></select></label><label>素材来源<select data-kind></select></label>
       <div class="catalog-size tab-strip segmented" role="group" aria-label="缩略图大小"><button type="button" data-size="s" aria-pressed="false">小</button><button type="button" data-size="m" aria-pressed="false">中</button><button type="button" data-size="l" aria-pressed="false">大</button></div></form>
-      <p data-info role="status"></p><div class="catalog-grid"></div><div class="catalog-pages"><button class="secondary" data-prev>上一页</button><span></span><button class="secondary" data-next>下一页</button></div>
+      <p data-info role="status"></p><button class="secondary" type="button" data-retry hidden>重试</button><button class="text-button" type="button" data-reset hidden>清除筛选</button><div class="catalog-grid"></div><div class="catalog-pages"><button class="secondary" data-prev>上一页</button><span></span><button class="secondary" data-next>下一页</button></div>
       ${select ? '<footer class="catalog-submit"><span></span><a target="_blank" rel="noopener" hidden>查看选中原图</a><button class="primary">确认选用</button></footer>' : ""}`;
     const el = (s) => container.querySelector(s);
     // Thumbnail size is a per-browser preference shared by the page and the picker.
@@ -93,7 +93,7 @@ const AssetLibrary = (() => {
       preview.hidden = !chosen.size;
       if (chosen.size)
         preview.href = base + "/" + [...chosen.keys()].at(-1) + "/image";
-      el("footer button").disabled = !chosen.size;
+      el("footer button").disabled = limit > 1 ? chosen.size !== limit : !chosen.size;
       grid
         .querySelectorAll("[data-image]")
         .forEach((b) =>
@@ -123,6 +123,12 @@ const AssetLibrary = (() => {
         selection();
       },
     });
+    el("[data-reset]").onclick = () => {
+      el("form").reset();
+      page = 1;
+      load();
+    };
+    el("[data-retry]").onclick = () => load();
     async function load() {
       const seq = ++sequence,
         filter = {
@@ -131,6 +137,14 @@ const AssetLibrary = (() => {
           kind: kind.value,
           page,
         };
+      const filtered = !!(filter.q.trim() || filter.project || filter.kind);
+      el("[data-reset]").hidden = !filtered;
+      el("[data-retry]").hidden = true;
+      grid.inert = true;
+      grid.setAttribute("aria-busy","true");
+      info.textContent = "正在读取图片…";
+      if (select) el("footer button").disabled = true;
+      el(".catalog-pages").hidden = true;
       try {
         const data = await request("?" + new URLSearchParams(filter));
         if (seq !== sequence || !container.isConnected) return;
@@ -162,14 +176,19 @@ const AssetLibrary = (() => {
               (a) =>
                 `<button type="button" data-image="${a.id}" ${select && a.missing ? "disabled" : ""}>${a.missing ? '<span class="catalog-missing">缺失资产</span>' : `<img loading="lazy" src="${base}/${a.id}/thumbnail" alt="">`}<strong>${esc(a.name)}</strong><small>${esc(a.origins.join("、"))}</small></button>`,
             )
-            .join("") || "<p>没有符合条件的图片。</p>";
+            .join("") || (filtered ? "<p>没有符合条件的图片。请调整或清除筛选。</p>" : "<p>资产库还没有图片。上传图片，或在制作中生成参考图后，就能在这里选用。</p>");
         el(".catalog-pages span").textContent = page + " / " + data.pages;
         el("[data-prev]").disabled = page === 1;
         el("[data-next]").disabled = page === data.pages;
         el(".catalog-pages").hidden = data.pages === 1;
+        grid.inert = false;
+        grid.removeAttribute("aria-busy");
         selection();
       } catch (e) {
-        if (seq === sequence) info.textContent = e.message;
+        if (seq !== sequence || !container.isConnected) return;
+        grid.removeAttribute("aria-busy");
+        info.textContent = (items.length ? "加载失败。下方保留上一次结果，重试后可操作。" : "加载图片失败。") + e.message;
+        el("[data-retry]").hidden = false;
       }
     }
     el("form").onsubmit = (e) => {
@@ -208,9 +227,8 @@ const AssetLibrary = (() => {
           }
           await select([...chosen.values()],nameField?.value.trim());
         } catch (error) {
-          chosen.clear();
-          await load();
           info.textContent = error.message;
+          button.disabled = false;
           selection();
         }
       };
@@ -220,6 +238,7 @@ const AssetLibrary = (() => {
   async function detail(asset, refresh) {
     const d = dialog(asset.name),
       panel = d.querySelector("section");
+    panel.innerHTML = '<p role="status" class="muted">正在读取图片信息…</p>';
     try {
       const a = await request("/" + asset.id);
       panel.innerHTML = `${a.missing ? "<p>缺失资产</p>" : `<a href="${base}/${a.id}/image" target="_blank" rel="noopener"><img class="catalog-preview" src="${base}/${a.id}/image" alt="${esc(a.name)}"></a>`}
@@ -228,22 +247,28 @@ const AssetLibrary = (() => {
         .filter((s) => s.instruction)
         .map(
           (s) =>
-            `<details><summary>生图提示词${s.script ? " · 剧本 V" + esc(s.script) : ""}</summary><p>${esc(s.instruction)}</p></details>`,
+            `<details><summary>生图提示词${s.script ? " · 剧本第 " + esc(s.script) + " 稿" : ""}</summary><p>${esc(s.instruction)}</p></details>`,
         )
         .join("")}
       <details><summary>引用位置（${a.locations.length}）</summary>${a.locations.map((x) => "<p>" + esc(x) + "</p>").join("") || "<p>暂无引用</p>"}</details>
-      <form><label>资产名称<input maxlength="255" required value="${esc(a.name)}"></label><button class="secondary">保存名称</button></form>
-      <div class="catalog-actions">${a.missing ? "" : `<a href="${base}/${a.id}/image?download=true">下载原图</a>`}<button class="danger" data-delete>永久删除</button></div><p role="status"></p>`;
-      panel.querySelector("form").onsubmit = async (e) => {
+      <form><label>资产名称<input maxlength="255" required value="${esc(a.name)}" ${a.missing ? "readonly" : ""}></label><button class="secondary" ${a.missing ? 'disabled title="缺失资产无法重命名"' : ""}>保存名称</button></form>
+      <div class="catalog-actions">${a.missing ? "" : `<a class="secondary" href="${base}/${a.id}/image?download=true">下载原图</a>`}<button class="destructive" data-delete>永久删除</button></div><p role="status"></p>`;
+      const renameForm = panel.querySelector("form");
+      if (renameForm) renameForm.onsubmit = async (e) => {
         e.preventDefault();
+        if (a.missing) return;
+        const save = renameForm.querySelector("button");
+        const name = panel.querySelector("input").value.trim();
+        save.disabled = true;
         try {
-          await request("/" + a.id, "PATCH", {
-            name: panel.querySelector("input").value,
-          });
+          await request("/" + a.id, "PATCH", { name });
           d.close();
           await refresh();
+          notice("已重命名为「" + name + "」");
         } catch (err) {
           panel.querySelector("[role=status]").textContent = err.message;
+        } finally {
+          save.disabled = false;
         }
       };
       panel.querySelector("[data-delete]").onclick = async () => {
@@ -251,8 +276,9 @@ const AssetLibrary = (() => {
           const latest = await request("/" + a.id);
           const confirm = dialog("永久删除图片？"),
             content = confirm.querySelector("section");
-          content.innerHTML = `<p>删除「${esc(latest.name)}」后，${latest.locations.length} 个引用位置将显示「缺失资产」。此操作不可撤销。</p><button class="danger">确认永久删除</button><p role="status"></p>`;
-          content.querySelector("button").onclick = async (e) => {
+          content.innerHTML = `<p>删除「${esc(latest.name)}」后，${latest.locations.length} 个引用位置将显示「缺失资产」。此操作不可撤销。</p><div class="dialog-actions"><button type="button" class="secondary" data-cancel autofocus>取消</button><button type="button" class="destructive" data-confirm>确认永久删除</button></div><p role="status"></p>`;
+          content.querySelector("[data-cancel]").onclick = () => confirm.close();
+          content.querySelector("[data-confirm]").onclick = async (e) => {
             e.target.disabled = true;
             try {
               await request("/" + a.id, "DELETE");
@@ -273,6 +299,7 @@ const AssetLibrary = (() => {
               confirm.close();
               d.close();
               await refresh();
+              notice("已永久删除「" + latest.name + "」");
             } catch (err) {
               content.querySelector("[role=status]").textContent = err.message;
               e.target.disabled = false;
@@ -311,22 +338,35 @@ const AssetLibrary = (() => {
   async function page() {
     const root = document.querySelector("#catalog-view");
     root.innerHTML =
-      '<header class="section-heading"><h1>资产库</h1><button class="primary">上传图片</button><input hidden type="file" accept="image/png,image/jpeg,image/webp"></header><p role="status"></p><section></section>';
+      '<header class="section-heading"><h1>资产库</h1><button class="primary" data-upload-btn>上传图片</button><input hidden type="file" multiple accept="image/png,image/jpeg,image/webp"></header><p role="status"></p><section></section>';
     const file = root.querySelector("input");
+    const uploadBtn = root.querySelector("[data-upload-btn]");
     let refresh;
-    root.querySelector("button").onclick = () => file.click();
+    uploadBtn.onclick = () => file.click();
     file.onchange = async () => {
-      const f = file.files[0];
-      if (!f) return;
+      const files = [...(file.files || [])];
+      if (!files.length) return;
       const status = root.querySelector("[role=status]");
+      status.classList.remove("error");
+      uploadBtn.disabled = true;
+      // One bad file does not stop the rest; the list shows what made it in and the status names what did not.
+      const failed = [];
       try {
-        status.textContent = "正在上传…";
-        await uploadFile(f);
-        await refresh();
-        status.textContent = "图片已入库";
+        for (let i = 0; i < files.length; i++) {
+          status.textContent = files.length > 1 ? `正在上传第 ${i + 1} / ${files.length} 张…` : "正在上传…";
+          try { await uploadFile(files[i]); }
+          catch (e) { failed.push(files[i].name + "（" + e.message + "）"); }
+        }
+        const saved = files.length - failed.length;
+        status.classList.toggle("error", failed.length > 0);
+        if (saved) await refresh();
+        status.textContent = !failed.length ? (files.length > 1 ? `已入库 ${files.length} 张图片` : "图片已入库")
+          : (saved ? `已入库 ${saved} 张，${failed.length} 张失败：` : "上传失败：") + failed.join("；");
       } catch (e) {
         status.textContent = e.message;
+        status.classList.add("error");
       } finally {
+        uploadBtn.disabled = false;
         file.value = "";
       }
     };
@@ -347,11 +387,12 @@ const AssetLibrary = (() => {
       )
         return;
       image.alt = "缺失资产";
+      image.hidden = true;
       const msg = document.createElement("span");
       msg.className = "catalog-missing";
       msg.textContent = "缺失资产";
       image.after(msg);
-      image.addEventListener("load", () => msg.remove(), { once: true });
+      image.addEventListener("load", () => { image.hidden = false; msg.remove(); }, { once: true });
     },
     true,
   );

@@ -4,12 +4,14 @@ import {frameLabels, frameThumbnail, openFrameLibrary} from "./mv-frame-library.
 function frameCaption(value, description) {
   const caption = document.createElement("span");
   caption.dataset.frameCaption = "";
-  const match = value.job_id && description.match(/^V(\d+)\s*(?:·\s*)?分镜\s*(\d+)(?:\s*·\s*(.+?)\s*·|\s*·?)\s*(?:首帧|尾帧)$/);
-  const sourceVersion = description.match(/^(.*?)[（(](分镜版\s*V\d+)[）)]$/);
-  caption.textContent = match ? `取自分镜 ${match[2]} · V${match[1]} 的${frameLabels[value.edge]}` : sourceVersion ? sourceVersion[1].trim() : description;
-  if (match?.[3] || sourceVersion) {
+  // Saved frame names: "镜 02 · 首帧" now, "V1 · 分镜 2 · 首帧" in older projects; picks from the
+  // frame library end with the shot list they came from in brackets.
+  const match = value.job_id && description.match(/^(?:V\d+\s*(?:·\s*)?分镜|镜)\s*(\d+)(?:\s*·\s*(.+?)\s*·|\s*·?)\s*(?:首帧|尾帧)$/);
+  const sourceVersion = description.match(/^(.*?)[（(]([^（）()]+)[）)]$/);
+  caption.textContent = match ? `取自镜 ${pad2(match[1])} 的${frameLabels[value.edge]}` : (sourceVersion ? sourceVersion[1].trim() : description).replace(/分镜\s*(\d+)/g, (_, n) => "镜 " + pad2(n));
+  if (match?.[2] || sourceVersion) {
     const time = document.createElement("small");
-    time.textContent = match?.[3] || sourceVersion[2];
+    time.textContent = match?.[2] || sourceVersion[2];
     caption.append(time);
   }
   return caption;
@@ -132,10 +134,10 @@ function mountFrameSlot(panel, board, index, role, {base, updateSummary, onReadC
     img.onerror = () => {
       if (choice.contains(button)) status.textContent = "推荐画面读取失败，可从成片重新选取或上传图片。";
     };
-    const description = `分镜 ${neighbor + 1} 的${frameLabels[preferred]}`;
+    const description = `镜 ${shotNumber(neighbor)} 的${frameLabels[preferred]}`;
     button.append(img, "使用" + description);
     button.onclick = () => select({job_id:job.id, edge:preferred}, img,
-      `V${board.number} · 分镜 ${neighbor + 1} · ${date(job.created_at)} · ${frameLabels[preferred]}`);
+      `镜 ${shotNumber(neighbor)} · ${date(job.created_at)} · ${frameLabels[preferred]}`);
     choice.replaceChildren(button);
   }
   remove.onclick = () => {
@@ -145,7 +147,13 @@ function mountFrameSlot(panel, board, index, role, {base, updateSummary, onReadC
   library.onclick = () => openFrameLibrary(library, {board, base, index, role, neighbor, select});
   function restore(request) {
     const frame = request[role];
-    if (!frame) return showFrame(null);
+    if (!frame) {
+      showFrame(null);
+      if (role === "first_frame" && board.clips[index]?.first_frame?.planned) {
+        status.textContent = "未另选时将沿用分镜页已生成的首帧";
+      }
+      return;
+    }
     const img = new Image();
     img.alt = "";
     img.src = frame.url || frame.data || frameThumbnail(base, frame.job_id, frame.edge).src;

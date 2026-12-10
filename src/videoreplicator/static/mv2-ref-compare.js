@@ -71,7 +71,7 @@ export function openReferenceCompare(slot, number, {slots = [], references = [],
           <button type="button" role="tab" data-cmp-mode="curtain" aria-selected="${mode === "curtain"}">拉帘</button>
           <button type="button" role="tab" data-cmp-mode="side" aria-selected="${mode === "side"}">并排</button>
         </div>
-        <button type="button" class="secondary" data-cmp-close>关闭</button>
+        <button type="button" class="icon-button" data-cmp-close title="关闭" aria-label="关闭"><svg aria-hidden="true"><use href="#i-close"/></svg></button>
       </div>
     </header>
     <div class="v2-compare-body">

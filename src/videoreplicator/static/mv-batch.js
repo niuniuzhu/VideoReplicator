@@ -13,7 +13,7 @@ const drafts = new Map();
 
 // only: a Set of shot indexes to tick (拍摄's 重拍选区); the rest start skipped. It applies
 // unless a queue is running, which the dialog then shows as usual.
-export function openBatch(owner, version, clips, trigger = document.getElementById("mv-batch"), onState, {only} = {}) {
+export function openBatch(owner, version, clips, trigger, onState, {only} = {}) {
   const hash = location.hash;
   const dialog = document.getElementById("mv-batch-template").content.firstElementChild.cloneNode(true);
   const $ = name => dialog.querySelector("[data-" + name + "]");
@@ -46,9 +46,15 @@ export function openBatch(owner, version, clips, trigger = document.getElementBy
     if (!r.ok) throw new Error(result.detail || "请求失败");
     return result;
   }
+  // The dialog polls every second or two: live regions change only when their text does, so a
+  // screen reader hears an error once and the queue's progress at each change of state.
   function feedback(message) {
-    $("error").textContent = message;
+    message ||= "";
+    if ($("error").textContent !== message) $("error").textContent = message;
     $("error").hidden = !message;
+  }
+  function announce(text) {
+    if ($("announce").textContent !== text) $("announce").textContent = text;
   }
   function draft() {
     editing = true;
@@ -65,15 +71,25 @@ export function openBatch(owner, version, clips, trigger = document.getElementBy
   }
   function summary() {
     const count = choices.filter(s => s.generate).length;
+    // Shots that already have a take get another one: say how many, since each costs a generation.
+    const again = choices.filter((s, i) => s.generate && board.shots[i]?.existing).length;
     const items = board.run?.items || [];
     const current = items.findIndex(s => ["failed", "source_failed", "running", "waiting_source"].includes(s.state));
     const finished = items.filter(s => s.state === "done").length;
-    $("summary").textContent = editing ? count + " 镜待生成 · " + (choices.length-count) + " 镜跳过" :
-      (board.state === "failed" ? "队列已暂停" : board.state === "done" ? "队列已完成" : "队列执行中") +
-      " · 已生成 " + finished + "/" + count + (current >= 0 ? " · 分镜 " + (current+1) + (items[current].progress?" · "+items[current].progress:"") : "");
-    $("action").textContent = editing ? `生成 ${count} 段视频` : board.state === "failed" ? "从当前镜继续" : board.state === "done" ? "配置下一次生成" :
+    const stopped = !editing && board.state === "failed" && board.run?.stopped;
+    $("summary").textContent = editing ? count + " 镜待生成" + (again ? "（其中 " + again + " 镜已有成片，会再生成一版）" : "") + " · " + (choices.length-count) + " 镜跳过" :
+      (stopped ? "队列已暂停 · 已提交的镜头会继续生成完" : board.state === "failed" ? "队列已暂停" : board.state === "done" ? "队列已完成" : "队列执行中") +
+      " · 已生成 " + finished + "/" + count + (current >= 0 ? " · 镜 " + shotNumber(current) + (items[current].progress?" · "+items[current].progress:"") : "");
+    announce(editing ? "" : $("summary").textContent.split(" · ").slice(0, 2).join(" · "));
+    $("action").textContent = editing ? `生成 ${count} 段视频` : stopped ? "继续队列" : board.state === "failed" ? "重试此镜" : board.state === "done" ? "配置下一次生成" :
       items[current]?.state === "waiting_source" ? "等待上一镜…" : "生成中…";
     $("action").disabled = busy || (editing ? !count : board.state === "running");
+    // Running: pause after the current shot. Paused on a failure: leave that shot and go on.
+    const secondary = !editing && (board.state === "running" ? "stop" : board.state === "failed" && !stopped ? "skip" : "");
+    $("secondary").hidden = !secondary;
+    $("secondary").dataset.mode = secondary;
+    $("secondary").textContent = secondary === "stop" ? "暂停队列" : "跳过此镜继续";
+    $("secondary").disabled = busy;
     for (const field of outputFields) field.disabled = busy || !editing;
     $("history").disabled = busy;
   }
@@ -112,12 +128,39 @@ export function openBatch(owner, version, clips, trigger = document.getElementBy
     $("history").hidden = !editing || board.state !== "done";
     $("reset").hidden = !editing && board.state !== "failed";
     $("reset").textContent = editing ? "重置选择" : "重新配置队列";
-    $("project").textContent = board.name + " · 分镜方案 V" + version;
+    $("project").textContent = board.name;
     $("output").hidden = false;
     $("model").value = board.run?.model ?? "h3";
     $("resolution").value = board.run?.resolution || "720p";
-    $("ratio").value = board.run?.ratio || "adaptive";
+    $("ratio").value = board.run?.ratio || board.frame_ratio || "adaptive";
     $("motion-hint").hidden = !editing || board.shots.length < 2;
+    let bulkBar = dialog.querySelector("[data-bulk-bar]");
+    if (!bulkBar) {
+      bulkBar = document.createElement("div");
+      bulkBar.className = "batch-bulk-bar";
+      bulkBar.dataset.bulkBar = "";
+      bulkBar.innerHTML = `<button type="button" class="text-button" data-bulk="missing">仅选缺片</button>
+        <button type="button" class="text-button" data-bulk="all">全选</button>
+        <button type="button" class="text-button" data-bulk="none">全不选</button>
+        <button type="button" class="text-button" data-bulk="tail">全部接尾帧</button>`;
+      shots.before(bulkBar);
+      bulkBar.onclick = event => {
+        const mode = event.target.closest("[data-bulk]")?.dataset.bulk;
+        if (!mode || !editing) return;
+        board.shots.forEach((shot, i) => {
+          if (shot.active) return;
+          if (mode === "all") choices[i].generate = true;
+          else if (mode === "none") { choices[i].generate = false; choices[i].tail = false; choices[i].motion = false; }
+          else if (mode === "missing") choices[i].generate = !shot.existing;
+          else if (mode === "tail" && i > 0 && choices[i].generate) choices[i].tail = true;
+        });
+        render();
+      };
+    }
+    bulkBar.hidden = !editing || board.shots.length < 2;
+    // Rows are rebuilt; a focused checkbox or field is focused again in its new row.
+    const focused = shots.contains(document.activeElement) && document.activeElement;
+    const focusKey = focused && [focused.closest(".shot")?.dataset.index, focused.name];
     shots.replaceChildren(...board.shots.map((shot, i) => {
       const row = shotTemplate.cloneNode(true);
       row.dataset.index = i;
@@ -127,12 +170,12 @@ export function openBatch(owner, version, clips, trigger = document.getElementBy
       row.dataset.state = state;
       const status = editing ? (shot.active ? "单镜任务进行中" : "") :
         state === "skipped" && choice.job ? (choice.external ? "沿用单镜任务" : "沿用成片") : labels[state];
-      row.querySelector("strong").textContent = "分镜 " + (i+1) + (status ? " · " + status : "");
+      row.querySelector("strong").textContent = "镜 " + shotNumber(i) + (status ? " · " + status : "");
       const entry = clips[i]?.plan?.entry;
       row.querySelector("small").textContent = shot.start + "–" + shot.end + " 秒" + (entry ? " · " + entry : "");
       row.querySelector('[name="generate"]').after(shot.existing ? "重新生成" : "生成");
       for (const input of row.querySelectorAll('input[type="checkbox"]')) {
-        input.setAttribute("aria-label", `分镜 ${i + 1} ${input.parentElement.textContent}`);
+        input.setAttribute("aria-label", `镜 ${shotNumber(i)} ${input.parentElement.textContent}`);
       }
       if (editing && i) row.querySelector('[name="motion"]').setAttribute("aria-describedby", "batch-motion-hint");
       const ending = row.querySelector('[name="ending_seconds"]');
@@ -146,6 +189,7 @@ export function openBatch(owner, version, clips, trigger = document.getElementBy
       syncRow(row, i);
       return row;
     }));
+    if (focusKey) shots.querySelector(`.shot[data-index="${focusKey[0]}"] [name="${focusKey[1]}"]`)?.focus({preventScroll:true});
     feedback(editing ? "" : board.run.error);
     summary();
   }
@@ -169,6 +213,8 @@ export function openBatch(owner, version, clips, trigger = document.getElementBy
     if(opening && !editing){
       const index=choices.findIndex(row=>["running","failed","waiting_source","source_failed"].includes(row.state));
       shots.children[index]?.scrollIntoView({block:"nearest"});
+      // 重拍选区 only configures a queue that is not running; say so instead of dropping it silently.
+      if(only && board.state==="running")feedback("队列正在执行，这次选的镜头没有加入。可以先暂停队列，再重新配置。");
     }
     if (restore) {
       $("model").value = saved.model ?? "h3";
@@ -203,6 +249,17 @@ export function openBatch(owner, version, clips, trigger = document.getElementBy
     }
     finally {busy = false; shots.inert = false; summary();}
   };
+  $("secondary").onclick = async () => {
+    const mode = $("secondary").dataset.mode;
+    if (busy || !mode) return;
+    busy = true; clearTimeout(timer); summary();
+    try {
+      load(await request("/" + board.run.id + "/" + mode, {}));
+      if (dialog.open && board.state === "running") timer = setTimeout(refresh, 1000);
+    } catch (e) {
+      feedback(e.message);
+    } finally { busy = false; summary(); }
+  };
   $("reset").onclick = () => { drafts.delete(draftKey); draft(); render(); };
   $("history").onclick = () => {
     saveDraft();
@@ -214,7 +271,7 @@ export function openBatch(owner, version, clips, trigger = document.getElementBy
   void refresh();
 }
 
-// Bookmarked links from the standalone batch page open the corresponding workspace.
+// Bookmarked links from the retired standalone batch page; the router sends them on to the director desk.
 if (location.pathname === "/static/mv-batch.html") {
   const query = new URLSearchParams(location.search);
   location.replace("/#mv/" + encodeURIComponent(query.get("record") || "") + "?version=" + encodeURIComponent(query.get("version") || ""));

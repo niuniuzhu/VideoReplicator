@@ -3,10 +3,10 @@ const vm = require('node:vm');
 const assert = require('node:assert/strict');
 const text = fs.readFileSync('src/videoreplicator/static/app.js', 'utf8');
 const start = text.indexOf('async function refreshLibrary()');
-const end = text.indexOf('\n$("refresh")', start);
+const end = text.indexOf('\nlet libraryFilterTimer', start);
 (async () => {
   const pending = [], rendered = [];
-  const context = vm.createContext({state:{page:1,version:0}, api:()=>new Promise(resolve=>pending.push(resolve)), renderLibrary(){rendered.push(context.state.page)}});
+  const context = vm.createContext({URLSearchParams, $:()=>({value:""}), state:{page:1,version:0}, api:()=>new Promise(resolve=>pending.push(resolve)), renderLibrary(){rendered.push(context.state.page)}});
   vm.runInContext(text.slice(start,end),context);
   const old = context.refreshLibrary();
   context.state.page=2;

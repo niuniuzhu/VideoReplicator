@@ -12,14 +12,14 @@ const date = (v, detailed = false) =>
   });
 const names = {
   not_started: "待分析",
-  queued: "等待中",
-  running: "处理中",
+  queued: "排队中",
+  running: "进行中",
   succeeded: "已完成",
   failed: "失败",
   interrupted: "已中断",
   cancelled: "已取消",
 };
-const roles = { vision: "视觉分析", asr: "语音识别", rewrite: "故事与分镜", image: "资产生图", video: "视频生成" };
+const roles = { vision: "视觉分析", asr: "语音识别", rewrite: "故事与分镜", image: "资产生图", video: "视频生成", gemini: "听感分析" };
 const badge = (s) =>
   `<span class="badge ${esc(s)}">${esc(names[s] || s)}</span>`;
 function callsHref(scope, id) {
@@ -59,21 +59,58 @@ try {
 } catch {}
 const noticeBox = $("notice");
 let noticeTimer;
-function notice(text, error = false) {
+function hideNotice() {
   clearTimeout(noticeTimer);
-  const dialogs = document.querySelectorAll("dialog:modal");
+  noticeBox.hidden = true;
+  noticeBox.replaceChildren();
+  if (noticeBox.parentElement !== document.body) document.body.append(noticeBox);
+}
+// Errors stay until closed (role=alert, read out at once) and can carry one action: a retry passed by
+// the caller, or 刷新 for a "please refresh" message. Other notices fade after four seconds.
+function notice(text, error = false, action = null) {
+  clearTimeout(noticeTimer);
+  if (error && !action && /刷新/.test(text)) action = {label: "刷新页面", run: () => location.reload()};
+  const dialogs = [...document.querySelectorAll("dialog:modal")].filter((d) => !d.classList.contains("v2-ref-compare-dialog"));
   const host = dialogs[dialogs.length - 1] || document.body;
-  if (noticeBox.parentElement !== host) host.append(noticeBox);
+  if (noticeBox.parentElement !== host) {
+    host.append(noticeBox);
+    if (host !== document.body) {
+      host.addEventListener("close", () => {
+        if (noticeBox.parentElement === host) document.body.append(noticeBox);
+      }, { once: true });
+    }
+  }
+  noticeBox.setAttribute("role", error ? "alert" : "status");
   noticeBox.hidden = false;
   noticeBox.classList.toggle("error", error);
-  noticeBox.textContent = text;
-  noticeTimer = setTimeout(() => {
-    noticeBox.hidden = true;
-    noticeBox.textContent = "";
-  }, error ? 7000 : 4000);
+  noticeBox.innerHTML = `<span class="notice-text">${esc(text)}</span>${action ? `<button type="button" class="secondary notice-action">${esc(action.label)}</button>` : ""}<button type="button" class="icon-button notice-close" aria-label="关闭提示" title="关闭提示">${icon("close")}</button>`;
+  noticeBox.querySelector(".notice-close").onclick = hideNotice;
+  const actionButton = noticeBox.querySelector(".notice-action");
+  if (actionButton) actionButton.onclick = () => { hideNotice(); action.run(); };
+  if (!error) noticeTimer = setTimeout(hideNotice, 4000);
 }
 const workspaceChannel = typeof BroadcastChannel === "function" ? new BroadcastChannel("vr-workspace") : null;
 const notifyWorkspace = path => workspaceChannel?.postMessage(path);
+
+// Clicking outside any open <dialog> closes it (requires both pointerdown and click outside its box
+// so dragging text inside a textarea and releasing outside will not accidentally dismiss the modal).
+let backdropDialog = null;
+const isOutsideDialog = (dlg, event) => {
+  const rect = dlg.getBoundingClientRect();
+  return event.clientX < rect.left || event.clientX > rect.right
+    || event.clientY < rect.top || event.clientY > rect.bottom;
+};
+document.addEventListener("pointerdown", event => {
+  const dlg = event.target instanceof HTMLDialogElement && event.target.open ? event.target : null;
+  backdropDialog = dlg && isOutsideDialog(dlg, event) ? dlg : null;
+}, true);
+document.addEventListener("click", event => {
+  const dlg = backdropDialog;
+  backdropDialog = null;
+  if (!dlg || event.target !== dlg || !dlg.open) return;
+  // A backdrop click closes like Esc: each dialog's cancel handler can keep it open (unsent edits, a save in progress).
+  if (isOutsideDialog(dlg, event) && dlg.dispatchEvent(new Event("cancel", {cancelable: true}))) dlg.close();
+}, true);
 
 // Browser locks cover preparation/upload time before a server job exists.
 const taskLockPrefix = "videoreplicator:";
@@ -111,7 +148,11 @@ async function api(path, options = {}) {
   try {
     body = await r.json();
   } catch {
-    throw new Error("服务返回了无法读取的结果，请检查本地服务。");
+    throw new Error(
+      r.status >= 500
+        ? `服务内部错误（HTTP ${r.status}），请检查本地服务日志。`
+        : "服务返回了无法读取的结果，请检查本地服务。",
+    );
   }
   if (!r.ok) {
     const error = new Error(
@@ -304,6 +345,10 @@ async function updateImport() {
   } catch {}
   if (job.status === "succeeded") {
     $("import-progress").hidden = true;
+    state.file = null;
+    $("video-file").value = "";
+    $("file-title").textContent = "点击选择，或将视频拖到这里";
+    $("video-url").value = "";
     setImportExpanded(false);
     notice("已保存到视频库。点击视频旁的“开始分析”进入详情。");
     state.page = 1;
@@ -340,8 +385,14 @@ $("videos").addEventListener("error", event => {
 function thumbnail(v) {
   return `<button class="thumbnail" data-preview="${esc(v.id)}" aria-label="预览 ${esc(v.name)}"><img src="/api/videos/${esc(v.id)}/cover" alt="" loading="lazy"><span class="play">${icon("eye")}</span></button>`;
 }
+function analysisAction(v) {
+  return ({succeeded:"查看分析", failed:"查看原因", interrupted:"继续分析", queued:"查看进度", running:"查看进度"})[v.analysis_status] || "开始分析";
+}
+function analysisHref(v) {
+  return "#video/" + encodeURIComponent(v.id) + (v.latest_round_id ? "?round=" + encodeURIComponent(v.latest_round_id) : "");
+}
 function videoActions(v) {
-  return `<div class="row-actions"><a class="secondary" href="#video/${esc(v.id)}">${v.analysis_status === "succeeded" ? "查看分析" : v.round_count ? "查看进度" : "开始分析"}${icon("arrow")}</a><button class="icon-button danger" data-delete-video="${esc(v.id)}" aria-label="删除 ${esc(v.name)}" title="删除视频" ${v.busy ? "disabled" : ""}>${icon("trash")}</button></div>`;
+  return `<div class="row-actions"><a class="secondary" href="${analysisHref(v)}">${analysisAction(v)}${icon("arrow")}</a><button class="icon-button danger" data-delete-video="${esc(v.id)}" aria-label="删除 ${esc(v.name)}" title="删除视频" ${v.busy ? "disabled" : ""}>${icon("trash")}</button></div>`;
 }
 function setImportExpanded(open) {
   $("toggle-import").setAttribute("aria-expanded", String(open));
@@ -352,16 +403,18 @@ function renderLibrary() {
   const data = state.library;
   $("video-count").textContent = data.total;
   const items = data.items;
-  $("library-view").classList.toggle("has-videos", items.length > 0);
+  const filtered = !!($("library-query").value.trim() || $("library-status").value);
+  $("library-view").classList.toggle("has-videos", filtered || items.length > 0);
   $("videos").className = items.length
     ? state.layout === "grid"
       ? "video-grid"
       : "video-list"
     : "";
-  $("videos").innerHTML = !items.length
+  // Polling re-renders the list; replaceMarkup keeps it (and the focused button) when nothing changed.
+  replaceMarkup($("videos"), !items.length
     ? empty(
-        "还没有参考视频",
-        "从上方选择文件或粘贴链接，点击“导入视频”保存第一段视频。",
+        filtered ? "没有符合条件的视频" : "还没有参考视频",
+        filtered ? "调整名称或状态，或清除筛选查看全部视频。" : "从上方选择文件或粘贴链接，点击“导入视频”保存第一段视频。",
       )
     : state.layout === "grid"
       ? items
@@ -376,7 +429,8 @@ function renderLibrary() {
             (v) =>
               `<article class="video-row" data-video="${esc(v.id)}"><div class="video-main">${thumbnail(v)}<div><a class="video-name" href="#video/${esc(v.id)}">${esc(v.name)}</a><div class="video-sub">${time(v.duration)} · ${formatFileSize(v.size)} · ${v.source === "local" ? "本地上传" : "链接导入"}</div></div></div><div class="video-time">${date(v.created_at)}<div>${v.round_count} 轮分析</div></div>${badge(v.analysis_status)}${videoActions(v)}</article>`,
           )
-          .join("");
+          .join(""));
+  $("page-info").parentElement.hidden = data.pages <= 1;
   $("page-info").textContent =
     `共 ${data.total} 个视频 · 每页 ${data.page_size} 个`;
   $("page-number").textContent = `${data.page} / ${data.pages}`;
@@ -412,13 +466,13 @@ function renderLibraryInspector() {
     row.toggleAttribute("data-selected", row.dataset.video === v?.id);
   if (!v) return;
   state.librarySelected = v.id;
-  const next = v.analysis_status === "succeeded" ? "打开工作区" : v.round_count ? "查看进度" : "开始分析";
+  const next = analysisAction(v);
   panel.innerHTML = `<button class="library-cover" type="button" data-inspector-preview aria-label="预览 ${esc(v.name)}"><img src="/api/videos/${esc(v.id)}/cover" alt=""><span class="play">${icon("eye")}</span></button>
     <h2>${esc(v.name)}</h2>
     <dl class="library-facts"><dt>时长</dt><dd>${time(v.duration)}</dd><dt>大小</dt><dd>${formatFileSize(v.size)}</dd>
       <dt>来源</dt><dd>${v.source === "local" ? "本地上传" : "链接导入"}</dd><dt>添加</dt><dd>${date(v.created_at)}</dd>
       <dt>分析</dt><dd>${v.round_count} 轮 ${badge(v.analysis_status)}</dd></dl>
-    <div class="library-inspector-actions"><a class="primary" href="#video/${esc(v.id)}">${next}${icon("arrow")}</a>
+    <div class="library-inspector-actions"><a class="primary" href="${analysisHref(v)}">${next}${icon("arrow")}</a>
       <button type="button" class="icon-button danger" data-inspector-delete aria-label="删除 ${esc(v.name)}" title="删除视频" ${v.busy ? "disabled" : ""}>${icon("trash")}</button></div>`;
   panel.querySelector("img").onerror = event => { event.target.hidden = true; };
   panel.querySelector("[data-inspector-preview]").onclick = () => showVideoPreview(v.name, "/api/videos/" + v.id + "/preview");
@@ -436,7 +490,10 @@ async function refreshLibrary() {
   const version = state.version;
   let data;
   try {
-    data = await api("/videos?page=" + state.page);
+    const params = new URLSearchParams({page: state.page});
+    if ($("library-query").value.trim()) params.set("q", $("library-query").value.trim());
+    if ($("library-status").value) params.set("status", $("library-status").value);
+    data = await api("/videos?" + params);
   } catch (error) {
     if (request !== state.libraryRequest || version !== state.version) return;
     if (!state.library) {
@@ -450,6 +507,20 @@ async function refreshLibrary() {
   state.page = data.page;
   renderLibrary();
 }
+let libraryFilterTimer;
+function applyLibraryFilter() {
+  clearTimeout(libraryFilterTimer);
+  state.page = 1;
+  $("library-filter").querySelector("[type=reset]").hidden = !($("library-query").value || $("library-status").value);
+  action(null, refreshLibrary);
+}
+$("library-filter").onsubmit = event => { event.preventDefault(); applyLibraryFilter(); };
+$("library-filter").onreset = () => setTimeout(applyLibraryFilter, 0);
+$("library-query").oninput = () => {
+  clearTimeout(libraryFilterTimer);
+  libraryFilterTimer = setTimeout(applyLibraryFilter, 180);
+};
+$("library-status").onchange = applyLibraryFilter;
 $("refresh").onclick = () => action($("refresh"), refreshLibrary);
 $("prev-page").onclick = () =>
   action(null, async () => {
@@ -487,7 +558,6 @@ function viewForHash(hash, videoId) {
   if (videoId) return "detail";
   if (hash === "catalog") return "catalog";
   if (hash === "mv-studio" || hash.startsWith("mv-studio/")) return "mv2";
-  if (hash === "mv" || hash.startsWith("mv/")) return "mv";
   if (hash === "calls" || hash.startsWith("calls?")) return "calls";
   return "library";
 }
@@ -512,23 +582,45 @@ $("rail-toggle").onclick = () => {
 };
 
 async function route() {
-  // The old MV entry is retired; the director desk is the only MV workflow.
-  if (location.hash === "#mv") { history.replaceState(history.state, "", "#mv-studio"); }
-  const generation = ++state.version;
+  // The old MV workspace is gone; its links open the director desk. A director-desk record
+  // (mv2_<project>) goes to its 拍摄 step; an old-style record can no longer be opened.
+  const oldMV = location.hash.match(/^#mv(?:\/([^?]*))?(?:\?(.*))?$/);
+  if (oldMV) {
+    const project = oldMV[1]?.match(/^mv2_([a-f0-9]{32})$/)?.[1];
+    const version = new URLSearchParams(oldMV[2] || "").get("version");
+    history.replaceState(history.state, "", project ? `#mv-studio/${project}/board${version ? "/" + version : ""}` : "#mv-studio");
+    if (oldMV[1] && !project) notice("旧版 MV 记录已不再支持在应用中打开。");
+  }
   const hash = location.hash.slice(1);
   const videoId = hash.startsWith("video/")
     ? hash.slice(6).split("?")[0]
     : null;
+  // Back/Forward between steps of the video on screen switches the view in place, without re-reading it.
+  if (videoId && state.view === "detail" && state.video?.id === videoId && $("detail-loading").hidden) {
+    const params = new URLSearchParams(hash.split("?")[1]);
+    const view = params.get("view"), tab = params.get("tab");
+    const sameStory = !params.get("story") || params.get("story") === rewrite.storyId;
+    if (params.get("round") === state.round?.id && sameStory) {
+      detailTab(view === "stories" ? "storyboard" : view === "calls" ? "calls" : "result");
+      if (view === "stories" && ["text", "assets", "boards"].includes(tab) && rewrite.story) showStoryTab(tab);
+      return;
+    }
+  }
+  const generation = ++state.version;
   const leavingDetail = state.view === "detail";
   const previousView = state.view;
   if (previousView === "mv2") document.dispatchEvent(new Event("mv2-leave-workspace"));
+  for (const id of ["confirm-dialog", "call-dialog", "preview-dialog", "copy-dialog", "status-dialog"]) {
+    const dlg = $(id);
+    if (dlg?.open) dlg.close();
+  }
   state.view = viewForHash(hash, videoId);
   if (state.view !== previousView && !noticeBox.classList.contains("error")) {
     clearTimeout(noticeTimer);
     noticeBox.hidden = true;
     noticeBox.textContent = "";
   }
-  const titles = { catalog:"资产库", mv2: "MV 导演台", library: "视频库", mv: "MV 导演台", detail: "视频分析", calls: "调用记录" };
+  const titles = { catalog:"资产库", mv2: "MV 导演台", library: "视频库", detail: "视频分析", calls: "调用记录" };
   document.title = titles[state.view] + " · VideoReplicator";
   for (const view of Object.keys(titles)) {
     $(view + "-view").hidden = state.view !== view;
@@ -548,14 +640,11 @@ async function route() {
     $("toggle-overview").setAttribute("aria-expanded", "false");
   }
   applyRail(state.view === "detail" || hash.startsWith("mv-studio/"));
-  const activeSection = state.view === "detail" ? "library" : ["mv2", "mv"].includes(state.view) ? "mv-studio" : state.view;
+  const activeSection = state.view === "detail" ? "library" : state.view === "mv2" ? "mv-studio" : state.view;
   for (const link of document.querySelectorAll(".nav-link")) {
     const active = link.hash === "#" + activeSection;
     link.classList.toggle("active", active);
     link.setAttribute("aria-current", active ? (state.view === "detail" ? "location" : "page") : "false");
-  }
-  if (state.view !== "mv" && previousView === "mv") {
-    $("mv-view").querySelectorAll("audio, video").forEach(media => media.pause());
   }
   if (state.view !== "detail") $("detail-preview").pause();
   try {
@@ -563,12 +652,13 @@ async function route() {
     if (state.view === "library") await refreshLibrary();
     else if (state.view === "catalog") await AssetLibrary.page();
     else if (state.view === "mv2") await (await import("/static/mv2.js")).open(hash);
-    else if (state.view === "mv") await window.openMVView(hash);
     else if (state.view === "calls") {
       const params = new URLSearchParams(hash.split("?")[1]);
       const scope = ["job_id", "round_id", "mv_record_id"].find(key => params.has(key)) || (["mv_record_id","round_id"].includes(params.get("scope")) ? params.get("scope") : "job_id");
       $("call-scope").value = scope;
       $("call-owner").value = params.get(scope) || "";
+      $("call-query").value = params.get("q") || "";
+      $("call-advanced").open = params.has(scope) || params.has("scope");
       $("call-status").value = params.get("status") || "";
       state.callPage = 1;
       await refreshCalls();
@@ -634,6 +724,7 @@ async function refreshRounds(preferred) {
   }
   $("round-select").disabled = !rounds.length;
   $("new-round").disabled = rounds.some((r) => isActiveJob(r));
+  $("new-round").title = $("new-round").disabled ? "当前这一轮分析还在进行，完成后才能开始新一轮。" : "";
   if (selected) $("round-select").value = selected.id;
   updateOverviewLabel();
   await selectRound(selected?.id);
@@ -681,6 +772,12 @@ async function selectRound(id) {
     state.detailSignature = signature;
     $("round-state").innerHTML =
       `${r.progress && r.progress !== names[r.status] ? "<p>" + esc(r.progress) + "</p>" : ""}${r.completed_roles.length ? `<p class="muted">已保留：${r.completed_roles.map((x) => roles[x]).join("、")}</p>` : ""}${r.error ? `<p class="error">${esc(r.error)}</p>` : ""}`;
+    if (["failed", "interrupted"].includes(r.status)) {
+      const link = document.createElement("a");
+      link.href = callsHref("job_id", r.id);
+      link.textContent = "查看本次分析调用";
+      $("round-state").append(link);
+    }
     renderAnalysis(r.analysis);
   }
   if (state.detailTab === "calls") await refreshRoundCalls();
@@ -739,12 +836,12 @@ function renderAnalysis(analysis) {
     <h3 id="analysis-shots" tabindex="-1">镜头拆解</h3>
     <div class="shot-list">${r.shots.map(analysisShot).join("")}</div>
     <div class="transcript"><h3 id="analysis-dialogue" tabindex="-1">对白转写</h3>${dialogue}</div>
-    <button class="text-button" data-jump="analysis-start">返回视频概述</button>
+    <button class="text-button" data-jump="analysis-start">回到页首</button>
     <p class="muted timing-note">${esc(r.timing_note)}</p>
     ${uncertainties ? `<aside class="uncertainties"><h3>分析不确定项</h3><ul>${uncertainties}</ul></aside>` : ""}`;
   delegateClicks($("analysis-result"), {
     "#use-analysis": () => {
-      detailTab("storyboard");
+      openVideoView("storyboard", "text");
       $("rewrite-brief").open = true;
       $("rewrite-instruction").focus();
     },
@@ -757,7 +854,14 @@ function renderAnalysis(analysis) {
     },
   });
 }
-$("new-round").onclick = () =>
+$("new-round").onclick = () => {
+  // The first analysis is what the page is for; another round repeats every paid model call.
+  if (state.rounds?.length) return confirmDelete("开始新一轮分析？",
+    `将从头重新分析这段视频（镜头切分、画面理解与故事，会再次调用模型并计费）。已有的 ${state.rounds.length} 轮分析会保留，可在“分析轮次”里切换。`,
+    () => { startRound(); return {message: ""}; }, "开始分析", "取消", "primary");
+  startRound();
+};
+const startRound = () =>
   action(null, async () => {
     $("new-round").disabled = true;
     try {
@@ -802,7 +906,7 @@ $("toggle-overview").onclick = () => {
   updateOverviewLabel();
 };
 function detailTab(tab) {
-  $("detail-view").classList.toggle("compact-overview", tab !== "result");
+  $("detail-view").classList.toggle("compact-overview", tab === "storyboard");
   updateOverviewLabel();
   if (state.detailTab === "storyboard" && tab !== "storyboard") leaveAssetPage();
   state.detailTab = tab;
@@ -816,8 +920,6 @@ function detailTab(tab) {
   $("analysis-result").hidden = tab !== "result";
   $("round-calls").hidden = tab !== "calls";
   $("storyboard-panel").hidden = tab !== "storyboard";
-  $("tab-result").setAttribute("aria-pressed", tab === "result");
-  $("tab-storyboard").setAttribute("aria-pressed", tab === "storyboard");
   $("tab-round-calls").setAttribute("aria-pressed", tab === "calls");
   if (tab === "calls") action(null, refreshRoundCalls);
   if (tab === "storyboard") action(null, refreshStoryboards);
@@ -831,9 +933,27 @@ function currentVideoStep() {
 function syncVideoSteps() {
   const current = currentVideoStep();
   const order = ["analysis", "text", "assets", "boards"];
-  const done = {analysis: state.round?.status === "succeeded", text: typeof rewrite === "object" && !!rewrite.story};
+  const story = typeof rewrite === "object" && rewrite.story;
+  const workspace = story && rewrite.renderedStory === story.id && assetData;
+  const assets = story?.result?.assets || [];
+  const ready = workspace ? assets.filter((asset, index) => asset.kind === "scene"
+    ? workspace.selected_scene_groups[index] : workspace.selected_images[index]).length : 0;
+  const board = workspace && (workspace.boards.find(b => b.id === rewrite.selected) || workspace.boards[0]);
+  const clips = board ? new Set(workspace.video_jobs.filter(j => j.status === "succeeded" && j.request.storyboard_id === board.id).map(j => j.request.clip_index)).size : 0;
+  const done = {analysis: state.round?.status === "succeeded", text: !!story, assets: !!workspace && assets.length > 0 && ready === assets.length,
+    boards: board && board.clip_count > 0 && clips >= board.clip_count};
+  const labels = {analysis:"分析", text:"故事", assets: workspace && assets.length ? `资产 ${ready}/${assets.length}` : "资产",
+    boards: clips ? `分镜成片 ${clips}/${board.clip_count}` : board ? "分镜成片 · 已就绪" : "分镜成片"};
   for (const link of document.querySelectorAll("[data-video-step]")) {
     const step = link.dataset.videoStep;
+    link.querySelector(".studio-step-label").textContent = labels[step];
+    // Real addresses, so a step can open in a new tab and Back/Forward move between steps.
+    const target = step === "analysis" ? videoLocation("result") : videoLocation("storyboard", step);
+    if (target) link.href = target; else link.removeAttribute("href");
+    // 资产 and 分镜成片 work on a story; without one they say so instead of opening an empty page.
+    const waiting = !story && (step === "assets" || step === "boards");
+    link.toggleAttribute("aria-disabled", waiting);
+    link.title = waiting ? "先在「故事」生成一版故事" : "";
     const finished = !!done[step] && step !== current;
     link.toggleAttribute("aria-current", step === current);
     if (step === current) link.setAttribute("aria-current", "page");
@@ -843,18 +963,33 @@ function syncVideoSteps() {
 }
 document.querySelector(".video-steps").addEventListener("click", event => {
   const link = event.target.closest("[data-video-step]");
-  if (!link) return;
+  if (!link || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
   event.preventDefault();
   const step = link.dataset.videoStep;
-  if (step === "analysis") return detailTab("result");
-  if (state.detailTab !== "storyboard") detailTab("storyboard");
-  if (typeof showStoryTab === "function") showStoryTab(step);
+  if (step === "analysis") return openVideoView("result");
+  if (link.hasAttribute("aria-disabled")) {
+    notice("先生成一版故事，才能准备资产和分镜。");
+    return openVideoView("storyboard", "text");
+  }
+  openVideoView("storyboard", step);
   syncVideoSteps();
 });
-$("tab-result").onclick = () => detailTab("result");
-$("tab-round-calls").onclick = () => detailTab("calls");
-$("tab-storyboard").onclick = () => detailTab("storyboard");
-const videoStages = {submit:"提交", poll:"轮询", download:"下载", cancel:"取消生成"};
+$("tab-round-calls").onclick = () => openVideoView(state.detailTab === "calls" ? "result" : "calls");
+const videoStages = {submit:"提交", poll:"轮询", download:"下载", cancel:"取消生成", "music-listening":"听感分析"};
+function formatCallPayload(value) {
+  const raw = JSON.stringify(value, null, 2);
+  if (!raw) return "";
+  return raw.replace(/"((?:\\.|[^"\\])*)"/g, (match, inner) => {
+    if (!inner.includes("\\n") || inner.length < 40) return match;
+    return '"' + inner.replace(/\\n/g, "\n") + '"';
+  });
+}
+function callSourceLink(source) {
+  if (!source) return "";
+  const route = source.kind === "project" ? "#mv-studio/" : "#video/";
+  if (source.kind === "mv_record") return `<span class="call-source">${esc(source.name)}</span>`;
+  return `<a class="call-source" href="${route}${encodeURIComponent(source.id)}">${esc(source.name)}</a>`;
+}
 function renderCalls(target, data, filtered = false) {
   const signature = JSON.stringify([filtered, data.items]);
   if (target.dataset.signature === signature) return;
@@ -865,7 +1000,7 @@ function renderCalls(target, data, filtered = false) {
         filtered ? "调整筛选条件，或清除筛选查看全部记录。" : "开始分析后，可以在这里查看每次请求的状态、耗时和返回结果。",
         "clock",
       )
-    : `<div class="table-wrap"><table class="call-table"><thead><tr><th>阶段 / 模型</th><th>开始时间</th><th>状态</th><th>耗时</th><th>Token 用量</th><th></th></tr></thead><tbody>${data.items.map((c) => `<tr><td><div class="call-model">${roles[c.role] || esc(c.role)}</div>${c.source ? `<a class="call-source" href="#video/${esc(c.source.id)}">${esc(c.source.name)}</a>` : ""}<div class="call-secondary">${esc(c.model)} · ${esc(videoStages[c.tag] || c.tag || "请求")}${c.poll_count > 1 ? " · 共 " + c.poll_count + " 次轮询" : " · 第 " + c.attempt + " 次请求"}</div></td><td><span class="call-mobile-label">开始时间</span>${date(c.started_at)}</td><td>${badge(c.status)}${c.http_status >= 400 ? `<div class="call-secondary">HTTP ${c.http_status}</div>` : ""}</td><td><span class="call-mobile-label">耗时</span>${c.elapsed_seconds == null ? "—" : c.elapsed_seconds.toFixed(1) + "s"}</td><td><span class="call-mobile-label">Token</span>${c.usage?.total_tokens ?? "—"}</td><td><button class="icon-button" data-call="${esc(c.id)}" data-job="${esc(c.job_id)}" aria-label="查看${esc(roles[c.role] || c.role)}调用详情" title="查看调用详情">${icon("eye")}</button></td></tr>`).join("")}</tbody></table></div>`;
+    : `<div class="table-wrap"><table class="call-table"><thead><tr><th>阶段 / 模型</th><th>开始时间</th><th>状态</th><th>耗时</th><th>Token 用量</th><th></th></tr></thead><tbody>${data.items.map((c) => `<tr><td><div class="call-model">${roles[c.role] || esc(c.role)}</div>${callSourceLink(c.source)}<div class="call-secondary">${esc(c.model)} · ${esc(videoStages[c.tag] || c.tag || "请求")}${c.poll_count > 1 ? " · 共 " + c.poll_count + " 次轮询" : " · 第 " + c.attempt + " 次请求"}</div></td><td><span class="call-mobile-label">开始时间</span>${date(c.started_at)}</td><td>${badge(c.status)}${c.http_status >= 400 ? `<div class="call-secondary">HTTP ${c.http_status}</div>` : ""}</td><td><span class="call-mobile-label">耗时</span>${c.elapsed_seconds == null ? "—" : c.elapsed_seconds.toFixed(1) + "s"}</td><td><span class="call-mobile-label">Token</span>${c.usage?.total_tokens ?? "—"}</td><td><button class="icon-button" data-call="${esc(c.id)}" data-job="${esc(c.job_id)}" aria-label="查看${esc(roles[c.role] || c.role)}调用详情" title="查看调用详情">${icon("eye")}</button></td></tr>`).join("")}</tbody></table></div>`;
   delegateClicks(target, {
     "[data-call]": (b) =>
       action(b, async () => {
@@ -874,7 +1009,7 @@ function renderCalls(target, data, filtered = false) {
         );
         $("call-title").textContent = `${roles[c.role] || c.role} · ${c.model}`;
         $("call-content").innerHTML =
-          `<div class="call-meta"><span>开始时间：${esc(date(c.started_at, true))}</span><span>状态：${badge(c.status)}</span><span>耗时：${c.elapsed_seconds ?? "—"} 秒</span><span>HTTP：${c.http_status ?? "—"}</span></div><p class="muted">${esc(c.url)}</p>${c.error ? '<p class="error">' + esc(c.error) + "</p>" : ""}<details open><summary>请求参数与提示词（媒体编码已省略）</summary><pre>${esc(JSON.stringify(c.request, null, 2))}</pre></details><details><summary>原始响应</summary><pre>${esc(JSON.stringify(c.response, null, 2))}</pre></details><details><summary>用量信息</summary><pre>${esc(JSON.stringify(c.usage, null, 2))}</pre></details>`;
+          `<div class="call-meta"><span>开始时间：${esc(date(c.started_at, true))}</span><span>状态：${badge(c.status)}</span><span>耗时：${c.elapsed_seconds ?? "—"} 秒</span><span>HTTP：${c.http_status ?? "—"}</span></div><p class="muted">${esc(c.url)}</p>${c.error ? '<p class="error">' + esc(c.error) + "</p>" : ""}<details open><summary>请求参数与提示词（媒体编码已省略）</summary><pre>${esc(formatCallPayload(c.request))}</pre></details><details><summary>原始响应</summary><pre>${esc(formatCallPayload(c.response))}</pre></details><details><summary>用量信息</summary><pre>${esc(JSON.stringify(c.usage, null, 2))}</pre></details>`;
         $("call-dialog").showModal();
       }),
   });
@@ -884,31 +1019,40 @@ function formatFileSize(bytes) {
   if (bytes < 1048576) return (bytes / 1024).toFixed(1) + " KB";
   return (bytes / 1048576).toFixed(1) + " MB";
 }
-const callSources = new Map();
 let callsSequence = 0;
+let callsInFlight = false;
 $("clear-owner").onclick = () => { $("call-owner").value = ""; $("call-owner").focus(); $("call-filter").requestSubmit(); };
 $("call-filter").onsubmit = event => {
   event.preventDefault();
   const params = new URLSearchParams();
   const owner = $("call-owner").value.trim();
+  if ($("call-query").value.trim()) params.set("q", $("call-query").value.trim());
   if (owner) params.set($("call-scope").value, owner);
   else if ($("call-scope").value !== "job_id") params.set("scope",$("call-scope").value);
   if ($("call-status").value) params.set("status", $("call-status").value);
-  location.hash = "calls" + (params.size ? "?" + params : "");
+  if ($("call-expand-polls").checked) params.set("expand", "1");
+  const next = "#calls" + (params.size ? "?" + params : "");
+  if (location.hash === next) { state.callPage = 1; void action(null, refreshCalls); }
+  else location.hash = next.slice(1);
 };
-$("call-expand-polls").onchange = () => { state.callPage = 1; return action(null, refreshCalls); };
+$("call-status").onchange = () => $("call-filter").requestSubmit();
+$("call-expand-polls").onchange = () => { state.callPage = 1; $("call-filter").requestSubmit(); };
 async function refreshCalls(background = false) {
+  if (background && callsInFlight) return;
   const sequence = ++callsSequence;
+  callsInFlight = true;
   $("call-owner-error").hidden = true;
   const hash = location.hash;
   const params = new URLSearchParams(hash.split("?")[1]);
+  $("call-expand-polls").checked = params.get("expand") === "1";
   params.set("page", state.callPage);
   params.delete("scope");
+  params.delete("expand");
   params.set("fold_polls", !$("call-expand-polls").checked);
   const feedback = $("calls-feedback");
   if (!background) {
     feedback.classList.remove("is-error");
-    feedback.textContent = "正在读取调用记录…";
+    feedback.textContent = "正在读取调用记录（首次打开会建立本地索引，请稍候）…";
     feedback.hidden = false;
     $("all-calls").hidden = true;
     $("clear-call-filter").hidden = true;
@@ -918,6 +1062,7 @@ async function refreshCalls(background = false) {
   try {
     data = await api("/calls?" + params);
   } catch (error) {
+    if (sequence === callsSequence) callsInFlight = false;
     if (sequence !== callsSequence || location.hash !== hash) return;
     const missing = !!$("call-owner").value && (error.status === 404 || error.message.includes("找不到"));
     $("call-owner-error").hidden = !missing;
@@ -927,37 +1072,17 @@ async function refreshCalls(background = false) {
     feedback.hidden = false;
     return;
   }
-  for (const call of data.items) {
-    if (call.job_id.startsWith("mvtrace_")) continue;
-    if (callSources.has(call.job_id)) {
-      call.source = callSources.get(call.job_id);
-      continue;
-    }
-    try {
-      const job = await api("/jobs/" + call.job_id);
-      const analysis = job.request.analysis_id
-        ? await api("/records/" + job.request.analysis_id)
-        : null;
-      const videoId = job.request.video_id || analysis?.parent_id;
-      if (videoId) {
-        const video = await api("/records/" + videoId);
-        call.source = { id: videoId, name: video.name };
-      }
-      callSources.set(call.job_id, call.source || null);
-    } catch {
-      /* A removed source must not hide its call log. */
-    }
-  }
+  if (sequence === callsSequence) callsInFlight = false;
   if (sequence !== callsSequence || location.hash !== hash) return;
   feedback.hidden = true;
   $("all-calls").hidden = false;
   $("call-info").parentElement.hidden = false;
   state.callPage = data.page;
-  const filtered = ["status", "job_id", "round_id", "mv_record_id"].some(key => params.has(key));
+  const filtered = ["q", "status", "job_id", "round_id", "mv_record_id"].some(key => params.has(key));
   renderCalls($("all-calls"), data, filtered);
-  $("clear-call-filter").hidden = !filtered || !!data.items.length;
+  $("clear-call-filter").hidden = !filtered;
   const ownerFilter = ["job_id", "round_id", "mv_record_id"].some(key => params.has(key));
-  $("call-info").textContent = (!ownerFilter ? "所有来源 · " : "") + `共 ${data.total} 次调用` + (data.visible_total < data.total ? ` · 折叠后 ${data.visible_total} 条` : "");
+  $("call-info").textContent = (!ownerFilter && !params.has("q") ? "所有来源 · " : "") + `共 ${data.total} 次调用` + (data.visible_total < data.total ? ` · 折叠后 ${data.visible_total} 条` : "");
   $("call-page-number").textContent = `${data.page} / ${data.pages}`;
   $("call-prev").disabled = data.page <= 1;
   $("call-next").disabled = data.page >= data.pages;
@@ -1000,9 +1125,15 @@ $("call-next").onclick = () =>
     state.callPage++;
     await refreshCalls();
   });
-let deletion = null;
-function confirmDelete(title, description, fn, confirmLabel = "确认删除", dismissLabel = "取消") {
+let deletion = null, dismissal = null, confirmed = false;
+// The app's one confirmation dialog. tone "destructive" (red) is for removing or overwriting something;
+// "primary" is for confirmations that remove nothing (copying, regenerating, starting over on a new line).
+// onDismiss runs when the dialog closes without confirming (取消, Esc).
+function confirmDelete(title, description, fn, confirmLabel = "确认删除", dismissLabel = "取消", tone = "destructive", onDismiss = null) {
   deletion = fn;
+  dismissal = onDismiss;
+  confirmed = false;
+  $("confirm-delete").className = tone === "primary" ? "primary" : "destructive";
   $("confirm-delete").textContent = confirmLabel;
   $("cancel-delete").textContent = dismissLabel;
   $("confirm-title").textContent = title;
@@ -1011,16 +1142,24 @@ function confirmDelete(title, description, fn, confirmLabel = "确认删除", di
   $("confirm-dialog").showModal();
   $("cancel-delete").focus();
 }
-$("cancel-delete").onclick = () => $("confirm-dialog").close();
+function dismissConfirm() {
+  const dismissed = !confirmed && dismissal;
+  dismissal = null;
+  if (dismissed) dismissed();
+}
+$("cancel-delete").onclick = () => { dismissConfirm(); $("confirm-dialog").close(); };
+$("confirm-dialog").addEventListener("cancel", dismissConfirm);
+$("confirm-dialog").addEventListener("close", dismissConfirm);
 $("confirm-delete").onclick = async () => {
   $("confirm-delete").disabled = true;
   try {
     const r = await deletion();
+    confirmed = true;
     $("confirm-dialog").close();
-    notice(
-      r.cleanup_pending
+    if (r?.message !== "") notice(
+      r?.cleanup_pending
         ? "记录已删除，部分暂存文件被占用，需稍后清理。"
-        : r.message || "已删除记录及关联文件。",
+        : r?.message || "已删除记录及关联文件。",
     );
   } catch (e) {
     $("confirm-error").textContent = e.message;
@@ -1034,10 +1173,6 @@ let pollTimer;
 let pendingRefresh = false;
 function refreshWorkspace(path) {
   if (path === "locks") { void syncBrowserTasks(); return; }
-  if (state.view === "mv" && (!path || path.startsWith("/mv/"))) {
-    document.dispatchEvent(new CustomEvent("vr-mv-refresh", {detail:path}));
-    return;
-  }
   if (path?.startsWith("/mv/")) return;
   if (path?.startsWith("/videos/") && state.view === "library") state.jobsSignature = null;
   if (path === "/videos/" + state.video?.id && state.view === "detail") { location.hash = "#library"; return; }
@@ -1049,17 +1184,22 @@ window.addEventListener("focus", () => { void syncBrowserTasks(); refreshWorkspa
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden) { void syncBrowserTasks(); refreshWorkspace(); }
 });
+let pollErrorShown = false;
 async function poll() {
   if (polling) return;
   clearTimeout(pollTimer);
   pendingRefresh = false;
+  if (document.hidden) {
+    pollTimer = setTimeout(poll, 4000);
+    return;
+  }
   polling = true;
   try {
     await updateImport();
     if (state.view === "detail" && !$("detail-view").hidden) {
       await refreshRounds();
       if (state.detailTab === "storyboard") {
-        await refreshStoryboards();
+        await refreshStoryboards(true);
         if ($("rewrite-call-details").open) await refreshRewriteCalls();
       }
     }
@@ -1074,23 +1214,105 @@ async function poll() {
         await refreshLibrary();
       }
     }
+    pollErrorShown = false;
   } catch (e) {
-    notice(e.message, true);
+    if (!pollErrorShown) {
+      pollErrorShown = true;
+      notice(e.message, true);
+    }
   } finally {
     polling = false;
     pollTimer = setTimeout(poll, pendingRefresh ? 0 : 2000);
   }
 }
+function renderModelStatus(status) {
+  const models = status?.models || {};
+  const labels = {
+    vision: "视觉分析",
+    asr: "语音识别",
+    rewrite: "故事与分镜",
+    image: "参考图与生图",
+    video: "视频生成",
+    gemini: "听感分析",
+  };
+  const missing = Object.values(models).filter((m) => !m.configured).length;
+  const toggle = $("status-toggle");
+  if (toggle) {
+    toggle.dataset.warn = String(missing > 0);
+    toggle.title = missing
+      ? `有 ${missing} 项模型未配置 · 点击查看详情`
+      : "模型配置正常 · 点击查看详情";
+  }
+  const intro = $("status-intro");
+  if (intro && status?.config_file) {
+    intro.textContent = `模型地址与密钥读取自本地 ${status.config_file}，修改保存后下一次请求即时生效，无需重启服务。`;
+  }
+  const list = $("status-list");
+  if (!list) return;
+  const entries = Object.entries(labels).filter(([k]) => k in models);
+  list.innerHTML = entries.length
+    ? entries.map(([role, label]) => {
+        const m = models[role];
+        const stateBadge = m.configured
+          ? '<span class="badge succeeded">已就绪</span>'
+          : '<span class="badge failed">未配置</span>';
+        const hint = !m.configured
+          ? `<small>${esc(m.error || `请在配置文件 [models.${role}] 中填写 base_url 与 model`)}</small>`
+          : !m.has_key
+            ? `<small>未检测到 API Key（若服务需要鉴权请在 [models.${role}] 填写）</small>`
+            : "";
+        return `<div class="status-row"><strong>${esc(label)}</strong><span class="muted">${esc(m.model || "未指定模型")}</span>${stateBadge}${hint}</div>`;
+      }).join("")
+    : '<p class="muted">未能读取模型配置信息。</p>';
+}
+let lastStatusTrigger = null;
+async function loadModelStatus() {
+  const status = await api("/status");
+  if (status.limits) {
+    state.limit = status.limits.max_upload_mb;
+    state.clipSeconds = status.limits.clip_seconds;
+    state.maxDuration = status.limits.max_duration_seconds;
+    $("file-hint").textContent = `MP4、MOV、WebM 等格式 · 最大 ${state.limit} MB`;
+  }
+  renderModelStatus(status);
+  return status;
+}
+if ($("status-toggle")) {
+  $("status-toggle").onclick = () => action($("status-toggle"), async () => {
+    lastStatusTrigger = document.activeElement;
+    await loadModelStatus();
+    $("status-dialog").showModal();
+  });
+}
+if ($("close-status")) $("close-status").onclick = () => $("status-dialog").close();
+if ($("refresh-status")) $("refresh-status").onclick = () => action($("refresh-status"), loadModelStatus);
+if ($("status-dialog")) {
+  $("status-dialog").addEventListener("close", () => {
+    if (lastStatusTrigger?.isConnected) lastStatusTrigger.focus({ preventScroll: true });
+    lastStatusTrigger = null;
+  });
+}
+for (const id of ["confirm-dialog", "call-dialog", "preview-dialog", "copy-dialog"]) {
+  const dlg = $(id);
+  if (!dlg) continue;
+  let opener = null;
+  const origShow = dlg.showModal.bind(dlg);
+  dlg.showModal = () => {
+    opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    origShow();
+  };
+  dlg.addEventListener("close", () => {
+    if (opener?.isConnected && !document.querySelector("dialog:modal")) {
+      opener.focus({ preventScroll: true });
+    }
+    opener = null;
+  });
+}
 async function init() {
   source("file");
   setLayout(state.layout);
   try {
-    const status = await api("/status");
-    state.limit = status.limits.max_upload_mb;
-    state.clipSeconds = status.limits.clip_seconds;
-    state.maxDuration = status.limits.max_duration_seconds;
-    $("file-hint").textContent =
-      `MP4、MOV、WebM 等格式 · 最大 ${state.limit} MB`;
+    await loadModelStatus();
   } catch (e) {
     notice(e.message, true);
   }

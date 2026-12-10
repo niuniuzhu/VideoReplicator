@@ -1,4 +1,4 @@
-import {bind, referenceFormat, submit} from "./mv2-forms.js";
+import {bind, bindVaryPrompt, refFormatBar, refPromptField, refPromptFooter, submit} from "./mv2-forms.js";
 import {openReferenceCompare} from "./mv2-ref-compare.js";
 import {referenceSlot, scriptSlots} from "./mv2-script.js";
 import {enableSlotDrag} from "./mv2-slot-drag.js";
@@ -82,7 +82,7 @@ function bindImageChanges(file, dialog, project, slots, page, {syncNeeds, refere
     if (!downstream.length) return;
     void syncNeeds.startBatch(downstream, {
       mode: "sync",
-      reason: `「${references[refIndex].name}」已更换新图，以下依赖它的参考图需要同步重生成。`
+      reason: `「${references[refIndex].name}」已更换新图，以下依赖它的参考图需要重新生成。`
     });
   }
 
@@ -168,41 +168,50 @@ function bindImageChanges(file, dialog, project, slots, page, {syncNeeds, refere
       const ref = refIndex >= 0 ? references[refIndex] : null;
       const key = number ? "s-" + number : "r-" + refIndex;
       const targetName = slot?.name || ref?.name || "";
-      const draft = drafts.get(key) ?? slot?.description ?? ref?.description ?? (slot?.asset?.source === "生成" ? slot.asset.instruction : "") ?? "";
+      const effectiveRatio = ref?.aspect_ratio || slot?.aspect_ratio || "16:9";
+      const originalDraft = (slot?.stale && ref?.description)
+        ? ref.description
+        : (slot?.description ?? ref?.description ?? (slot?.asset?.source === "生成" ? slot.asset.instruction : "") ?? "");
+      const draft = drafts.get(key) ?? originalDraft;
       const hasImage = Boolean(slot?.asset && !slot.asset.missing);
       const downstream = refIndex >= 0 && graph ? graph.cascadeIndices([refIndex]).filter(idx => idx !== refIndex) : [];
       const missingUp = refIndex >= 0 && graph && !hasImage
         ? graph.prereqIndices([refIndex], slots, referenceSlot).filter(idx => idx !== refIndex)
         : [];
       const cascadeNote = hasImage && downstream.length
-        ? `<p class="v2-cascade-hint">重做此图后，将按依赖顺序自动联动重生成：<strong>${esc(downstream.map(i => references[i].name).join(" → "))}</strong>（旧图保留在资产库）。</p>`
+        ? `<p class="v2-cascade-hint">重新生成这张图后，会按依赖顺序接着重新生成：<strong>${esc(downstream.map(i => references[i].name).join(" → "))}</strong>（旧图保留在资产库）。</p>`
         : !hasImage && missingUp.length
           ? `<p class="v2-cascade-hint">生成此图前，将先按顺序生成上游参考图：<strong>${esc(missingUp.map(i => references[i].name).join(" → "))}</strong>。</p>`
           : "";
       const submitLabel = hasImage && downstream.length
-        ? `开始联动重做（${downstream.length + 1} 张）`
+        ? `重新生成 ${downstream.length + 1} 张`
         : !hasImage && missingUp.length
-          ? `按顺序生成（${missingUp.length + 1} 张）`
-          : "开始生图";
-      const varyOption = hasImage
-        ? `<label class="v2-confirm-check"><input type="checkbox" name="vary" value="1"><span>换造型/款式重抽（保持方案基调，自动变换长相、穿搭或款式）</span></label>`
-        : "";
-      const html = `<form id="generate">${referenceFormat(slot || ref || {})}${cascadeNote}
-        <label>槽位描述（原文用于生图）<textarea required name="instruction" maxlength="4000">${esc(draft)}</textarea></label>
-        <footer class="v2-ref-form-footer">${varyOption}${submit(submitLabel)}</footer></form>`;
+          ? `按顺序生成 ${missingUp.length + 1} 张`
+          : hasImage ? "重新生成" : "生成图片";
+      const html = `<form id="generate">${refFormatBar(slot || ref || {}, effectiveRatio)}${cascadeNote}
+        ${refPromptField(draft)}
+        ${refPromptFooter(submitLabel)}</form>`;
       const heading = number ? `为槽位 ${number} · ${targetName} 生成图片` : `为「${targetName}」生成参考图`;
       showForm(dialog, heading, html, async fields => {
         const instruction = fields.get("instruction");
-        const vary = fields.get("vary") === "1";
+        const aspectRatio = fields.get("aspect_ratio") || effectiveRatio;
         drafts.set(key, instruction);
         dialog.close();
         if (refIndex >= 0 && syncNeeds && (downstream.length || missingUp.length || !number)) {
           const mode = hasImage ? "cascade" : "prereq";
           const fn = mode === "cascade" ? syncNeeds.startCascade : syncNeeds.startPrereq;
-          await fn([refIndex], {skipConfirm: true, vary, instructionOverride: {[refIndex]: instruction}});
+          await fn([refIndex], {
+            skipConfirm: true,
+            instructionOverride: {[refIndex]: instruction},
+            ratioOverride: {[refIndex]: aspectRatio}
+          });
           return;
         }
-        await replace(number, slot, () => ({script: ver || null, instruction, ...(vary ? {vary: true} : {})}), vary ? "正在换造型重抽…" : "正在生成参考图…", "running", refIndex);
+        await replace(number, slot, () => ({script: ver || null, instruction, aspect_ratio: aspectRatio}), "正在生成参考图…", "running", refIndex);
+      });
+      bindVaryPrompt(dialog.querySelector("form"), {
+        post, ver, target: slot || ref || {name: targetName}, originalDraft,
+        onChange: val => drafts.set(key, val)
       });
     }
   };
