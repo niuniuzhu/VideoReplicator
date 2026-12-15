@@ -1,4 +1,7 @@
-function formatClipTime(value) {
+import {$, narrowerThan, pad2, shotNumber, time} from "./ui.js";
+import {api, apiResponse} from "./http.js";
+import {badge, browserTasks, notice, source, state, syncBrowserTasks, withBrowserTask} from "./app.js";
+export function formatClipTime(value) {
   const centiseconds = Math.max(0, Math.round(Number(value) * 100));
   const minutes = Math.floor(centiseconds / 6000);
   const seconds = Math.floor(centiseconds / 100) % 60;
@@ -7,7 +10,7 @@ function formatClipTime(value) {
   return pad2(minutes) + ":" + pad2(seconds) + suffix;
 }
 const mediaVolumeKey = "vr-media-volume";
-let mediaVolume = {level:1, muted:false};
+export let mediaVolume = {level:1, muted:false};
 try {
   const saved = JSON.parse(localStorage.getItem(mediaVolumeKey));
   if (Number.isFinite(saved?.level) && saved.level > 0 && saved.level <= 1 && typeof saved.muted === "boolean")
@@ -19,7 +22,7 @@ function applyMediaVolume(track) {
   track.muted = mediaVolume.muted;
 }
 
-function saveMediaVolume(level, muted) {
+export function saveMediaVolume(level, muted) {
   mediaVolume = {level, muted};
   try { localStorage.setItem(mediaVolumeKey, JSON.stringify(mediaVolume)); } catch {}
   document.querySelectorAll("[data-managed-volume]").forEach(track => {
@@ -27,7 +30,7 @@ function saveMediaVolume(level, muted) {
   });
 }
 
-function attachTrackControls(media, start = 0, stop = Infinity) {
+export function attachTrackControls(media, start = 0, stop = Infinity) {
   const controls = $("mv-track-template").content.firstElementChild.cloneNode(true);
   const playTrack = controls.querySelector("[data-track-play]");
   const seekTrack = controls.querySelector("[data-track-seek]");
@@ -132,7 +135,7 @@ function attachTrackControls(media, start = 0, stop = Infinity) {
 attachTrackControls($("modal-video"));
 attachTrackControls($("detail-preview"));
 $("close-preview").onclick = () => $("preview-dialog").close();
-function showVideoPreview(title, url) {
+export function showVideoPreview(title, url) {
   $("preview-title").textContent = title;
   $("modal-video").src = url;
   $("preview-dialog").showModal();
@@ -160,16 +163,16 @@ function sequenceChoices(history) {
   });
 }
 
-function rememberedSequenceQuality(key) {
+export function rememberedSequenceQuality(key) {
   try { return JSON.parse(localStorage.getItem(key + ":quality")); } catch { return null; }
 }
 
-function sequenceMediaChoice(candidates, remembered) {
+export function sequenceMediaChoice(candidates, remembered) {
   return candidates.find(item => item.id === remembered?.id && item.preferred === remembered.preferred)
     || candidates.find(item => item.id === item.preferred) || candidates[0];
 }
 
-function showClipSequence(ids, initial, title = "分镜", histories = [], storageKey = "", inlineHost = null, shotUrl) {
+export function showClipSequence(ids, initial, title = "分镜", histories = [], storageKey = "", inlineHost = null, shotUrl) {
   if (!ids[initial]) return;
   const workspace = inlineHost?.closest(".mv-desk");
   const firstTile = workspace ? 0 : initial;
@@ -434,9 +437,8 @@ function showClipSequence(ids, initial, title = "分镜", histories = [], storag
       dialog.showModal();
     }
     try {
-      const response = await fetch("/api/videos/junction-preview", {method:"POST", signal:controller.signal,
-        headers:{"Content-Type":"application/json", "X-VideoReplicator":"1"}, body:JSON.stringify(mediaRange(i, i+1))});
-      if (!response.ok) throw Error((await response.json()).detail || "接点预览失败");
+      const response = await apiResponse("/videos/junction-preview", {method:"POST", signal:controller.signal, notify:false,
+        headers:{"Content-Type":"application/json"}, body:JSON.stringify(mediaRange(i, i+1))});
       const blob = await response.blob();
       if (controller.signal.aborted) return;
       status.textContent = "切点实际换帧间隔 " + Number(response.headers.get("X-Junction-Gap-Ms")).toFixed(2) + " 毫秒";
@@ -643,11 +645,10 @@ function showClipSequence(ids, initial, title = "分镜", histories = [], storag
     exportStatus.textContent = "";
     try {
       const blob = await withBrowserTask(exportKey(), async () => {
-        const response = await fetch("/api/videos/export-sequence", {
-          method:"POST", headers:{"Content-Type":"application/json", "X-VideoReplicator":"1"},
+        const response = await apiResponse("/videos/export-sequence", {
+          method:"POST", notify:false, headers:{"Content-Type":"application/json"},
           body:JSON.stringify(selected)
         });
-        if (!response.ok) throw Error((await response.json()).detail || "导出失败");
         return response.blob();
       });
       link.href = URL.createObjectURL(blob);

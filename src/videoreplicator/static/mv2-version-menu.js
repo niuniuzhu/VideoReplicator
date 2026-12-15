@@ -1,3 +1,6 @@
+import {$, esc, shotNumber} from "./ui.js";
+import {api} from "./http.js";
+import {badge, source, thumbnail} from "./app.js";
 // 拍摄 · switch a shot's version from the timeline. The "N 版" badge on a shot block (or a
 // right-click on the block) opens a menu of that shot's versions: picking one shows it in
 // the viewer, 设为成片 adopts it. The shot's [data-history] select stays the source of truth.

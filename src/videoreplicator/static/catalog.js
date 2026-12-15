@@ -1,4 +1,7 @@
-const AssetLibrary = (() => {
+import {$, delegateClicks, esc, readFileDataURL} from "./ui.js";
+import {api, sendJSON} from "./http.js";
+import {icon, names, notice, thumbnail} from "./app.js";
+export const AssetLibrary = (() => {
   const base = "/api/catalog";
   function refreshDeletedImages(paths) {
     for (const image of document.images) {
@@ -14,22 +17,10 @@ const AssetLibrary = (() => {
   changes.onmessage = (event) => {
     if (Array.isArray(event.data)) refreshDeletedImages(event.data);
   };
-  async function request(path = "", method = "GET", body) {
-    const r = await fetch(base + path, {
-      method,
-      cache: "no-store",
-      headers: { "Content-Type": "application/json", "X-VideoReplicator": "1" },
-      body: body === undefined ? undefined : JSON.stringify(body),
-    });
-    if (!r.ok) {
-      const error = await r.json().catch(() => ({}));
-      throw Error(
-        typeof error.detail === "string"
-          ? error.detail
-          : "请求失败，请重新选择",
-      );
-    }
-    return r.json();
+  function request(path = "", method = "GET", body) {
+    return body === undefined
+      ? api("/catalog" + path, {method, cache: "no-store", notify: false})
+      : sendJSON("/catalog" + path, body, method, {cache: "no-store", notify: false});
   }
   function dialog(title) {
     const el = document.createElement("dialog");

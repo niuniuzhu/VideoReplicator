@@ -1,3 +1,4 @@
+import {confirmDelete, source} from "./app.js";
 export function bindPromptDraft(review) {
   const prompt = review.querySelector("[data-run-prompt]");
   const discard = review.querySelector("[data-discard-draft]");

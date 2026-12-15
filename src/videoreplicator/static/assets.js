@@ -1,4 +1,7 @@
-const assetQuality = $("asset-quality");
+import {$, esc} from "./ui.js";
+import {api} from "./http.js";
+import {deletion, icon, isActiveJob, jobLogRow, names} from "./app.js";
+export const assetQuality = $("asset-quality");
 try {
   const saved = sessionStorage.getItem("vr-asset-quality");
   if (Array.from(assetQuality.options).some(option => option.value === saved)) assetQuality.value = saved;
@@ -7,13 +10,13 @@ assetQuality.onchange = () => {
   try { sessionStorage.setItem("vr-asset-quality", assetQuality.value); } catch {}
 };
 
-function viewName(view) { return view ? "视角 " + (view + 1) : "主视角"; }
-function viewKey(index, view) { return view ? index + ":" + view : String(index); }
-function viewImages(data, index, view) {
+export function viewName(view) { return view ? "视角 " + (view + 1) : "主视角"; }
+export function viewKey(index, view) { return view ? index + ":" + view : String(index); }
+export function viewImages(data, index, view) {
   return data.images.filter(im => im.asset_index === index && (im.view_index || 0) === view);
 }
 
-function renderAssetHistory(story, jobs) {
+export function renderAssetHistory(story, jobs) {
   const box = $("asset-history-list");
   const markup = jobs.map(job => {
     const asset = story.result.assets[job.request.asset_index];
@@ -37,7 +40,7 @@ function renderAssetHistory(story, jobs) {
   box.querySelectorAll("details").forEach(row => row.open = opened.has(row.dataset.attempt));
 }
 
-function renderSceneGroup(group, number, groups, jobs, data, disabled, view) {
+export function renderSceneGroup(group, number, groups, jobs, data, disabled, view) {
   const index = group.asset_index;
   const complete = group.images.length > 0 && group.images.length === group.view_count && group.images.every(Boolean);
   const chosen = data.selected_scene_groups[index] === group.id;
@@ -99,7 +102,7 @@ function renderAssetCard(asset, index, data, attempts) {
       <span>查看候选图（${images.length}）${cover.id === data.selected_images[index] ? "<small>✓ 已选用</small>" : ""}</span></button>` : ""}</div></article>`;
 }
 
-function renderAssetCards(story, data, attempts) {
+export function renderAssetCards(story, data, attempts) {
   const types = {character: "角色", scene: "场景", prop: "道具"};
   const cards = story.result.assets.map((asset, index) => ({asset, index}));
   const sections = Object.entries(types).map(([kind, label]) => {

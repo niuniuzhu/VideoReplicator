@@ -1,3 +1,6 @@
+import {$, clock, delegateClicks, esc, pad2, readFileDataURL, shotNumber, time} from "./ui.js";
+import {apiResponse, post} from "./http.js";
+import {action, badge, confirmDelete, empty, icon, names, notice, route, stamp, state} from "./app.js";
 import {renderDirections} from "./mv2-directions.js";
 import {renderLyrics} from "./mv2-lyrics.js";
 import {bind, emptyStep, holdPage, submit} from "./mv2-forms.js";
@@ -120,21 +123,16 @@ document.addEventListener("mv2-leave-workspace", () => {
 });
 // Seven fixed steps work on the project's one working copy (see mv2-line.js).
 const steps = Object.fromEntries(Object.entries(stepOf).map(([route, step]) => [route, stepName[step]]));
-async function api(path,body,method = body === undefined ? "GET" : "POST") {
-  const response = await fetch("/api/mv2/" + path, method === "GET" ? {} : {
-    method, headers:{"Content-Type":"application/json","X-VideoReplicator":"1"}, body:JSON.stringify(body)
+// The desk's calls: paths under /api/mv2, a JSON body for writes. Errors, the busy signal (409)
+// and the local-only header come from http.js; desk writes do not notify the library's tabs.
+async function api(path, body, method = body === undefined ? "GET" : "POST") {
+  const response = await apiResponse("/mv2/" + path, method === "GET" ? {} : {
+    method, notify: false, headers: {"Content-Type": "application/json"}, body: JSON.stringify(body),
   });
-  if (!response.ok) {
-    const body = await response.json().catch(()=>({}));
-    const error = Error(typeof body.detail === "string" ? body.detail : "请求失败，请检查输入并重试");
-    error.status = response.status;
-    // A project held by a long operation: the strip under the project head shows what is running.
-    if (response.status === 409) dispatchEvent(new Event("vr-project-busy"));
-    throw error;
-  }
   const result = await response.json();
-  // Long model operations (歌曲分析, 写剧本, 切分镜, 生成参考图) are queued as background jobs: the call
-  // resolves with the changed project once the job is done, as the request itself used to.
+  // Long model operations (歌曲分析, 写剧本, 切分镜, 生成参考图) are queued as background jobs (202):
+  // the call resolves with the changed project once the job is done, as the request itself used to.
+  // The status reads that follow are plain 200 replies.
   return response.status === 202 && result.operation ? operationResult(path, result) : result;
 }
 async function operationResult(path, job) {

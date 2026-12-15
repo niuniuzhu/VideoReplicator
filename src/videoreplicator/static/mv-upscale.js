@@ -1,3 +1,7 @@
+import {shotNumber, time} from "./ui.js";
+import {api, post} from "./http.js";
+import {choose, icon, notice, source} from "./app.js";
+import {rememberedSequenceQuality, sequenceMediaChoice} from "./media-player.js";
 // Preview quality is local to the player. Sequence quality is saved on the original take.
 export function bindUpscale(card, video, {path, refresh, sequenceKey}) {
   const history = card.querySelector("[data-history]");

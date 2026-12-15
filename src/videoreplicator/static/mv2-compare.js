@@ -1,3 +1,5 @@
+import {$, time} from "./ui.js";
+import {api} from "./http.js";
 // 拍摄 · compare every take of a shot at once. The take in the viewer stays first; each
 // other version gets a cell beside it. All cells follow the transport's playhead, so
 // they play the same moment; the sound comes from the cell under the pointer.

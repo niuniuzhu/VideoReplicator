@@ -1,3 +1,6 @@
+import {$, esc} from "./ui.js";
+import {post} from "./http.js";
+import {state} from "./app.js";
 import {img, link, selectedImageCaption, submit, versionSelect} from "./mv2-forms.js";
 import {missingReferenceIndices, scriptSlots} from "./mv2-script.js";
 

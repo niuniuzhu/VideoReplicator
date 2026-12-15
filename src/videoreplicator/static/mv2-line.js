@@ -1,3 +1,6 @@
+import {$, esc, time} from "./ui.js";
+import {api} from "./http.js";
+import {names, route, state} from "./app.js";
 // A project is one MV with one working copy: 歌曲 → 方案 → 剧本 → 参考图 → 分镜 → 拍摄 → 成片.
 // Earlier scripts and shot lists stay in each step's 历史; trying a different
 // idea means copying the project. The working copy is the project's saved line.
@@ -120,9 +123,7 @@ export function historyItems(kind, p, tree, line, url, route) {
 
 // Shot progress of a shot list comes from its video jobs.
 export async function readProgress(pid, n) {
-  const response = await fetch(`/api/mv/records/mv2_${pid}/versions/${n}/videos`, {cache: "no-store"});
-  if (!response.ok) throw Error("读取视频进度失败");
-  const jobs = await response.json();
+  const jobs = await api(`/mv/records/mv2_${pid}/versions/${n}/videos`, {cache: "no-store"});
   const list = Array.isArray(jobs) ? jobs : jobs.jobs || [];
   const done = new Set(), failed = new Set(), running = new Set(), used = new Map();
   for (const job of list) {

@@ -1,5 +1,12 @@
+import {$, delegateClicks, esc} from "./ui.js";
+import {AssetLibrary} from "./catalog.js";
+import {api, post} from "./http.js";
+import {action, callsHref, choose, confirmDelete, copyPrompt, date, detailTab, empty, icon, isActiveJob, jobLogRow, names, notice, renderCalls, source, stamp, state, story, syncVideoSteps} from "./app.js";
+import {showClipSequence, showVideoPreview} from "./media-player.js";
+import {assetQuality, renderAssetCards, renderAssetHistory, renderSceneGroup, viewImages, viewKey, viewName} from "./assets.js";
+import {closeCandidateEdit, openCandidateEdit, resetCandidateEdit, syncCandidateEdit} from "./candidate-edit.js";
 // Each generated version belongs to one immutable analysis result.
-const rewrite = {
+export const rewrite = {
   analysis: null,
   runs: [],
   selected: null,
@@ -14,7 +21,7 @@ const rewrite = {
   pendingStory: null,
   storyJob: null,
 };
-function rewriteError(message) {
+export function rewriteError(message) {
   $("rewrite-error").textContent = message;
   $("rewrite-error").hidden = !message;
 }
@@ -38,7 +45,7 @@ $("rewrite-duration").oninput = (event) => {
   input.dataset.valid = input.value;
   saveRewriteDraft();
 };
-function setRewriteAnalysis(analysis) {
+export function setRewriteAnalysis(analysis) {
   if ((analysis?.id || null) === (rewrite.analysis?.id || null)) return;
   leaveAssetPage();
   saveRewriteDraft();
@@ -118,7 +125,7 @@ function updateRewriteButtons() {
 
 
 // The address of a view of this video: the analysis (result), its calls, or a story step.
-function videoLocation(tab = state.detailTab, storyTab = rewrite.tab) {
+export function videoLocation(tab = state.detailTab, storyTab = rewrite.tab) {
   if (!state.video) return "";
   const params = new URLSearchParams(state.round ? {round: state.round.id} : {});
   if (tab === "calls") params.set("view", "calls");
@@ -131,19 +138,19 @@ function videoLocation(tab = state.detailTab, storyTab = rewrite.tab) {
   return "#video/" + state.video.id + (params.size ? "?" + params : "");
 }
 // In-page changes (a story or board picked) update the address in place.
-function saveStoryLocation() {
+export function saveStoryLocation() {
   if (state.view !== "detail") return;
   const nextHash = videoLocation();
   if (nextHash && location.hash !== nextHash) history.replaceState(null, "", nextHash);
 }
 // Moving between steps adds a history entry, so Back returns to the previous step.
-function openVideoView(tab, storyTab) {
+export function openVideoView(tab, storyTab) {
   const nextHash = videoLocation(tab, storyTab || rewrite.tab);
   if (nextHash && location.hash !== nextHash) history.pushState(null, "", nextHash);
   if (tab !== state.detailTab) detailTab(tab);
   if (tab === "storyboard" && storyTab) showStoryTab(storyTab);
 }
-function showStoryTab(tab, fromPoll = false) {
+export function showStoryTab(tab, fromPoll = false) {
   if (!fromPoll && tab !== "text") $("rewrite-brief").open = false;
   if (rewrite.tab === "assets" && tab !== "assets") leaveAssetPage();
   rewrite.tab = tab;
@@ -178,7 +185,7 @@ function renderTasks(box, jobs, label) {
 }
 // Track only attempts submitted during this visit. The server owns the full history.
 let assetAttempts = new Map();
-function leaveAssetPage() {
+export function leaveAssetPage() {
   if (candidateDialog.open) candidateDialog.close();
   if (sceneDialog.open) sceneDialog.close();
   assetAttempts = new Map();
@@ -189,8 +196,8 @@ function leaveAssetPage() {
     row.nextElementSibling.hidden = false;
   });
 }
-let assetData;
-const candidateDialog = $("candidate-dialog");
+export let assetData;
+export const candidateDialog = $("candidate-dialog");
 const sceneDialog = $("scene-dialog");
 function renderSceneViewer() {
   const index = Number(sceneDialog.dataset.index);
@@ -209,12 +216,14 @@ function renderSceneViewer() {
 }
 $("scene-view").onchange = renderSceneViewer;
 $("scene-close").onclick = () => sceneDialog.close();
-let galleryIndex = 0;
+export let galleryIndex = 0;
 let galleryView = 0;
-let galleryGroup = "";
+export let galleryGroup = "";
+// Another module cannot assign an imported binding: the candidate editor sets the group through this.
+export function setGalleryGroup(group) { galleryGroup = group; }
 let pinnedImages = {};
 let gallerySequence = [];
-let originalId = "";
+export let originalId = "";
 let candidateGridScroll = 0;
 
 function pickButton(image, chosen) {
@@ -227,7 +236,7 @@ function setCandidateMarkup(element, markup) {
   element.dataset.markup = markup;
   if (focusedId) element.querySelector(`[data-pick="${CSS.escape(focusedId)}"]`)?.focus({preventScroll:true});
 }
-function renderCandidates() {
+export function renderCandidates() {
   if (syncCandidateEdit()) return;
   const images = viewImages(assetData, galleryIndex, galleryView);
   if (!images.length) { candidateDialog.close(); return; }
@@ -291,7 +300,7 @@ function renderCandidates() {
     <button class="icon-button danger" data-delete-image="${esc(image.id)}" data-label="${esc(full.alt)}" aria-label="删除此图" title="删除此图" ${chosen ? "data-selected" : ""} ${reason ? "disabled" : ""}>${icon("trash")}</button>
     ${reason ? `<small class="muted" id="in-use-${esc(image.id)}">${esc(reason)}</small>` : ""}</details>`);
 }
-function showOriginal(id) {
+export function showOriginal(id) {
   originalId = id;
   $("candidate-canvas").classList.remove("actual-size");
   $("candidate-zoom").setAttribute("aria-pressed","false");
@@ -474,7 +483,7 @@ function setOptions(picker, markup, value) {
   if (value) picker.value = value; else picker.selectedIndex = 0;
   picker.disabled = !value;
 }
-async function refreshStoryboards(fromPoll = false) {
+export async function refreshStoryboards(fromPoll = false) {
   const analysis = rewrite.analysis;
   if (!analysis) return;
   const serial = ++rewrite.refresh;
@@ -718,17 +727,6 @@ function renderStoryboard(record, story) {
       ),
   });
 }
-async function copyPrompt(text, message) {
-  try {
-    await navigator.clipboard.writeText(text);
-    notice(message);
-  } catch {
-    $("copy-text").value = text;
-    $("copy-dialog").showModal();
-    $("copy-text").focus();
-    $("copy-text").select();
-  }
-}
 $("close-copy").onclick = () => $("copy-dialog").close();
 $("rewrite-form").onsubmit = async (event) => {
   event.preventDefault();
@@ -786,7 +784,7 @@ $("generate-storyboard").onclick = async () => {
     updateRewriteButtons();
   }
 };
-async function refreshRewriteCalls() {
+export async function refreshRewriteCalls() {
   const id = rewrite.callJob;
   if (!id) return;
   const data = await api("/calls?job_id=" + id + "&page_size=100");
@@ -795,3 +793,10 @@ async function refreshRewriteCalls() {
 $("rewrite-call-details").ontoggle = () => {
   if ($("rewrite-call-details").open) action(null, refreshRewriteCalls);
 };
+
+// What the library core (app.js) calls on the video detail; assetData is read when asked.
+Object.defineProperties(story, Object.getOwnPropertyDescriptors({
+  get assetData() { return assetData; },
+  rewrite, leaveAssetPage, openVideoView, refreshRewriteCalls, refreshStoryboards, saveStoryLocation,
+  setRewriteAnalysis, showStoryTab, videoLocation,
+}));

@@ -1,3 +1,7 @@
+import {$, shotNumber} from "./ui.js";
+import {AssetLibrary} from "./catalog.js";
+import {api, apiResponse} from "./http.js";
+import {icon, notice} from "./app.js";
 import {asDataURL} from "./mv-editor.js";
 
 export function openBoardImage(board, path, applySnapshot, returnFocus, {index, sharedSlot, afterShared} = {}) {
@@ -107,8 +111,7 @@ export function openBoardImage(board, path, applySnapshot, returnFocus, {index, 
     error.hidden = true;
     try {
       if(upload.catalog){
-        const response=await fetch("/api/catalog/"+upload.catalog+"/image",{cache:"no-store"});
-        if(!response.ok)throw Error("缺失资产，请重新选图");
+        const response=await apiResponse("/catalog/"+upload.catalog+"/image",{cache:"no-store"}).catch(()=>{throw Error("缺失资产，请重新选图");});
         upload.data=await asDataURL(await response.blob());
       }
       if(single){

@@ -1,3 +1,5 @@
+import {$, time} from "./ui.js";
+import {state} from "./app.js";
 // 拍摄 · what the timeline and the inspector say about each shot's take, beyond its status:
 // - fit: the previewed take is shorter than the shot (its last frame holds) or longer
 //   (its end is cut), as the export does;

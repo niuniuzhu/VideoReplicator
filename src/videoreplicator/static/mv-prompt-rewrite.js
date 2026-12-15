@@ -1,3 +1,4 @@
+import {source} from "./app.js";
 export function bindRewriteSession(card, board, index, {review, select, clipPath, tasks, promptDraft, picker, references, versions, history, syncEditor}) {
   const clip = board.clips[index];
   const prompt = review.querySelector("[data-run-prompt]");

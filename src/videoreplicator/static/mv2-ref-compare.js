@@ -1,3 +1,6 @@
+import {$, esc} from "./ui.js";
+import {api} from "./http.js";
+import {icon, stamp} from "./app.js";
 /**
  * Lightweight Before/After curtain & side-by-side compare modal for reference slot history.
  * Right side is always the active image; left side switches across historical versions.

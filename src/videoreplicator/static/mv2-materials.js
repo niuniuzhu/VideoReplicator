@@ -1,3 +1,6 @@
+import {$, esc, readFileDataURL, shotNumber, time} from "./ui.js";
+import {api, sendJSON} from "./http.js";
+import {badge, icon, names, notice} from "./app.js";
 import {link} from "./mv2-forms.js";
 import {scriptSlots} from "./mv2-script.js";
 
@@ -205,11 +208,9 @@ export function mountMaterials(desk, p, board, v, snapshot, {url}, signal) {
     try {
       const blob = await (await fetch(viewing.url)).blob();
       const affected = clips.flatMap((clip, i) => clip.image_overrides?.[n] || clip.excluded_images?.includes(n) ? [] : [i]);
-      const response = await fetch("/api" + api.path + "/images/" + n, {method: "PUT",
-        headers: {"Content-Type": "application/json", "X-VideoReplicator": "1"},
-        body: JSON.stringify({data: await readFileDataURL(blob), name: viewing.name, expected_url: images[n - 1].url, expected_shots: affected})});
-      if (!response.ok) throw Error((await response.json().catch(() => ({}))).detail || "恢复失败");
-      api.apply(await response.json());
+      api.apply(await sendJSON(api.path + "/images/" + n,
+        {data: await readFileDataURL(blob), name: viewing.name, expected_url: images[n - 1].url, expected_shots: affected},
+        "PUT", {notify: false}));
       notice("已恢复图 " + n + " 的共用图");
     } catch (error) {
       status.textContent = error.message;

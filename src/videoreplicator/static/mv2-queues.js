@@ -1,3 +1,6 @@
+import {$, clock, shotNumber} from "./ui.js";
+import {api} from "./http.js";
+import {badge, confirmDelete} from "./app.js";
 import {readBatchProgress} from "./mv-batch.js";
 import {cutName} from "./mv2-forms.js";
 // Queue badges belong to the project page, under its head on every step. workingVersion is the
@@ -7,7 +10,7 @@ export function mountQueues(nav, project, workingVersion, {url, current, reload,
   const element = document.createElement("div");
   element.className = "studio-queues v2-tools";
   nav.after(element);
-  const path = "/api/mv/records/mv2_" + project.id;
+  const path = "/mv/records/mv2_" + project.id;
   const timers = new Map();
   const pending = new Map();
   const controller = new AbortController();
@@ -50,13 +53,17 @@ export function mountQueues(nav, project, workingVersion, {url, current, reload,
 
   async function read(version) {
     if (!current()) return;
-    const response = fetch(path + "/versions/" + version + "/batch", request);
+    const response = api(path + "/versions/" + version + "/batch", request);
     pending.set(version, response);
     try {
-      const result = await response;
-      if (result.status === 404) return;
-      if (!result.ok) throw Error("读取队列失败");
-      const data = await readBatchProgress(await result.json(),request);
+      let result;
+      try {
+        result = await response;
+      } catch (error) {
+        if (error.status === 404) return;
+        throw error;
+      }
+      const data = await readBatchProgress(result,request);
       if (pending.get(version) === response) show(version, data);
     } catch {
       if (current() && pending.get(version) === response)
@@ -70,9 +77,9 @@ export function mountQueues(nav, project, workingVersion, {url, current, reload,
     let versions = project.open_batch_versions;
     if (!versions) {
       // Older project responses and slot mutations may omit the queue index.
-      const record = await fetch(path, request);
-      if (!record.ok) return;
-      versions = (await record.json()).versions.map(row => row.number);
+      const record = await api(path, request).catch(() => null);
+      if (!record) return;
+      versions = record.versions.map(row => row.number);
     }
     for (const version of versions) void read(version);
   }
@@ -129,9 +136,7 @@ export function mountQueues(nav, project, workingVersion, {url, current, reload,
     clearTimeout(runTimer);
     if (!current()) return;
     try {
-      const response = await fetch("/api/mv2/projects/" + project.id + "/running", request);
-      if (!response.ok) throw Error();
-      setRunning((await response.json()).running);
+      setRunning((await api("/mv2/projects/" + project.id + "/running", request)).running);
     } catch {
       if (current() && running) runTimer = setTimeout(pollRunning, 6000);
     }

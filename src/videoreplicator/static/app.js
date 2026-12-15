@@ -1,7 +1,15 @@
-const isActiveJob = (job) => ["queued", "running"].includes(job.status);
+import {api, notifyWorkspace, post, workspaceChannel} from "./http.js";
+import {$, clock, delegateClicks, esc, replaceMarkup, shotNumber, time} from "./ui.js";
+import {AssetLibrary} from "./catalog.js";
+import {showVideoPreview} from "./media-player.js";
+// The video detail's story chain (storyboard.js with assets.js and candidate-edit.js) loads apart
+// from this core, so a broken story script cannot stop the library: main.js imports it after the
+// core and it fills this object; until then, story pages wait for it.
+export const story = {};
+export const isActiveJob = (job) => ["queued", "running"].includes(job.status);
 
-const icon = (name) => `<svg aria-hidden="true"><use href="#i-${name}"/></svg>`;
-const date = (v, detailed = false) =>
+export const icon = (name) => `<svg aria-hidden="true"><use href="#i-${name}"/></svg>`;
+export const date = (v, detailed = false) =>
   new Date(v).toLocaleString("zh-CN", {
     year: detailed ? "numeric" : undefined,
     month: "2-digit",
@@ -10,7 +18,7 @@ const date = (v, detailed = false) =>
     minute: "2-digit",
     second: detailed ? "2-digit" : undefined,
   });
-const names = {
+export const names = {
   not_started: "待分析",
   queued: "排队中",
   running: "进行中",
@@ -20,12 +28,12 @@ const names = {
   cancelled: "已取消",
 };
 const roles = { vision: "视觉分析", asr: "语音识别", rewrite: "故事与分镜", image: "资产生图", video: "视频生成", gemini: "听感分析" };
-const badge = (s) =>
+export const badge = (s) =>
   `<span class="badge ${esc(s)}">${esc(names[s] || s)}</span>`;
-function callsHref(scope, id) {
+export function callsHref(scope, id) {
   return "#calls?" + new URLSearchParams({[scope]: id});
 }
-function jobLogRow(job, message, actions = "", expandable = false) {
+export function jobLogRow(job, message, actions = "", expandable = false) {
   const error = job.error ? `<div class="job-log-error">${esc(job.error)}</div>` : "";
   actions += ` <a href="${esc(callsHref("job_id", job.id))}">查看调用</a>`;
   const controls = actions ? `<div class="job-log-actions">${actions}</div>` : "";
@@ -35,9 +43,9 @@ function jobLogRow(job, message, actions = "", expandable = false) {
   return `<li class="job-log-row"><time datetime="${esc(job.created_at)}">${date(job.created_at)}</time>
     ${badge(job.status)}<div class="job-log-message">${content}</div>${expandable && error ? "" : controls}</li>`;
 }
-const empty = (title, body, symbol = "video") =>
+export const empty = (title, body, symbol = "video") =>
   `<div class="empty">${icon(symbol)}<h3>${esc(title)}</h3><p>${esc(body)}</p></div>`;
-const state = {
+export const state = {
   source: "file",
   file: null,
   view: "library",
@@ -58,7 +66,7 @@ try {
   state.importJob = localStorage.getItem("vr-import-job");
 } catch {}
 const noticeBox = $("notice");
-let noticeTimer;
+export let noticeTimer;
 function hideNotice() {
   clearTimeout(noticeTimer);
   noticeBox.hidden = true;
@@ -67,7 +75,7 @@ function hideNotice() {
 }
 // Errors stay until closed (role=alert, read out at once) and can carry one action: a retry passed by
 // the caller, or 刷新 for a "please refresh" message. Other notices fade after four seconds.
-function notice(text, error = false, action = null) {
+export function notice(text, error = false, action = null) {
   clearTimeout(noticeTimer);
   if (error && !action && /刷新/.test(text)) action = {label: "刷新页面", run: () => location.reload()};
   const dialogs = [...document.querySelectorAll("dialog:modal")].filter((d) => !d.classList.contains("v2-ref-compare-dialog"));
@@ -89,8 +97,6 @@ function notice(text, error = false, action = null) {
   if (actionButton) actionButton.onclick = () => { hideNotice(); action.run(); };
   if (!error) noticeTimer = setTimeout(hideNotice, 4000);
 }
-const workspaceChannel = typeof BroadcastChannel === "function" ? new BroadcastChannel("vr-workspace") : null;
-const notifyWorkspace = path => workspaceChannel?.postMessage(path);
 
 // Clicking outside any open <dialog> closes it (requires both pointerdown and click outside its box
 // so dragging text inside a textarea and releasing outside will not accidentally dismiss the modal).
@@ -114,9 +120,9 @@ document.addEventListener("click", event => {
 
 // Browser locks cover preparation/upload time before a server job exists.
 const taskLockPrefix = "videoreplicator:";
-let browserTasks = new Set();
+export let browserTasks = new Set();
 let lockRead = 0;
-async function syncBrowserTasks() {
+export async function syncBrowserTasks() {
   if (!navigator.locks) return;
   const read = ++lockRead;
   const locks = await navigator.locks.query();
@@ -125,7 +131,7 @@ async function syncBrowserTasks() {
     .map(lock => lock.name.slice(taskLockPrefix.length)));
   document.dispatchEvent(new Event("vr-task-state"));
 }
-async function withBrowserTask(key, fn) {
+export async function withBrowserTask(key, fn) {
   if (!navigator.locks) return fn();
   try {
     return await navigator.locks.request(taskLockPrefix + key, {ifAvailable:true}, async lock => {
@@ -139,41 +145,7 @@ async function withBrowserTask(key, fn) {
   }
 }
 
-async function api(path, options = {}) {
-  const r = await fetch("/api" + path, {
-    ...options,
-    headers: { "X-VideoReplicator": "1", ...options.headers },
-  });
-  let body;
-  try {
-    body = await r.json();
-  } catch {
-    throw new Error(
-      r.status >= 500
-        ? `服务内部错误（HTTP ${r.status}），请检查本地服务日志。`
-        : "服务返回了无法读取的结果，请检查本地服务。",
-    );
-  }
-  if (!r.ok) {
-    const error = new Error(
-      typeof body.detail === "string"
-        ? body.detail
-        : JSON.stringify(body.detail),
-    );
-    error.status = r.status;
-    error.callTrace = r.headers.get("X-Call-Trace");
-    throw error;
-  }
-  if (options.method && options.method !== "GET") notifyWorkspace(path);
-  return body;
-}
-const post = (path, body = {}) =>
-  api(path, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
-async function action(button, fn) {
+export async function action(button, fn) {
   if (button) {
     button.disabled = true;
     button.setAttribute("aria-busy", "true");
@@ -195,7 +167,7 @@ function clearImportError() {
   $("dropzone").removeAttribute("aria-invalid");
 }
 $("video-url").oninput = clearImportError;
-function source(mode) {
+export function source(mode) {
   state.source = mode;
   $("file-panel").hidden = mode !== "file";
   $("url-panel").hidden = mode !== "url";
@@ -206,7 +178,7 @@ function source(mode) {
 }
 $("source-file").onclick = () => source("file");
 $("source-url").onclick = () => source("url");
-function choose(file) {
+export function choose(file) {
   if (!file) return;
   state.file = file;
   $("file-title").textContent = file.name;
@@ -382,7 +354,7 @@ $("view-grid").onclick = () => setLayout("grid");
 $("videos").addEventListener("error", event => {
   if (event.target.matches(".thumbnail img")) event.target.hidden = true;
 }, true);
-function thumbnail(v) {
+export function thumbnail(v) {
   return `<button class="thumbnail" data-preview="${esc(v.id)}" aria-label="预览 ${esc(v.name)}"><img src="/api/videos/${esc(v.id)}/cover" alt="" loading="lazy"><span class="play">${icon("eye")}</span></button>`;
 }
 function analysisAction(v) {
@@ -574,7 +546,7 @@ function viewForHash(hash, videoId) {
 
 // The sidebar collapses to an icon rail inside project workspaces unless the
 // user pinned it open or closed.
-const shell = $("app-shell");
+export const shell = $("app-shell");
 let railPreference = null;
 try { railPreference = { "1": true, "0": false }[localStorage.getItem("vr-rail")] ?? null; } catch {}
 function applyRail(inWorkspace) {
@@ -591,7 +563,19 @@ $("rail-toggle").onclick = () => {
   applyRail(railPreference);
 };
 
-async function route() {
+export async function copyPrompt(text, message) {
+  try {
+    await navigator.clipboard.writeText(text);
+    notice(message);
+  } catch {
+    $("copy-text").value = text;
+    $("copy-dialog").showModal();
+    $("copy-text").focus();
+    $("copy-text").select();
+  }
+}
+
+export async function route() {
   // The old MV workspace is gone; its links open the director desk. A director-desk record
   // (mv2_<project>) goes to its 拍摄 step; an old-style record can no longer be opened.
   const oldMV = location.hash.match(/^#mv(?:\/([^?]*))?(?:\?(.*))?$/);
@@ -609,10 +593,10 @@ async function route() {
   if (videoId && state.view === "detail" && state.video?.id === videoId && $("detail-loading").hidden) {
     const params = new URLSearchParams(hash.split("?")[1]);
     const view = params.get("view"), tab = params.get("tab");
-    const sameStory = !params.get("story") || params.get("story") === rewrite.storyId;
+    const sameStory = !params.get("story") || params.get("story") === story.rewrite.storyId;
     if (params.get("round") === state.round?.id && sameStory) {
       detailTab(view === "stories" ? "storyboard" : view === "calls" ? "calls" : "result");
-      if (view === "stories" && ["text", "assets", "boards"].includes(tab) && rewrite.story) showStoryTab(tab);
+      if (view === "stories" && ["text", "assets", "boards"].includes(tab) && story.rewrite.story) story.showStoryTab(tab);
       return;
     }
   }
@@ -658,7 +642,7 @@ async function route() {
   }
   if (state.view !== "detail") $("detail-preview").pause();
   try {
-    if (leavingDetail && typeof setRewriteAnalysis === "function") setRewriteAnalysis(null);
+    if (leavingDetail && typeof story.setRewriteAnalysis === "function") story.setRewriteAnalysis(null);
     if (state.view === "library") await refreshLibrary();
     else if (state.view === "catalog") await AssetLibrary.page();
     else if (state.view === "mv2") await (await import("/static/mv2.js")).open(hash);
@@ -742,13 +726,13 @@ async function refreshRounds(preferred) {
 $("round-select").onchange = () => {
   const id = $("round-select").value;
   state.round = { id };
-  setRewriteAnalysis(null);
+  story.setRewriteAnalysis(null);
   action(null, () => selectRound(id));
 };
 async function selectRound(id) {
   if (!id) {
     state.round = null;
-    setRewriteAnalysis(null);
+    story.setRewriteAnalysis(null);
     $("round-state").innerHTML =
       '<p class="muted">点击“开始分析”，创建第一轮分析。</p>';
     $("continue-round").hidden = true;
@@ -771,7 +755,7 @@ async function selectRound(id) {
   if (version !== state.version) return;
   if ($("round-select").value !== id || state.view !== "detail") return;
   state.round = r;
-  setRewriteAnalysis(r.status === "succeeded" ? r.analysis : null);
+  story.setRewriteAnalysis(r.status === "succeeded" ? r.analysis : null);
   const active = isActiveJob(r);
   $("continue-round").hidden = !["failed", "interrupted"].includes(r.status);
   $("continue-round").disabled = state.rounds.some((x) => isActiveJob(x));
@@ -792,7 +776,7 @@ async function selectRound(id) {
   }
   if (state.detailTab === "calls") await refreshRoundCalls();
 }
-const stamp = (v) =>
+export const stamp = (v) =>
   `${Math.floor(v / 60)}:${(v % 60).toFixed(2).padStart(5, "0")}`;
 function analysisShot(shot, index) {
   const visibleText = shot.visible_text ? `<dt>画面文字</dt><dd>${esc(shot.visible_text)}</dd>` : "";
@@ -814,7 +798,7 @@ $("analysis-result").addEventListener("error", event => {
 }, true);
 function renderAnalysis(analysis) {
   if (!analysis) {
-    setRewriteAnalysis(null);
+    story.setRewriteAnalysis(null);
     $("analysis-result").innerHTML = empty(
       "本轮还没有完整结果",
       state.round?.status === "failed"
@@ -851,7 +835,7 @@ function renderAnalysis(analysis) {
     ${uncertainties ? `<aside class="uncertainties"><h3>分析不确定项</h3><ul>${uncertainties}</ul></aside>` : ""}`;
   delegateClicks($("analysis-result"), {
     "#use-analysis": () => {
-      openVideoView("storyboard", "text");
+      story.openVideoView("storyboard", "text");
       $("rewrite-brief").open = true;
       $("rewrite-instruction").focus();
     },
@@ -915,12 +899,12 @@ $("toggle-overview").onclick = () => {
   button.setAttribute("aria-expanded", String(button.getAttribute("aria-expanded") !== "true"));
   updateOverviewLabel();
 };
-function detailTab(tab) {
+export function detailTab(tab) {
   $("detail-view").classList.toggle("compact-overview", tab === "storyboard");
   updateOverviewLabel();
-  if (state.detailTab === "storyboard" && tab !== "storyboard") leaveAssetPage();
+  if (state.detailTab === "storyboard" && tab !== "storyboard") story.leaveAssetPage();
   state.detailTab = tab;
-  saveStoryLocation();
+  story.saveStoryLocation();
   document.title =
     (tab === "storyboard"
       ? "改写故事"
@@ -932,25 +916,25 @@ function detailTab(tab) {
   $("storyboard-panel").hidden = tab !== "storyboard";
   $("tab-round-calls").setAttribute("aria-pressed", tab === "calls");
   if (tab === "calls") action(null, refreshRoundCalls);
-  if (tab === "storyboard") action(null, refreshStoryboards);
+  if (tab === "storyboard") action(null, story.refreshStoryboards);
   syncVideoSteps();
 }
 // The header stepper maps the four production steps onto the analysis view
 // and the story workspace tabs (text / assets / boards).
 function currentVideoStep() {
-  return state.detailTab === "storyboard" ? (typeof rewrite === "object" && rewrite.tab) || "text" : "analysis";
+  return state.detailTab === "storyboard" ? (typeof story.rewrite === "object" && story.rewrite.tab) || "text" : "analysis";
 }
-function syncVideoSteps() {
+export function syncVideoSteps() {
   const current = currentVideoStep();
   const order = ["analysis", "text", "assets", "boards"];
-  const story = typeof rewrite === "object" && rewrite.story;
-  const workspace = story && rewrite.renderedStory === story.id && assetData;
-  const assets = story?.result?.assets || [];
+  const openStory = typeof story.rewrite === "object" && story.rewrite.story;
+  const workspace = openStory && story.rewrite.renderedStory === openStory.id && story.assetData;
+  const assets = openStory?.result?.assets || [];
   const ready = workspace ? assets.filter((asset, index) => asset.kind === "scene"
     ? workspace.selected_scene_groups[index] : workspace.selected_images[index]).length : 0;
-  const board = workspace && (workspace.boards.find(b => b.id === rewrite.selected) || workspace.boards[0]);
+  const board = workspace && (workspace.boards.find(b => b.id === story.rewrite.selected) || workspace.boards[0]);
   const clips = board ? new Set(workspace.video_jobs.filter(j => j.status === "succeeded" && j.request.storyboard_id === board.id).map(j => j.request.clip_index)).size : 0;
-  const done = {analysis: state.round?.status === "succeeded", text: !!story, assets: !!workspace && assets.length > 0 && ready === assets.length,
+  const done = {analysis: state.round?.status === "succeeded", text: !!openStory, assets: !!workspace && assets.length > 0 && ready === assets.length,
     boards: board && board.clip_count > 0 && clips >= board.clip_count};
   // Same step bar as the MV desk: a mark (number, check or lock) and a status line under the name.
   const subs = {analysis: state.round ? (done.analysis ? "已完成" : "进行中或未完成") : "未分析",
@@ -962,10 +946,10 @@ function syncVideoSteps() {
     const step = link.dataset.videoStep;
     link.querySelector(".studio-step-text small").textContent = subs[step];
     // Real addresses, so a step can open in a new tab and Back/Forward move between steps.
-    const target = step === "analysis" ? videoLocation("result") : videoLocation("storyboard", step);
+    const target = step === "analysis" ? story.videoLocation("result") : story.videoLocation("storyboard", step);
     if (target) link.href = target; else link.removeAttribute("href");
     // 资产 and 分镜成片 work on a story; without one they say so instead of opening an empty page.
-    const waiting = !story && (step === "assets" || step === "boards");
+    const waiting = !openStory && (step === "assets" || step === "boards");
     link.toggleAttribute("aria-disabled", waiting);
     link.title = waiting ? "先在「故事」生成一版故事" : "";
     if (step === current) link.setAttribute("aria-current", "page"); else link.removeAttribute("aria-current");
@@ -979,15 +963,15 @@ document.querySelector(".video-steps").addEventListener("click", event => {
   if (!link || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
   event.preventDefault();
   const step = link.dataset.videoStep;
-  if (step === "analysis") return openVideoView("result");
+  if (step === "analysis") return story.openVideoView("result");
   if (link.hasAttribute("aria-disabled")) {
     notice("先生成一版故事，才能准备资产和分镜。");
-    return openVideoView("storyboard", "text");
+    return story.openVideoView("storyboard", "text");
   }
-  openVideoView("storyboard", step);
+  story.openVideoView("storyboard", step);
   syncVideoSteps();
 });
-$("tab-round-calls").onclick = () => openVideoView(state.detailTab === "calls" ? "result" : "calls");
+$("tab-round-calls").onclick = () => story.openVideoView(state.detailTab === "calls" ? "result" : "calls");
 const videoStages = {submit:"提交", poll:"轮询", download:"下载", cancel:"取消生成", "music-listening":"听感分析"};
 function formatCallPayload(value) {
   const raw = JSON.stringify(value, null, 2);
@@ -1008,7 +992,7 @@ function callSourceLink(source) {
   if (source.kind === "mv_record") return `<span class="call-source" title="${esc(source.name)}">${esc(shortWorkName(source.name))}</span>`;
   return `<a class="call-source" href="${route}${encodeURIComponent(source.id)}" title="${esc(source.name)}">${esc(shortWorkName(source.name))}</a>`;
 }
-function renderCalls(target, data, filtered = false) {
+export function renderCalls(target, data, filtered = false) {
   const signature = JSON.stringify([filtered, data.items]);
   if (target.dataset.signature === signature) return;
   target.dataset.signature = signature;
@@ -1146,11 +1130,11 @@ $("call-next").onclick = () =>
     state.callPage++;
     await refreshCalls();
   });
-let deletion = null, dismissal = null, confirmed = false;
+export let deletion = null, dismissal = null, confirmed = false;
 // The app's one confirmation dialog. tone "destructive" (red) is for removing or overwriting something;
 // "primary" is for confirmations that remove nothing (copying, regenerating, starting over on a new line).
 // onDismiss runs when the dialog closes without confirming (取消, Esc).
-function confirmDelete(title, description, fn, confirmLabel = "确认删除", dismissLabel = "取消", tone = "destructive", onDismiss = null) {
+export function confirmDelete(title, description, fn, confirmLabel = "确认删除", dismissLabel = "取消", tone = "destructive", onDismiss = null) {
   deletion = fn;
   dismissal = onDismiss;
   confirmed = false;
@@ -1189,7 +1173,7 @@ $("confirm-delete").onclick = async () => {
   }
 };
 $("close-call").onclick = () => $("call-dialog").close();
-let polling = false;
+export let polling = false;
 let pollTimer;
 let pendingRefresh = false;
 function refreshWorkspace(path) {
@@ -1206,7 +1190,7 @@ document.addEventListener("visibilitychange", () => {
   if (!document.hidden) { void syncBrowserTasks(); refreshWorkspace(); }
 });
 let pollErrorShown = false;
-async function poll() {
+export async function poll() {
   if (polling) return;
   clearTimeout(pollTimer);
   pendingRefresh = false;
@@ -1220,8 +1204,8 @@ async function poll() {
     if (state.view === "detail" && !$("detail-view").hidden) {
       await refreshRounds();
       if (state.detailTab === "storyboard") {
-        await refreshStoryboards(true);
-        if ($("rewrite-call-details").open) await refreshRewriteCalls();
+        await story.refreshStoryboards(true);
+        if ($("rewrite-call-details").open) await story.refreshRewriteCalls();
       }
     }
     if (state.view === "calls") await refreshCalls(true);
@@ -1329,7 +1313,7 @@ for (const id of ["confirm-dialog", "call-dialog", "preview-dialog", "copy-dialo
     opener = null;
   });
 }
-async function init() {
+export async function init() {
   source("file");
   setLayout(state.layout);
   try {
@@ -1343,4 +1327,3 @@ async function init() {
   pollTimer = setTimeout(poll, 2000);
   void syncBrowserTasks();
 }
-window.addEventListener("DOMContentLoaded", init, { once: true });

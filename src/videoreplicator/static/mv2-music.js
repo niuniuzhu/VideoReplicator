@@ -1,3 +1,4 @@
+import {$, clock, shotNumber, time} from "./ui.js";
 // The timeline's audio lane, read as music: the song analysis's sections as bands (the listening
 // notes' own "00:14–00:29｜…" sections before there is an analysis) and the listening notes'
 // accents ("约 00:26｜…") as markers behind the waveform,

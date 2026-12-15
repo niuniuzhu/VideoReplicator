@@ -1,3 +1,6 @@
+import {$, shotNumber} from "./ui.js";
+import {api} from "./http.js";
+import {choose} from "./app.js";
 export const frameLabels = {first_frame:"首帧", last_frame:"尾帧"};
 
 export function frameThumbnail(base, jobId, edge) {

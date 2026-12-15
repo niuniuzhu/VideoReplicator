@@ -1,3 +1,5 @@
+import {api, post} from "./http.js";
+import {source} from "./app.js";
 import {bindRewriteSession} from "./mv-prompt-rewrite.js";
 import {bindPromptHistory} from "./mv-prompt-history.js";
 import {setupFramePicker} from "./mv-frame-picker.js";

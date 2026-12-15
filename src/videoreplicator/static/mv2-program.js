@@ -1,3 +1,6 @@
+import {$, clock, shotNumber, time} from "./ui.js";
+import {api} from "./http.js";
+import {icon, state} from "./app.js";
 import {spaceBelongsToControl} from "./mv2-forms.js";
 
 // 成片 program monitor: plays the whole cut against the song, exactly as it will

@@ -1,3 +1,6 @@
+import {$, esc, time} from "./ui.js";
+import {post} from "./http.js";
+import {stamp} from "./app.js";
 // `place(row, index)` may return the element each lyric line belongs in (for
 // example its song section); editing is then delegated from `results`.
 // `editWarning()` may return what saving an edit will undo; it shows under the open line.

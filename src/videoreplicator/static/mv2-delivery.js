@@ -1,3 +1,6 @@
+import {$, clock, esc, shotNumber, time} from "./ui.js";
+import {api, apiResponse} from "./http.js";
+import {names, state} from "./app.js";
 import {cutName, holdPage} from "./mv2-forms.js";
 // 成片 delivery column: how much of the song has footage, which shots are still
 // missing (each links back to 拍摄), and the export. It owns the export settings, so
@@ -21,9 +24,8 @@ export function bestUpscale(take) {
 // onProgress, if given, hears the download's share (0–1) once the server has the file ready.
 // signal aborts the request and the download.
 export async function postVideo(path, body, onProgress, signal) {
-  const response = await fetch(path, {method: "POST", headers: {"Content-Type": "application/json", "X-VideoReplicator": "1"},
-    body: JSON.stringify(body), signal});
-  if (!response.ok) throw Error((await response.json().catch(() => ({}))).detail || "请求失败，请重试");
+  const response = await apiResponse(path.replace(/^\/api/, ""), {method: "POST", notify: false, signal,
+    headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
   const size = Number(response.headers.get("Content-Length"));
   if (!onProgress || !size || !response.body) return response.blob();
   const reader = response.body.getReader(), chunks = [];

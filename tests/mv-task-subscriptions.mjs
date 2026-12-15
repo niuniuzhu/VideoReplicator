@@ -3,12 +3,19 @@ import test from "node:test";
 import {setImmediate as settle} from "node:timers/promises";
 import {createMVTasks} from "../src/videoreplicator/static/mv-tasks.js";
 
+// mv-tasks reads through http.js's api(); each test answers at fetch with what api() resolves to.
+let answer;
+globalThis.fetch = async (url, options) => {
+  const value = await answer(url.replace(/^\/api/, ""), options);
+  return new Response(value === undefined ? "" : JSON.stringify(value));
+};
+
 test("board subscriptions ignore superseded reads, retry failures and stop on reset", async t => {
   t.mock.timers.enable({apis:["setTimeout"]});
   globalThis.document = new EventTarget();
   globalThis.window = new EventTarget();
   const requests = [];
-  globalThis.api = path => {
+  answer = path => {
     const read = Promise.withResolvers();
     requests.push({path, ...read});
     return read.promise;
@@ -82,7 +89,7 @@ test("a focus and visibility pair shares reads, and a departed owner's submit ca
   globalThis.BroadcastChannel = class { postMessage() {} };
   const reads = [];
   const post = Promise.withResolvers();
-  globalThis.api = (path, options) => {
+  answer = (path, options) => {
     if (options?.method === "POST") return post.promise;
     reads.push(path);
     return Promise.resolve({});

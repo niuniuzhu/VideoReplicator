@@ -1,6 +1,11 @@
+import {$} from "./ui.js";
+import {post} from "./http.js";
+import {isActiveJob, source} from "./app.js";
+import {assetQuality} from "./assets.js";
+import {assetData, candidateDialog, galleryGroup, galleryIndex, originalId, refreshStoryboards, renderCandidates, setGalleryGroup, showOriginal} from "./storyboard.js";
 const editCanvas = $("edit-canvas");
 const editForm = $("candidate-editor");
-let editing = null;
+export let editing = null;
 const editDrafts = new Map();
 
 function editStatus(text, error = false) {
@@ -8,7 +13,7 @@ function editStatus(text, error = false) {
   $("edit-status").classList.toggle("error", error);
 }
 
-function resetCandidateEdit() {
+export function resetCandidateEdit() {
   if (editing && !editing.busy) editDrafts.set(editing.source, {text:$("edit-instruction").value, local:$("edit-local").checked, region:editing.region});
   editing = null;
   editForm.hidden = true;
@@ -16,13 +21,13 @@ function resetCandidateEdit() {
   editStatus("");
 }
 
-function closeCandidateEdit() {
+export function closeCandidateEdit() {
   resetCandidateEdit();
   renderCandidates();
   $("candidate-controls").querySelector("[data-edit-candidate]")?.focus();
 }
 
-function openCandidateEdit() {
+export function openCandidateEdit() {
   editing = {source: originalId, group: galleryGroup, region: null, anchor: null,
     cursor: [0.5, 0.5], busy: false, job: null};
   const draft = editDrafts.get(originalId);
@@ -78,7 +83,7 @@ function drawEditPreview() {
 function rectangle(a, b) {
   return [Math.min(a[0],b[0]), Math.min(a[1],b[1]), Math.max(a[0],b[0]), Math.max(a[1],b[1])];
 }
-const unit = value => Math.max(0, Math.min(1, value));
+export const unit = value => Math.max(0, Math.min(1, value));
 function canvasPoint(event) {
   const box = editCanvas.getBoundingClientRect();
   return [unit((event.clientX-box.left)/box.width), unit((event.clientY-box.top)/box.height)];
@@ -145,7 +150,7 @@ $("edit-instruction").oninput = updateEditControls;
 $("edit-back").onclick = closeCandidateEdit;
 
 // A completed edit opens only in the editor that submitted it. Closing it leaves the job running.
-function syncCandidateEdit() {
+export function syncCandidateEdit() {
   if (!editing) return false;
   const job = editing.job && assetData.asset_jobs.find(j => j.id === editing.job);
   if (!job) {
@@ -163,7 +168,7 @@ function syncCandidateEdit() {
     if (result) {
       editDrafts.delete(editing.source);
       resetCandidateEdit();
-      galleryGroup = result.group_id || "";
+      setGalleryGroup(result.group_id || "");
       showOriginal(result.id);
       $("candidate-controls").querySelector("[data-edit-candidate]")?.focus();
     }

@@ -1,3 +1,6 @@
+import {$, clock, esc, pad2, replaceMarkup, shotNumber} from "./ui.js";
+import {api} from "./http.js";
+import {action, badge, callsHref, empty, icon, notice, route, shell, state} from "./app.js";
 // Sidebar extras shared by every page: the 最近打开 list and the global task
 // queue (a status chip that opens a drawer of running jobs and unresolved
 // failures across all videos and MV projects).
@@ -74,8 +77,7 @@
   window.addEventListener("hashchange", watchVisit);
   watchVisit();
   // Opened straight on another page: check once against the server's list (shared with the task drawer).
-  fetch("/api/mv2/projects").then(r => r.ok ? r.json() : Promise.reject())
-    .then(rows => document.dispatchEvent(new CustomEvent("mv2-projects", {detail: rows})), () => {});
+  api("/mv2/projects").then(rows => document.dispatchEvent(new CustomEvent("mv2-projects", {detail: rows})), () => {});
 
   /* ───── 任务队列 ───── */
   const foot = sidebar.querySelector(".side-foot");
@@ -114,7 +116,7 @@
   async function projectNames() {
     if (projects && Date.now() - projectsRead < 60000) return projects;
     try {
-      const rows = await (await fetch("/api/mv2/projects")).json();
+      const rows = await api("/mv2/projects");
       projects = Object.fromEntries(rows.map(row => [row.id, row.name]));
       projectsRead = Date.now();
     } catch { projects ??= {}; }
@@ -180,12 +182,9 @@
   async function refresh() {
     clearTimeout(timer);
     try {
-      const response = await fetch("/api/jobs/activity", {cache: "no-store"});
-      if (response.ok) {
-        data = await response.json();
-        if ([...data.active, ...data.failed].some(job => job.target?.mv_record_id || job.target?.project_id)) await projectNames();
-        paint();
-      }
+      data = await api("/jobs/activity", {cache: "no-store"});
+      if ([...data.active, ...data.failed].some(job => job.target?.mv_record_id || job.target?.project_id)) await projectNames();
+      paint();
     } catch { /* Offline: keep the last state and try again. */ }
     timer = setTimeout(refresh, !drawer.hidden || data.counts.active ? 4000 : 20000);
   }
@@ -219,9 +218,8 @@
     button.disabled = true;
     const id = button.dataset.retry || button.dataset.resume;
     try {
-      const response = await fetch("/api/jobs/" + encodeURIComponent(id) + (button.dataset.retry ? "/retry" : "/resume-query"),
-        {method: "POST", headers: {"X-VideoReplicator": "1"}});
-      if (!response.ok) throw Error((await response.json().catch(() => ({}))).detail || "操作失败");
+      await api("/jobs/" + encodeURIComponent(id) + (button.dataset.retry ? "/retry" : "/resume-query"),
+        {method: "POST", notify: false});
       notice(button.dataset.retry ? "已重新排队" : "已继续查询远端任务");
     } catch (error) { notice(error.message, true, {label: "重试", run: () => drawer.querySelector(`[data-${button.dataset.retry ? "retry" : "resume"}="${CSS.escape(id)}"]`)?.click()}); }
     refresh();

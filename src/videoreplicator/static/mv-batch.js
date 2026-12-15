@@ -1,9 +1,11 @@
+import {$, shotNumber} from "./ui.js";
+import {api, sendJSON} from "./http.js";
+import {action, polling, source, state} from "./app.js";
 export async function readBatchProgress(board, options) {
   const item=board.run?.items.find(row=>row.state==="running" && row.job);
   if(item){
     try {
-      const response=await fetch("/api/jobs/"+encodeURIComponent(item.job),options);
-      if(response.ok)item.progress=(await response.json()).progress;
+      item.progress=(await api("/jobs/"+encodeURIComponent(item.job),options)).progress;
     } catch { /* Keep the queue summary available during a polling failure. */ }
   }
   return board;
@@ -21,7 +23,7 @@ export function openBatch(owner, version, clips, trigger, onState, {only} = {}) 
   const shotTemplate = document.getElementById("mv-batch-shot-template").content.firstElementChild;
   $("output").prepend(document.getElementById("mv-output-options").content.cloneNode(true));
   const outputFields = [$("model"), $("resolution"), $("ratio"), $("seed-mode")];
-  const path = "/api/mv/records/" + encodeURIComponent(owner) + "/versions/" + version + "/batch";
+  const path = "/mv/records/" + encodeURIComponent(owner) + "/versions/" + version + "/batch";
   const draftKey = owner + ":" + version;
   const close = () => dialog.close();
   $("close").onclick = close;
@@ -40,11 +42,7 @@ export function openBatch(owner, version, clips, trigger, onState, {only} = {}) 
   let board, choices, editing, busy = false, timer;
 
   async function request(suffix = "", body) {
-    const options = body === undefined ? {} : {method:"POST",headers:{"Content-Type":"application/json","X-VideoReplicator":"1"},body:JSON.stringify(body)};
-    const r = await fetch(path + suffix,options);
-    const result = await r.json();
-    if (!r.ok) throw new Error(result.detail || "请求失败");
-    return result;
+    return body === undefined ? api(path + suffix) : sendJSON(path + suffix, body, "POST", {notify:false});
   }
   // The dialog polls every second or two: live regions change only when their text does, so a
   // screen reader hears an error once and the queue's progress at each change of state.

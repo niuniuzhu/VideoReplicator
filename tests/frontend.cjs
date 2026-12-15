@@ -644,6 +644,10 @@ async function main() {
       for (let i = 0; i < attempts; i++) { if (await evaluate(expression)) return; await sleep(50); }
       throw Error('Timed out: ' + expression);
     };
+    // The page is ES modules: what a step drives directly (notice, state, showClipSequence) is
+    // imported into window.vrTest after each load.
+    const exposeModules = () => evaluate(`Promise.all(['app', 'media-player', 'storyboard'].map(name => import('/static/' + name + '.js')))
+      .then(modules => { window.vrTest = Object.assign({}, ...modules); return true; })`);
     const click = id => evaluate(`document.getElementById(${JSON.stringify(id)}).click()`);
     // The video detail moves between steps with its header links.
     const clickStep = step => evaluate(`document.querySelector('[data-video-step="${step}"]').click()`);
@@ -651,6 +655,7 @@ async function main() {
     await cdp('Emulation.setEmulatedMedia', {features: [{name: 'prefers-color-scheme', value: 'light'}]});
     await cdp('Page.navigate', { url: `http://127.0.0.1:${server.address().port}/` });
     await until("document.querySelector('[data-preview]') !== null");
+    await exposeModules();
     async function assertFillsTextColumn(selector) {
       const widths = await evaluate(`(() => {
         const text = document.querySelector(${JSON.stringify(selector)});
@@ -719,7 +724,8 @@ async function main() {
       await evaluate("location.hash='#library'"); await until("!document.getElementById('library-view').hidden");
       if (width === 1440) {
         await evaluate("window.lockPeer=window.open(location.href, '_blank'); true", true);
-        await until("typeof window.lockPeer?.withBrowserTask === 'function'");
+        await until("!!window.lockPeer?.document?.querySelector('[data-preview]')");
+        await evaluate(`window.lockPeer.eval("import('/static/app.js')").then(m => { window.lockPeer.withBrowserTask = m.withBrowserTask; return true; })`);
         await evaluate("window.lockPeer.withBrowserTask('import', () => new Promise(done => {window.lockPeer.finishTask=done})); true");
         await until("document.querySelector('#import-submit').disabled");
         await evaluate("window.lockPeer.finishTask()");
@@ -880,7 +886,7 @@ async function main() {
     await until("document.getElementById('sequence-controls').hidden");
     await evaluate(`const takes = document.createElement('select');
       takes.add(new Option('成片 V2','third')); takes.add(new Option('成片 V1','second'));
-      const openSequence = version => showClipSequence(['unused','clip_job','third','third',null,'after_gap'],1,'分镜',[,,takes], 'vr-mv-sequence:mv_test:' + version);
+      const openSequence = version => vrTest.showClipSequence(['unused','clip_job','third','third',null,'after_gap'],1,'分镜',[,,takes], 'vr-mv-sequence:mv_test:' + version);
       openSequence(1);
       const take = document.querySelector('#sequence-strip select');
       take.value = 'second'; take.dispatchEvent(new Event('change'))`);
@@ -962,17 +968,17 @@ async function main() {
     await until("!document.querySelector('#candidate-grid [data-deselect]')");
     await click('candidate-close');
     images.splice(1);
-    await evaluate("refreshStoryboards()");
+    await evaluate("vrTest.refreshStoryboards()");
     await evaluate("document.querySelector('[data-gallery]').click()");
     assert.ok(await evaluate("document.getElementById('candidate-grid').hidden && document.getElementById('candidate-back').hidden"));
     await evaluate("document.querySelector('[data-edit-candidate]').click()");
     await until("document.activeElement.id === 'edit-instruction'");
     await evaluate("{const input=document.getElementById('edit-instruction');input.value='让衣服变成深蓝色';input.dispatchEvent(new Event('input'))}");
     assetJobs.unshift({id:'peer-edit',status:'running',created_at:created,request:{asset_index:0}});
-    await evaluate("refreshStoryboards()");
+    await evaluate("vrTest.refreshStoryboards()");
     assert.ok(await evaluate("document.getElementById('edit-submit').disabled"));
     assetJobs.shift();
-    await evaluate("refreshStoryboards()");
+    await evaluate("vrTest.refreshStoryboards()");
     assert.ok(await evaluate("!document.getElementById('edit-submit').disabled"));
     await click('edit-local');
     assert.ok(await evaluate("document.getElementById('edit-submit').disabled"));
@@ -1072,6 +1078,7 @@ async function main() {
     }
     await cdp('Page.reload');
     await until("document.getElementById('asset-list')?.innerText.includes('外星人')");
+    await exposeModules();
     assert.equal(await evaluate("document.getElementById('asset-quality').value"), 'high');
     assert.equal(await evaluate("document.getElementById('storyboard-panel').hidden || document.getElementById('story-assets').hidden"),false);
     await click('tab-round-calls');
@@ -1125,7 +1132,7 @@ async function main() {
       location.hash = '#video/held';
     })()`);
     await until("typeof window.failDetail === 'function'");
-    assert.ok(await evaluate("document.getElementById('detail-view').hidden && !state.video"));
+    assert.ok(await evaluate("document.getElementById('detail-view').hidden && !vrTest.state.video"));
     await evaluate("window.failDetail()");
     await until("!document.getElementById('retry-detail').hidden");
     // A failed storyboard script must not prevent the library from loading or retrying.
@@ -1133,6 +1140,7 @@ async function main() {
     libraryUnavailable = true;
     await cdp('Page.navigate', { url: `http://127.0.0.1:${server.address().port}/?startup-test#library` });
     await until("document.getElementById('videos')?.innerText.includes('无法读取视频库')");
+    await exposeModules();
     libraryUnavailable = false;
     await click('refresh');
     await until("document.querySelector('[data-preview]') !== null");
@@ -1198,13 +1206,13 @@ async function main() {
     // Errors stay until closed and offer the obvious next step; other notices are polite status messages.
     for (const width of [375, 1440]) {
       await cdp('Emulation.setDeviceMetricsOverride', {width,height:900,deviceScaleFactor:1,mobile:false});
-      await evaluate("notice('项目已更新，请刷新后重试', true)");
+      await evaluate("vrTest.notice('项目已更新，请刷新后重试', true)");
       await capture('notice-error-' + width);
     }
     assert.deepEqual(await evaluate(`(() => {
-      notice('项目已更新，请刷新后重试', true);
+      vrTest.notice('项目已更新，请刷新后重试', true);
       const box = document.getElementById('notice'), state = [box.getAttribute('role'), box.querySelector('.notice-action')?.textContent];
-      notice('已保存');
+      vrTest.notice('已保存');
       return [...state, box.getAttribute('role'), !!box.querySelector('.notice-action')];
     })()`), ['alert', '刷新页面', 'status', false]);
     await evaluate("document.querySelector('#notice .notice-close').click()");

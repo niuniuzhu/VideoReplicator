@@ -1,3 +1,4 @@
+import {time} from "./ui.js";
 import {missingReferenceIndices, scriptSlots} from "./mv2-script.js";
 
 // The data behind a project's versions: ideas (导演方案) → scripts (each written from

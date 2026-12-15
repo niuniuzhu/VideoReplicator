@@ -1,3 +1,7 @@
+import {$, clock, esc, shotNumber} from "./ui.js";
+import {api} from "./http.js";
+import {copyPrompt, empty, icon, source, state} from "./app.js";
+import {formatClipTime} from "./media-player.js";
 import {bindClipEditor, effectivePrompt} from "./mv-editor.js";
 import {bindClipPlayback} from "./mv-clip-playback.js";
 import {bindClipTakes} from "./mv-clip-takes.js";

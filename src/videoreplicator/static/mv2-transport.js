@@ -1,3 +1,5 @@
+import {$, clock, esc, shotNumber, time} from "./ui.js";
+import {icon, notice, noticeTimer, source} from "./app.js";
 import {spaceBelongsToControl} from "./mv2-forms.js";
 
 // 拍摄 transport, in the timeline header. The playhead is a position on the
