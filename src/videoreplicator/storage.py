@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import hashlib
 import sqlite3
+import time
 import uuid
 
 from .call_index import CallIndex, CallSummary
@@ -105,8 +106,19 @@ def write_json(path, value):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(path.suffix + ".tmp")
-    temporary.write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding="utf-8")
-    temporary.replace(path)
+    with temporary.open("w", encoding="utf-8") as handle:
+        handle.write(json.dumps(value, ensure_ascii=False, indent=2))
+        handle.flush()
+        os.fsync(handle.fileno())  # A crash right after the rename must not leave an empty file.
+    # On Windows a reader that has the file open makes the rename fail for a moment; it is local, so try again.
+    for attempt in range(5):
+        try:
+            temporary.replace(path)
+            return
+        except PermissionError:
+            if os.name != "nt" or attempt == 4:
+                raise
+            time.sleep(0.05 * (attempt + 1))
 
 
 @contextmanager
@@ -186,20 +198,29 @@ class Store:
             """)
 
             con.execute("BEGIN IMMEDIATE")
+            # Existing workspaces never rerun CREATE TABLE: every schema change needs a migration below,
+            # and tests/fixtures/api-contract.json must be regenerated (scripts/update_fixtures.py).
             if "cancel_state" not in {row["name"] for row in con.execute("PRAGMA table_info(jobs)")}:
                 con.execute("ALTER TABLE jobs ADD COLUMN cancel_state TEXT")
-            # Earlier story-linked boards were indexed under their analysis.
-            con.execute("""UPDATE records SET parent_id=json_extract(payload,'$.story_id'),
-                payload=json_remove(json_set(payload,'$.parent_id',json_extract(payload,'$.story_id')),
-                                    '$.story_id','$.instruction')
-                WHERE kind='storyboard' AND json_extract(payload,'$.story_id') IN
-                    (SELECT id FROM records WHERE kind='story')""")
+            if con.execute("PRAGMA user_version").fetchone()[0] < 3:
+                # Earlier story-linked boards were indexed under their analysis.
+                con.execute("""UPDATE records SET parent_id=json_extract(payload,'$.story_id'),
+                    payload=json_remove(json_set(payload,'$.parent_id',json_extract(payload,'$.story_id')),
+                                        '$.story_id','$.instruction')
+                    WHERE kind='storyboard' AND json_extract(payload,'$.story_id') IN
+                        (SELECT id FROM records WHERE kind='story')""")
             if con.execute("PRAGMA user_version").fetchone()[0] == 0:
                 self._migrate_scene_groups(con)
                 con.execute("PRAGMA user_version=1")
             if con.execute("PRAGMA user_version").fetchone()[0] == 1:
                 self._migrate_mv_metadata(con)
                 con.execute("PRAGMA user_version=2")
+            if con.execute("PRAGMA user_version").fetchone()[0] == 2:
+                # The worker, task strips and shot workspaces poll jobs by state and by MV board.
+                con.execute("CREATE INDEX IF NOT EXISTS jobs_state ON jobs(status, kind)")
+                con.execute("""CREATE INDEX IF NOT EXISTS jobs_mv_board ON jobs(
+                    json_extract(request,'$.mv_record_id'), json_extract(request,'$.version'))""")
+                con.execute("PRAGMA user_version=3")
             if "last_version" not in {row["name"] for row in con.execute("PRAGMA table_info(mv_records)")}:
                 con.execute("ALTER TABLE mv_records ADD COLUMN last_version INTEGER NOT NULL DEFAULT 0")
                 con.execute("""UPDATE mv_records SET last_version=(SELECT COALESCE(MAX(number),0)
@@ -970,6 +991,12 @@ class Store:
         page = min(page, pages)
         page_entries = entries[(page - 1) * page_size:page * page_size]
         page_sources = sources if sources is not None else (self._work_call_sources("") if page_entries else {})
+        # A shot's video calls name the shot, so a project's many calls can be told apart.
+        job_ids = [row.owner.name for row, _ in page_entries if row.owner.parent.name == "jobs"]
+        with self.connect() as con:
+            shots = {r[0]: r[1] for r in con.execute("""SELECT id, json_extract(request,'$.clip_index') FROM jobs
+                WHERE kind='video_generation' AND json_extract(request,'$.clip_index') IS NOT NULL
+                AND id IN (SELECT value FROM json_each(?))""", (json.dumps(job_ids),))}
         items = []
         for row, current in page_entries:
             item = row.item(current)
@@ -980,6 +1007,8 @@ class Store:
                 item["source"] = source
             if fold_polls and row.is_poll and current == "succeeded":
                 item["poll_count"] = polls[row.owner.name]
+            if row.owner.name in shots:
+                item["shot"] = shots[row.owner.name] + 1
             items.append(item)
         return {"items": items, "total": total, "visible_total": len(entries), "page": page, "pages": pages}
 

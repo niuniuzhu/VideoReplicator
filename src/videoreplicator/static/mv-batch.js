@@ -19,8 +19,8 @@ export function openBatch(owner, version, clips, trigger, onState, {only} = {}) 
   const $ = name => dialog.querySelector("[data-" + name + "]");
   const shots = $("shots");
   const shotTemplate = document.getElementById("mv-batch-shot-template").content.firstElementChild;
-  $("output").append(document.getElementById("mv-output-options").content.cloneNode(true));
-  const outputFields = [$("model"), $("resolution"), $("ratio")];
+  $("output").prepend(document.getElementById("mv-output-options").content.cloneNode(true));
+  const outputFields = [$("model"), $("resolution"), $("ratio"), $("seed-mode")];
   const path = "/api/mv/records/" + encodeURIComponent(owner) + "/versions/" + version + "/batch";
   const draftKey = owner + ":" + version;
   const close = () => dialog.close();
@@ -67,8 +67,33 @@ export function openBatch(owner, version, clips, trigger, onState, {only} = {}) 
   }
   function saveDraft() {
     drafts.set(draftKey, {choices, model:$("model").value, resolution:$("resolution").value,
-      ratio:$("ratio").value, run:board.run?.id, state:board.state});
+      ratio:$("ratio").value, seed_mode:$("seed-mode").value, run:board.run?.id, state:board.state});
   }
+  function applyOutputDefaults(source) {
+    $("model").value = source?.model ?? "h3";
+    $("resolution").value = source?.resolution || "720p";
+    $("ratio").value = source?.ratio || board.frame_ratio || "adaptive";
+    $("seed-mode").value = source?.seed_mode || "random";
+  }
+  function syncSeedOption() {
+    const field = $("seed-mode");
+    const reuse = field.options[1];
+    $("seed-summary").hidden = !editing;
+    if (!editing) {
+      reuse.disabled = false;
+      return;
+    }
+    const anySelected = choices.some(s => s.generate);
+    const reusable = board.shots.some((shot, i) => (!anySelected || choices[i].generate) && Boolean(shot?.seed));
+    reuse.disabled = !reusable;
+    if (!reusable && field.value === "reuse") field.value = "random";
+    const selected = board.shots.filter((_, i) => choices[i].generate);
+    const reuseSeed = field.value === "reuse";
+    const takes = selected.filter(s => reuseSeed && s.seed_source === "take").length;
+    const defaults = selected.filter(s => reuseSeed && s.seed_source === "board").length;
+    $("seed-summary").textContent = `沿用成片 ${takes} 镜 · 分镜默认 ${defaults} 镜 · 随机 ${selected.length-takes-defaults} 镜`;
+  }
+  $("seed-mode").onchange = syncSeedOption;
   function summary() {
     const count = choices.filter(s => s.generate).length;
     // Shots that already have a take get another one: say how many, since each costs a generation.
@@ -91,6 +116,7 @@ export function openBatch(owner, version, clips, trigger, onState, {only} = {}) 
     $("secondary").textContent = secondary === "stop" ? "暂停队列" : "跳过此镜继续";
     $("secondary").disabled = busy;
     for (const field of outputFields) field.disabled = busy || !editing;
+    syncSeedOption();
     $("history").disabled = busy;
   }
   function syncRow(row, index) {
@@ -130,9 +156,7 @@ export function openBatch(owner, version, clips, trigger, onState, {only} = {}) 
     $("reset").textContent = editing ? "重置选择" : "重新配置队列";
     $("project").textContent = board.name;
     $("output").hidden = false;
-    $("model").value = board.run?.model ?? "h3";
-    $("resolution").value = board.run?.resolution || "720p";
-    $("ratio").value = board.run?.ratio || board.frame_ratio || "adaptive";
+    if (!editing) applyOutputDefaults(board.run);
     $("motion-hint").hidden = !editing || board.shots.length < 2;
     let bulkBar = dialog.querySelector("[data-bulk-bar]");
     if (!bulkBar) {
@@ -201,25 +225,21 @@ export function openBatch(owner, version, clips, trigger, onState, {only} = {}) 
     if (only && opening && board.state !== "running") {
       drafts.delete(draftKey);
       draft();
+      applyOutputDefaults(board.run);
       choices.forEach((choice, i) => { choice.generate = only.has(i) && !board.shots[i].active; });
       return render();
     }
     const restore = configure && saved && saved.run === board.run?.id && saved.state === board.state && saved.choices.length === board.shots.length;
     drafts.delete(draftKey);
-    if (restore) { editing = true; choices = saved.choices; }
+    if (restore) { editing = true; choices = saved.choices; applyOutputDefaults(saved); }
     else if (board.run && !(configure && board.state === "done")) {editing = false; choices = board.run.items;}
-    else draft();
+    else { draft(); applyOutputDefaults(board.run); }
     render();
     if(opening && !editing){
       const index=choices.findIndex(row=>["running","failed","waiting_source","source_failed"].includes(row.state));
       shots.children[index]?.scrollIntoView({block:"nearest"});
       // 重拍选区 only configures a queue that is not running; say so instead of dropping it silently.
       if(only && board.state==="running")feedback("队列正在执行，这次选的镜头没有加入。可以先暂停队列，再重新配置。");
-    }
-    if (restore) {
-      $("model").value = saved.model ?? "h3";
-      $("resolution").value = saved.resolution;
-      $("ratio").value = saved.ratio;
     }
   }
   async function refresh() {
@@ -234,6 +254,7 @@ export function openBatch(owner, version, clips, trigger, onState, {only} = {}) 
     busy = true; clearTimeout(timer); summary(); shots.inert = true;
     try {
       load(editing ? await request("",{previous:board.run?.id || "",model:$("model").value,resolution:$("resolution").value,ratio:$("ratio").value,
+        seed_mode:$("seed-mode").value,
         shots:choices.map((shot, i) => {
           if (!shot.generate) return {...shot, ending_seconds:0};
           if (shot.tail && !choices[i-1].generate && board.shots[i-1].active) {
@@ -260,7 +281,7 @@ export function openBatch(owner, version, clips, trigger, onState, {only} = {}) 
       feedback(e.message);
     } finally { busy = false; summary(); }
   };
-  $("reset").onclick = () => { drafts.delete(draftKey); draft(); render(); };
+  $("reset").onclick = () => { drafts.delete(draftKey); draft(); applyOutputDefaults({}); render(); };
   $("history").onclick = () => {
     saveDraft();
     editing = false;

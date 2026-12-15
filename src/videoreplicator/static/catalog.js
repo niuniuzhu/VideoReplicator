@@ -44,14 +44,21 @@ const AssetLibrary = (() => {
     el.showModal();
     return el;
   }
-  async function browse(container, { select, limit = 1, changed, newSlot } = {}) {
+  // Source kinds as stored in the catalog, named for what they are to the user.
+  const KIND_LABELS = { "生成": "导演台生成", "上传": "手动上传", "MV 制作 v2": "拍摄截帧与上传帧", "旧版 MV": "旧版 MV", "故事制作": "故事制作" };
+  // Copied projects share their first segments; keep the first and the last so two copies stay apart.
+  const shortName = (name) => {
+    const parts = String(name).split(" · ");
+    return parts.length > 2 ? parts[0] + " · … · " + parts.at(-1) : name;
+  };
+  async function browse(container, { select, limit = 1, views, changed, newSlot } = {}) {
     let page = 1,
       sequence = 0,
       timer;
     const chosen = new Map();
-    container.innerHTML = `<form class="catalog-filters"><label>搜索图片<input type="search" placeholder="输入图片名称"></label><label>来源项目<select data-project></select></label><label>素材来源<select data-kind></select></label>
+    container.innerHTML = `<form class="catalog-filters"><label>搜索图片<input type="search" placeholder="输入图片名称"></label><label>来源项目<select data-project></select></label><label>素材来源<select data-kind></select></label><label class="catalog-shooting"><input type="checkbox" data-shooting>含拍摄截帧</label>
       <div class="catalog-size tab-strip segmented" role="group" aria-label="缩略图大小"><button type="button" data-size="s" aria-pressed="false">小</button><button type="button" data-size="m" aria-pressed="false">中</button><button type="button" data-size="l" aria-pressed="false">大</button></div></form>
-      <p data-info role="status"></p><button class="secondary" type="button" data-retry hidden>重试</button><button class="text-button" type="button" data-reset hidden>清除筛选</button><div class="catalog-grid"></div><div class="catalog-pages"><button class="secondary" data-prev>上一页</button><span></span><button class="secondary" data-next>下一页</button></div>
+      <ol class="catalog-order" aria-label="视角配图顺序" hidden></ol><p data-info role="status"></p><button class="secondary" type="button" data-retry hidden>重试</button><button class="text-button" type="button" data-reset hidden>清除筛选</button><div class="catalog-grid"></div><div class="catalog-pages"><button class="secondary" data-prev>上一页</button><span></span><button class="secondary" data-next>下一页</button></div>
       ${select ? '<footer class="catalog-submit"><span></span><a target="_blank" rel="noopener" hidden>查看选中原图</a><button class="primary">确认选用</button></footer>' : ""}`;
     const el = (s) => container.querySelector(s);
     // Thumbnail size is a per-browser preference shared by the page and the picker.
@@ -93,13 +100,37 @@ const AssetLibrary = (() => {
       preview.hidden = !chosen.size;
       if (chosen.size)
         preview.href = base + "/" + [...chosen.keys()].at(-1) + "/image";
-      el("footer button").disabled = limit > 1 ? chosen.size !== limit : !chosen.size;
+      el("footer button").disabled = grid.inert || !chosen.size || (views && chosen.size !== limit);
+      if (views) {
+        const order = el(".catalog-order");
+        order.hidden = false;
+        const images = [...chosen.values()];
+        order.innerHTML = views.map((view, i) => {
+          const asset = images[i];
+          const label = esc(view || "视角 " + (i + 1));
+          return `<li><strong>${i + 1} · ${label}</strong>${asset ? `<img src="${base}/${asset.id}/thumbnail" alt=""><span>${esc(asset.name)}</span>
+            <div><button class="secondary" type="button" data-order="up" data-index="${i}" aria-label="前移 ${esc(asset.name)}" ${i===0?"disabled":""}>前移</button>
+            <button class="secondary" type="button" data-order="down" data-index="${i}" aria-label="后移 ${esc(asset.name)}" ${i===images.length-1?"disabled":""}>后移</button>
+            <button class="secondary" type="button" data-order="remove" data-index="${i}" aria-label="移除 ${esc(asset.name)}">移除</button></div>` : "<span>待选图</span>"}</li>`;
+        }).join("");
+      }
       grid
         .querySelectorAll("[data-image]")
         .forEach((b) =>
           b.setAttribute("aria-pressed", String(chosen.has(b.dataset.image))),
         );
     }
+    el(".catalog-order").onclick = event => {
+      const button = event.target.closest("[data-order]");
+      if (!button || grid.inert) return;
+      const images = [...chosen.values()], index = Number(button.dataset.index);
+      const [asset] = images.splice(index, 1);
+      if (button.dataset.order !== "remove") images.splice(index + (button.dataset.order === "up" ? -1 : 1), 0, asset);
+      chosen.clear();
+      images.forEach(item => chosen.set(item.id, item));
+      selection();
+      el(".catalog-order button:not(:disabled)")?.focus();
+    };
     let items = [];
     delegateClicks(grid, {
       "[data-image]": (button) => {
@@ -136,8 +167,9 @@ const AssetLibrary = (() => {
           project: project.value,
           kind: kind.value,
           page,
+          shooting: el("[data-shooting]").checked,
         };
-      const filtered = !!(filter.q.trim() || filter.project || filter.kind);
+      const filtered = !!(filter.q.trim() || filter.project || filter.kind || filter.shooting);
       el("[data-reset]").hidden = !filtered;
       el("[data-retry]").hidden = true;
       grid.inert = true;
@@ -158,7 +190,7 @@ const AssetLibrary = (() => {
         opts(project, Object.entries(data.projects), filter.project);
         opts(
           kind,
-          data.kinds.map((v) => [v, v]),
+          data.kinds.map((v) => [v, KIND_LABELS[v] || v]),
           filter.kind,
         );
         info.textContent =
@@ -174,7 +206,7 @@ const AssetLibrary = (() => {
           items
             .map(
               (a) =>
-                `<button type="button" data-image="${a.id}" ${select && a.missing ? "disabled" : ""}>${a.missing ? '<span class="catalog-missing">缺失资产</span>' : `<img loading="lazy" src="${base}/${a.id}/thumbnail" alt="">`}<strong>${esc(a.name)}</strong><small>${esc(a.origins.join("、"))}</small></button>`,
+                `<button type="button" data-image="${a.id}" ${select && a.missing ? "disabled" : ""}>${a.missing ? '<span class="catalog-missing">缺失资产</span>' : `<img loading="lazy" src="${base}/${a.id}/thumbnail" alt="">`}<strong>${esc(a.name)}</strong><small title="${esc(a.origins.join("、"))}">${esc(a.origins.map(shortName).join("、"))}</small></button>`,
             )
             .join("") || (filtered ? "<p>没有符合条件的图片。请调整或清除筛选。</p>" : "<p>资产库还没有图片。上传图片，或在制作中生成参考图后，就能在这里选用。</p>");
         el(".catalog-pages span").textContent = page + " / " + data.pages;
@@ -203,7 +235,7 @@ const AssetLibrary = (() => {
         load();
       }, 180);
     };
-    project.onchange = kind.onchange = () => {
+    project.onchange = kind.onchange = el("[data-shooting]").onchange = () => {
       page = 1;
       load();
     };
@@ -323,7 +355,8 @@ const AssetLibrary = (() => {
       d.querySelector("header").after(current);
     }
     await browse(d.querySelector("section"), {
-      limit,
+      limit: Array.isArray(limit) ? limit.length : limit,
+      views: Array.isArray(limit) ? limit : undefined,
       newSlot,
       select: async (items, name) => {
         await apply(items, name);

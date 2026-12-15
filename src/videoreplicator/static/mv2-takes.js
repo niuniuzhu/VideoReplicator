@@ -44,7 +44,7 @@ export function mountTakeStrips(desk, {recordId, clips, images}, signal) {
       const stop = options.some(option => option.value === select.value) ? select.value : options[0]?.value;
       const tiles = options.map((option, k) => {
         const version = "V" + (options.length - k), take = select.takes?.get(option.value);
-        const notes = [option === used ? (adopted ? "成片用这版" : "成片用 · 默认") : k === 0 ? "最新" : "", upscaleLabel(take)].filter(Boolean);
+        const notes = [option === used ? (adopted ? "成片用 · 已固定" : "成片用 · 自动选最新") : k === 0 ? "最新" : "", upscaleLabel(take)].filter(Boolean);
         return `<button type="button" class="studio-take${option === used ? " is-used" : ""}" role="radio" aria-checked="${option.value === select.value}" tabindex="${option.value === stop ? 0 : -1}"
           data-take="${esc(option.value)}" title="预览 ${version}"><span class="studio-take-frame"><img alt="" loading="lazy" decoding="async"
           src="/api/mv/records/${encodeURIComponent(recordId)}/frame-sources/${encodeURIComponent(option.value)}/first_frame?thumbnail=true">${option === used ? `<em><svg aria-hidden="true"><use href="#i-check"/></svg>成片用</em>` : ""}</span>

@@ -117,9 +117,10 @@ flowchart LR
 | `static/mv2-storyboard.js`、`mv2-materials.js`、`mv2-transport.js`、`mv2-range-export.js`、`mv2-delivery.js` | 分镜页的镜头卡片、拍摄页当前镜头用到的参考图、拍摄时间线的播放头与唯一选区（循环/连播/吸附、`[` `]` 快捷键、选区导出/重拍/右键菜单）、选区导出的片段组装、成片交付面板的整版导出 |
 | `static/mv2-takes.js`、`mv2-compare.js`、`mv2-version-menu.js`、`mv2-shoot-marks.js`、`mv2-program.js` | 拍摄页的版本栏、多版本同步对比、时间线上的版本菜单、成片与镜头时长不符或提示词已改的标记；成片页按歌曲播放全片的放映窗 |
 | `static/mv2-refs.js`、`mv2-slot-actions.js`、`mv2-slot-drag.js` | 参考图页渲染详情和图位列表。槽位操作模块处理弹窗、上传、生图草稿、选图、移除与排序保存。指针拖放和键盘排序共用同一个保存与焦点恢复流程 |
+| `static/mv2-ref-graph.js`、`mv2-ref-compare.js` | 参考图之间的依赖图（按各参考图的 `depends_on` 名称连成父子关系，参考图页和剧本页共用）及其画布平移缩放、连线与动画；图位历史版本与当前图的帘幕 / 并排对比弹窗 |
 | `static/mv2-board.js`、`mv2-board-form.js`、`mv2-queues.js` | 拍摄与审片负责装配版本工作区。首版页面和新版抽屉共用表单的参考图预选、校验和提交。项目队列模块负责批量状态提示与清理 |
 | `static/storyboard.js`、`assets.js`、`candidate-edit.js` | 故事工作区、选择资产、候选图浏览和编辑 |
-| `static/mv.js`、`mv-results.js`、`mv-workspace.js`、`mv-tasks.js` | MV 草稿和版本、单镜页面、分镜目录与切换、任务刷新和跨页签状态同步 |
+| `static/mv-results.js`、`mv-workspace.js`、`mv-tasks.js` | 单镜页面、分镜目录与切换、任务刷新和跨页签状态同步 |
 | `static/mv-clip-card.js`、`mv-clip-playback.js` | 每镜装配卡片、提示词和控件。播放模块管理单镜与连看切换、原曲试听、附属面板和关闭后焦点恢复 |
 | `static/mv-clip-takes.js`、`mv-clip-jobs.js` | 成片版本模块负责选用、删除，以及所选版本的画质、详情和输入快照。任务模块显示生成进度，按选中的任务继续查询或取消。需要重新生成时打开生成设置，确认提交由 `mv-editor.js` 负责 |
 | `static/mv-editor.js`、`mv-board-image.js`、`mv-batch.js`、`mv-upscale.js`、`media-player.js` | 生成设置弹窗装配、控件状态与确认提交，整版换图、批量对话框、超分控制、播放器及连看 |
@@ -149,4 +150,4 @@ flowchart LR
 
 早期架构审计以 `2c3677c` 为起点，核对了 MV 持久化迁移、入队事务、封面失败后的文件清理和预览路径。该轮的 58 项测试、45 条 API 路径和 54 个打包文件属于当时版本。后续记录包括调用日志索引、MV 模块拆分、批量恢复和参考图版本化，见 [分阶段重构记录](REFACTORING.md)。
 
-当前回归通过 [API 和 SQLite 契约快照](../tests/fixtures/api-contract.json) 校验结构，通过隔离 FFmpeg 和模拟 HTTP 测试校验任务与媒体行为。供应商 POST、下载文件和本地事务跨不同系统。远端去重和真实服务稳定性需要在供应商环境验证。[UI/UX 复审](UI-UX-REDESIGN.md) 和 [排版审查](TYPOGRAPHY-AUDIT.md) 按日期记录了成片、浏览器、平台及视觉测量范围。
+当前回归通过 [API 和 SQLite 契约快照](../tests/fixtures/api-contract.json) 校验结构（有意变更后用 `scripts/update_fixtures.py` 重新生成，`scripts/check.py` 按改动挑选测试），通过隔离 FFmpeg 和模拟 HTTP 测试校验任务与媒体行为。供应商 POST、下载文件和本地事务跨不同系统。远端去重和真实服务稳定性需要在供应商环境验证。[UI/UX 复审](UI-UX-REDESIGN.md) 和 [排版审查](TYPOGRAPHY-AUDIT.md) 按日期记录了成片、浏览器、平台及视觉测量范围。

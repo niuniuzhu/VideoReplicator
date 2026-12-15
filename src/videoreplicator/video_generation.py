@@ -335,6 +335,8 @@ def _submit_video(client, store, job, config, folder):
                     raise ValueError("原片连同上传表单超过服务的 32 MiB 上限")
                 response = client.send(upload)
         else:
+            # Never retry this POST automatically: a lost response may still have started a paid remote job.
+            # Recovery polls the remote_id saved below; without one, a person checks the call trace.
             response = client.post(endpoint, content=body, headers={"Content-Type": "application/json"})
         record_response(call, response, store, job)
         check_response(response)

@@ -32,6 +32,12 @@ export function staleReferenceIndices(slots, references, graph = buildDependency
   return graph.cascadeIndices(roots);
 }
 
+export function referenceSummary(total, missing, stale) {
+  const counts = [missing ? `已有 ${total-missing}/${total} 张，还缺 ${missing} 张` : `${total} 张已备齐`];
+  if (stale) counts.push(`${stale} 张待同步`);
+  return counts.join(" · ");
+}
+
 // The 设定 lists, in the order their reference pictures are listed.
 const ENTITY_LISTS = [["characters","character","人物"],["groups","group","群体"],["locations","location","地点"],["props","prop","道具"]];
 const SHORT_FIELDS = new Set(["title","name","time_range","location"]);
@@ -140,8 +146,10 @@ function bindReferenceGeneration(view, p, ver, references, {post, slotRevision, 
       batchButton.textContent = "同步更新（" + staleIndices.length + "）";
     } else if (!pendingOnly && references.length > 0) {
       batchButton.hidden = false;
-      batchButton.className = "secondary";
-      batchButton.textContent = "重新生成全部";
+      // Nothing is missing: redoing every picture is a costly, rarely needed step, so it reads
+      // as a quiet text action with its size (it still asks before starting).
+      batchButton.className = "text-button";
+      batchButton.textContent = "重新生成全部（" + references.length + " 张）";
     } else {
       batchButton.hidden = true;
     }
@@ -151,7 +159,10 @@ function bindReferenceGeneration(view, p, ver, references, {post, slotRevision, 
       secondaryBatchButton.disabled = generating || active;
     }
     const completeEl = view.querySelector("[data-complete]");
-    if (completeEl) completeEl.hidden = !pendingOnly || !!missing || batchActive;
+    if (completeEl) {
+      completeEl.hidden = !pendingOnly || !!missing || batchActive;
+      completeEl.querySelector("strong").textContent = referenceSummary(references.length, missing, staleIndices.length);
+    }
     const capacityEl = view.querySelector("[data-capacity]");
     if (capacityEl) capacityEl.hidden = !pendingOnly || !missing || slots.length < 9;
     let visibleNeeds = 0;
@@ -665,11 +676,20 @@ export function renderScript(view, p, ver, page) {
     let syncNeeds;
     const chapter=view.querySelector("[data-chapter]");
     if(chapter)chapter.onchange=()=>view.querySelectorAll(".v2-story-reader>section:not(.v2-script-concept)")[chapter.selectedIndex]?.focus();
+    // Wide screens show the sections and the 设定 side by side (mv2.css hides the switch there).
+    const wide=matchMedia("(width >= 88rem)");
+    const showPanels=()=>{
+      const chosen=sessionStorage.getItem(viewKey)==="bible"?"bible":"sections";
+      view.querySelectorAll("[role=tabpanel]").forEach(panel=>panel.hidden=!wide.matches && panel.id!=="doc-panel-"+chosen);
+    };
+    const onWidth=()=>{ if(view.contains(edit)) showPanels(); else wide.removeEventListener("change",onWidth); };
+    wide.addEventListener("change",onWidth);
+    showPanels();
     view.querySelectorAll("[data-view]").forEach(tab=>tab.onclick=()=>{
       endInline();
       sessionStorage.setItem(viewKey,tab.dataset.view);
       view.querySelectorAll("[data-view]").forEach(t=>t.setAttribute("aria-selected",String(t===tab)));
-      view.querySelectorAll("[role=tabpanel]").forEach(panel=>panel.hidden=panel.id!=="doc-panel-"+tab.dataset.view);
+      showPanels();
     });
     if(needs){
       view.classList.add("studio-needs");

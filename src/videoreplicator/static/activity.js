@@ -20,6 +20,11 @@
     try { step = localStorage.getItem("mv2-step-" + item.id) || ""; } catch { /* Opens at the project's default step. */ }
     return "#mv-studio/" + item.id + (step ? "/" + step : "");
   }
+  // Copied projects share their first segments; keep the first and the last so two copies stay apart.
+  const shortName = name => {
+    const parts = String(name).split(" · ");
+    return parts.length > 2 ? parts[0] + " · … · " + parts.at(-1) : name;
+  };
   function paintRecent() {
     const items = readRecent().slice(0, 5);
     recent.hidden = !items.length;
@@ -27,7 +32,7 @@
     recent.querySelector("nav").innerHTML = items.map(item => {
       const here = item.kind === "mv" ? current.startsWith("#mv-studio/" + item.id) : current.startsWith("#video/" + item.id);
       return `<a href="${esc(hrefOf(item))}" title="${esc(item.name)}" ${here ? 'aria-current="location"' : ""}>
-        <svg aria-hidden="true"><use href="#i-${item.kind === "mv" ? "music" : "film"}"/></svg><span>${esc(item.name)}</span></a>`;
+        <svg aria-hidden="true"><use href="#i-${item.kind === "mv" ? "music" : "film"}"/></svg><span>${esc(item.kind === "mv" ? shortName(item.name) : item.name)}</span></a>`;
     }).join("");
   }
   function remember(kind, id, name) {
@@ -58,18 +63,19 @@
     };
     look();
   }
-  // Deleted MV projects drop out of the list instead of leaving dead links.
-  async function pruneRecent() {
-    try {
-      const ids = new Set((await (await fetch("/api/mv2/projects")).json()).map(row => row.id));
-      const items = readRecent(), kept = items.filter(item => item.kind !== "mv" || ids.has(item.id));
-      if (kept.length !== items.length) { localStorage.setItem(RECENT, JSON.stringify(kept)); paintRecent(); }
-    } catch { /* Keep the list as it is. */ }
+  // Deleted MV projects drop out of the list instead of leaving dead links. The project list page
+  // announces the projects it read (mv2.js), so nothing is fetched twice.
+  function pruneRecent(rows) {
+    const ids = new Set(rows.map(row => row.id));
+    const items = readRecent(), kept = items.filter(item => item.kind !== "mv" || ids.has(item.id));
+    if (kept.length !== items.length) { localStorage.setItem(RECENT, JSON.stringify(kept)); paintRecent(); }
   }
-  window.addEventListener("hashchange", () => { if (location.hash === "#mv-studio") pruneRecent(); });
+  document.addEventListener("mv2-projects", event => pruneRecent(event.detail));
   window.addEventListener("hashchange", watchVisit);
   watchVisit();
-  pruneRecent();
+  // Opened straight on another page: check once against the server's list (shared with the task drawer).
+  fetch("/api/mv2/projects").then(r => r.ok ? r.json() : Promise.reject())
+    .then(rows => document.dispatchEvent(new CustomEvent("mv2-projects", {detail: rows})), () => {});
 
   /* ───── 任务队列 ───── */
   const foot = sidebar.querySelector(".side-foot");
@@ -98,6 +104,10 @@
   let data = {active: [], failed: [], counts: {active: 0, failed: 0}}, projects = null, projectsRead = 0, timer;
   const clock = iso => { const d = new Date(iso); return isNaN(d) ? "" : pad2(d.getHours()) + ":" + pad2(d.getMinutes()); };
 
+  document.addEventListener("mv2-projects", event => {
+    projects = Object.fromEntries(event.detail.map(row => [row.id, row.name]));
+    projectsRead = Date.now();
+  });
   async function projectNames() {
     if (projects && Date.now() - projectsRead < 60000) return projects;
     try {

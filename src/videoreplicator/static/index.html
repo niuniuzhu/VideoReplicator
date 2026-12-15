@@ -220,6 +220,7 @@
             <label>分析状态<select id="library-status"><option value="">全部</option><option value="not_started">待分析</option><option value="queued">排队中</option><option value="running">进行中</option><option value="failed">失败</option><option value="interrupted">已中断</option><option value="succeeded">已完成</option></select></label>
             <button type="reset" class="text-button" hidden>清除筛选</button>
           </form>
+          <div id="library-error" class="state-message is-error" hidden><span role="status"></span> <button type="button" class="secondary" id="retry-library">重试</button></div>
           <div id="videos">
             <div class="empty"><h3>正在读取视频库…</h3></div>
           </div>
@@ -258,15 +259,15 @@
         <header class="studio-head video-head">
           <nav class="studio-links" aria-label="位置"><a href="#library">视频库</a><span aria-hidden="true">/</span></nav>
           <div class="v2-project-title"><h1 id="detail-title">视频分析</h1></div>
-          <nav class="tab-strip video-steps" aria-label="制作步骤">
-            <a href="#" data-video-step="analysis"><span class="studio-step-n" aria-hidden="true">1</span><span class="studio-step-label">分析</span></a>
-            <a href="#" data-video-step="text"><span class="studio-step-n" aria-hidden="true">2</span><span class="studio-step-label">故事</span></a>
-            <a href="#" data-video-step="assets"><span class="studio-step-n" aria-hidden="true">3</span><span class="studio-step-label">资产</span></a>
-            <a href="#" data-video-step="boards"><span class="studio-step-n" aria-hidden="true">4</span><span class="studio-step-label">分镜成片</span></a>
-          </nav>
           <div class="studio-head-tools"><span id="detail-meta" class="muted"></span>
             <button id="new-round" class="secondary"><svg aria-hidden="true"><use href="#i-refresh" /></svg>新一轮分析</button></div>
         </header>
+        <nav class="studio-steps video-steps" aria-label="制作步骤">
+          <a class="studio-step is-todo" href="#" data-video-step="analysis"><span class="studio-step-mark" aria-hidden="true">1</span><span class="studio-step-text"><b>分析</b><small></small></span></a><i class="studio-step-link" aria-hidden="true"></i>
+          <a class="studio-step is-todo" href="#" data-video-step="text"><span class="studio-step-mark" aria-hidden="true">2</span><span class="studio-step-text"><b>故事</b><small></small></span></a><i class="studio-step-link" aria-hidden="true"></i>
+          <a class="studio-step is-todo" href="#" data-video-step="assets"><span class="studio-step-mark" aria-hidden="true">3</span><span class="studio-step-text"><b>资产</b><small></small></span></a><i class="studio-step-link" aria-hidden="true"></i>
+          <a class="studio-step is-todo" href="#" data-video-step="boards"><span class="studio-step-mark" aria-hidden="true">4</span><span class="studio-step-text"><b>分镜成片</b><small></small></span></a>
+        </nav>
         <button id="toggle-overview" class="secondary" aria-expanded="false" aria-controls="analysis-overview">展开预览与轮次</button>
         <div class="analysis-overview" id="analysis-overview">
           <div class="video-player">
@@ -508,7 +509,7 @@
         <form id="call-filter" class="call-filters">
           <label>作品名称<input type="search" id="call-query" placeholder="搜索视频、歌曲或项目名" /></label>
           <label>调用状态 <select id="call-status"><option value="">全部</option><option value="failed">失败</option><option value="running">进行中</option><option value="succeeded">已完成</option><option value="interrupted">已中断</option></select></label>
-          <button type="submit" class="secondary">筛选</button>
+          <button type="submit" hidden>筛选</button>
           <a id="clear-call-filter" class="text-button" href="#calls" hidden>清除筛选</a>
           <label class="call-polls-toggle"><input type="checkbox" id="call-expand-polls" /> 展开重复轮询</label>
           <details id="call-advanced"><summary>按 ID 筛选</summary><div>          <label>关联范围 <select id="call-scope"><option value="job_id">任务或跟踪</option><option value="round_id">分析轮次</option><option value="mv_record_id">MV 制作记录</option></select></label>
@@ -661,7 +662,12 @@
         <div class="toolbar"><strong data-summary>读取分镜中…</strong><span data-announce class="visually-hidden" role="status"></span>
           <button class="secondary" data-secondary hidden></button><button class="primary" data-action disabled>开始生成</button></div>
         <div class="batch-body">
-          <div class="output-options" data-output role="group" aria-label="本批生成参数" hidden></div>
+          <div class="output-options" data-output role="group" aria-label="本批生成参数" hidden>
+            <label>种子策略 <select name="seed_mode" data-seed-mode>
+              <option value="random">随机种子</option>
+              <option value="reuse">沿用原种子</option>
+            </select></label><small data-seed-summary role="status"></small>
+          </div>
           <p id="batch-motion-hint" data-motion-hint hidden>接尾帧会等待上一镜正在生成的任务完成。延续运镜还会参考上一镜最后 1 秒。</p>
           <p data-error role="alert" hidden></p><button class="text-button" data-reset hidden>重新配置队列</button>
           <button type="button" class="text-button" data-history hidden>查看上次生成记录</button>

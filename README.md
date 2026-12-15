@@ -94,6 +94,8 @@ api_key_env = "VIDEOREPLICATOR_IMAGE_KEY"
 endpoint = "images/generations"
 ```
 
+`retries` 只用于请求没有送达服务的情况：连接失败、连接超时，或服务返回 HTTP 429 拒绝。读取超时、响应中断和 HTTP 5xx 时，服务可能已经处理并计费，因此不自动重发，报错后请先查看调用记录再手动重试。
+
 `parameters` 会传入请求，适合设置中转服务要求的 `enable_thinking` 等参数；不支持的参数请删除。它不能覆盖 `model`、`messages` 和 `stream`。`json_mode = true` 会添加 `response_format = {type = "json_object"}`；默认关闭，以兼容更多中转服务。无论是否打开，应用都会校验响应 JSON。
 
 默认改写模型接收分析和关键帧，需要支持 `image_url`。若使用纯文本模型，明确设置 `include_keyframes = false`，将只使用分析结果。默认视觉模型接收经过降采样的 MP4 Base64 `video_url`；如果中转只支持图片，设置 `models.vision.input_mode = "frames"`，改传带时间位置的图片序列。
@@ -130,7 +132,7 @@ Chat Completions 模式默认传裸 Base64；若中转要求 `data:audio/wav;bas
 | MV 听感 | `music-listening.txt` 提供给 Gemini 分析整首歌曲 |
 | MV 导演台 · 歌曲分析 | `mv2-song.txt` 根据听感和带时间的歌词写全曲解读，并把全曲切成首尾相接的歌曲段落；方案、剧本和切镜都以它为准 |
 | MV 导演台 · 方案 | `mv2-format-pick.txt` 推荐 MV 类型，`mv2-format-<类型>.txt` 定义各类型的简介、字段及其所属阶段（方案、设定、分镜）和各步骤的规则，`mv2-directions.txt` 按类型生成候选方案 |
-| MV 导演台 · 剧本与设定 | `mv2-script.txt` 按方案写分段剧本，`mv2-bible.txt` 写视觉设定、类型设定和每个人物、地点、道具的外观设定，`mv2-references.txt` 定义各类主体参考图的版式（实拍 / 非实拍）和要带上的视觉设定 |
+| MV 导演台 · 剧本与设定 | `mv2-script.txt` 按方案写分段剧本，`mv2-bible.txt` 写视觉设定、类型设定和每个人物、地点、道具的外观设定，`mv2-references.txt` 定义各类主体参考图的版式（实拍 / 非实拍）和要带上的视觉设定，`mv2-ref-variant.txt` 把图位描述改写成一条变体（参考图页的「换一版描述」） |
 | MV 导演台 · 分镜 | `mv2-board-plan.txt` 是切镜规则，随剧本和设定交给 `mv-cut-plan.txt` 生成切镜计划；`mv2-continuity.txt` 逐对复核相邻镜头的连戏；`mv-h3-prompt.txt` 按锁定的计划写逐镜提示词，程序把原曲音乐落点换算成镜内秒数；`mv2-board-references.txt` 说明每张参考图画的是谁、怎样选主图 |
 | MV 导演台 · 首帧、改写与拍摄 | `mv2-first-frame.txt` 按镜头的参考图和设定画首帧；单镜改写以 `mv-shot-rewrite.txt` 为系统提示词，附加 `mv2-shot-rewrite.txt` 的剧本规则；`mv2-vocal-playback.txt` 附在视频提示词末尾，规定对口型；`picture.txt` 标注发给模型的参考图 |
 | 旧版 MV 制作记录 | `mv-direction.txt` 自动生成创作方向，`mv-storyboard.txt` 与 `mv-shot.txt` 用于「经典直出」，`mv-cut-plan.txt` 与 `mv-h3-prompt.txt` 用于「先规划切镜」「视觉模型规划」，`mv-shot-rewrite.txt` 改写单镜 |
@@ -157,7 +159,7 @@ Chat Completions 模式默认传裸 Base64；若中转要求 `data:audio/wav;bas
    - 在资产页的“生成画质”选择“跟随配置”“草图”“标准”或“高画质”，然后照常生成候选图或候选组。当前标签页会记住选择，新任务提交时锁定画质，整组后续机位和失败重试沿用它。每次任务的画质可在“生图记录”中查看。
    - 打开候选图的大图预览，点“编辑此图”，写明修改要求。局部编辑可勾选“框选修改区域”，在原图上拖动或点两个对角。点“生成新候选图”后会另存结果，结果可继续编辑或选用。场景会另存为候选组，其他机位复用原组图片。
 6. 在分镜版本中逐段复制提示词，或点击“生成视频”。每段使用该版本保存的选图（最多 9 张），无图时使用纯文本。页面显示输出时长：按接口要求向上取整，最短 4 秒。进度和下载链接在片段下方展示，刷新后仍可查看；已取得远端任务 ID 的任务在服务重启后继续查询。查询或下载遇到临时网络错误时，工作台沿用远端任务 ID，依次等待 5、10、20、40、60 秒自动重试。下载中断后会重新下载完整文件；重试用尽后可点击“继续获取视频”。成功的 MP4 存入对应的本地任务目录。
-7. 从侧栏「调用记录」查看全部调用，可按任务或跟踪 ID、分析轮次、MV 记录和状态筛选。业务页的“查看调用”直接打开对应范围。列表显示摘要，打开详情可查看请求和响应。视频提交、轮询和下载分开记录，本页同一任务的成功轮询默认合并显示。提交响应丢失时可查看未确认提示。MV 分镜失败时可从错误旁打开本次跟踪，即使尚未创建制作记录。
+7. 从侧栏「调用记录」查看全部调用，可按任务或跟踪 ID、分析轮次、MV 记录和状态筛选。业务页的“查看调用”直接打开对应范围。列表显示摘要，打开详情可查看请求和响应。视频提交、轮询和下载分开记录，本页同一任务的成功轮询默认合并显示；MV 镜头的调用标出镜号。按作品名称搜索时边输入边筛选。提交响应丢失时可查看未确认提示。MV 分镜失败时可从错误旁打开本次跟踪，即使尚未创建制作记录。
 
 删除视频会删除程序保存的副本、预览、全部轮次和关联分镜；最初上传的源文件不受影响。删除单轮会删除该轮和关联分镜，保留原视频和其他轮次。删除前有确认，排队或运行中的任务不能删除。
 
@@ -165,7 +167,7 @@ Chat Completions 模式默认传裸 Base64；若中转要求 `data:audio/wav;bas
 
 ### 资产库
 
-资产库汇集导演台生成或上传的参考图与首帧、旧版 MV 记录里的图片和故事资产，图片按内容哈希去重，同一张图可有多个来源。列表每页 24 张，可按名称搜索、按来源项目和来源类型筛选，可切换缩略图大小。打开一张图可查看尺寸、生成提示词、来源以及被哪些项目或镜头使用，也可重命名、下载或删除。也可以直接上传图片供之后选用。导演台参考图位和故事资产都可以「从资产库选」；故事中的场景资产需按机位数依次选图。
+资产库汇集导演台生成或上传的参考图与首帧、旧版 MV 记录里的图片和故事资产，图片按内容哈希去重，同一张图可有多个来源。列表每页 24 张，可按名称搜索、按来源项目和来源类型筛选，可切换缩略图大小。拍摄时从成片截取或在生成弹窗上传的帧默认不列出，勾选「含拍摄截帧」后显示。打开一张图可查看尺寸、生成提示词、来源以及被哪些项目或镜头使用，也可重命名、下载或删除。也可以直接上传图片供之后选用。导演台参考图位和故事资产都可以「从资产库选」；故事中的场景资产需按机位数依次选图。
 
 删除后，图片文件和对应的 MV 素材副本被清除，资产记录保留为墓碑，避免下次同步时被重新导入；已经提交的视频任务继续使用各自的输入快照。图片文件丢失时，列表标为缺失。
 
@@ -199,9 +201,9 @@ Chat Completions 模式默认传裸 Base64；若中转要求 `data:audio/wav;bas
 
 ### MV 单镜和批量成片
 
-拍摄页分三栏：左侧版本栏用大缩略图列出本镜的全部成片，标「成片用」的是成片页和导出使用的版本（已选用的版本，未选用时为最新一版），上下方向键切换；中间是预览，有首帧时显示首帧；右侧检视器分「本镜 | 素材」两个页签，本镜页显示时间、主参考图、首帧、提示词和规划备注，素材页列出本版共用的参考图，标出当前镜头用到哪些，点开素材可查看用到它的镜头、替换本版共用图或从替换记录恢复。窄屏时版本栏移到预览下方，860 px 以下整页纵排。
+拍摄页分三栏：左侧版本栏用大缩略图列出本镜的全部成片，标「成片用」的是成片页和导出使用的版本（「已固定」的版本；没有固定时「自动选最新」一版，点「固定用这版」后再生成新版本也不变），上下方向键切换；中间是预览，有首帧时显示首帧；右侧检视器分「本镜 | 素材」两个页签，本镜页显示时间、主参考图、首帧、提示词和规划备注，素材页列出本版共用的参考图，标出当前镜头用到哪些，点开素材可查看用到它的镜头、替换本版共用图或从替换记录恢复。窄屏时版本栏移到预览下方，860 px 以下整页纵排。
 
-底部整宽时间线有镜头、歌词和音频三轨，音频轨按歌曲分析分段并标出听感里的重音。点镜头切换并把原曲定位到镜头开头，点刻度、歌词或波形定位播放头；`[`、`]` 切换上一镜和下一镜。时间线上可拖出一个选区循环播放或连播，拖动时吸附到节拍、歌词边、重音和切点（按住 Alt 不吸附）；选区可直接导出为一段视频，或右键重拍选区内的镜头，触屏长按也可打开菜单。镜头块上的「N 版」角标或右键菜单可切换版本、设为成片；「对比」把本镜所有版本并排、按同一播放头同步播放。成片比镜头短（末帧定格）或长（尾部被裁）、或提示词在成片生成后改过时，时间线和检视器会标出。
+底部整宽时间线有镜头、歌词和音频三轨，音频轨按歌曲分析分段并标出听感里的重音。点镜头切换并把原曲定位到镜头开头，点刻度、歌词或波形定位播放头；`[`、`]` 切换上一镜和下一镜。时间线标题栏的「播放方式」可选本镜一次、本镜循环、连播或全片循环。时间线上可拖出一个选区循环播放或连播，拖动时吸附到节拍、歌词边、重音和切点（按住 Alt 不吸附）；选区可直接导出为一段视频，或右键重拍选区内的镜头，触屏长按也可打开菜单。镜头块上的「N 版」角标或右键菜单可切换版本、设为成片；「对比」把本镜所有版本并排、按同一播放头同步播放。成片比镜头短（末帧定格）或长（尾部被裁）、或提示词在成片生成后改过时，时间线和检视器会标出。
 
 在生成对话框可切换参数来源、改写提示词、替换参考图及设置首尾帧。提示词菜单里的「设为本镜默认内容」保存后续生成使用的输入。历史成片可预览、选用、下载，或从更多操作打开对应的调用记录。导演台生成的视频提示词末尾会附上 `mv2-vocal-playback.txt` 的对口型规则：只有画面中明确在唱且嘴部可见的人物对口型，其他时段歌声作为画外配乐。
 
@@ -335,10 +337,12 @@ data/
 | `POST /projects/{pid}/name`、`POST /projects/{pid}/copy`、`PUT /projects/{pid}/current` | 重命名；复制为新项目（`upto` 为 `song`、`script` 或 `board`）；记住当前线的方案、剧本和分镜版本 |
 | `POST /projects/{pid}/audio`、`GET /projects/{pid}/audio` | 上传歌曲（JSON 含文件名和 Base64）、播放原曲 |
 | `POST /projects/{pid}/listen?redo=false`、`PUT /projects/{pid}/lyrics` | 补齐听感、歌词和歌曲分析，`redo=true` 重新分析听感；逐行修改歌词 |
+| `GET /projects/{pid}/running` | 占用项目的长操作（歌曲分析、写剧本、生图等）及已耗时秒数，没有时为 `null`；快速保存不报告 |
 | `POST /projects/{pid}/directions`、`GET /projects/{pid}/direction-task` | 按 `format`（或 `auto`）和 `count` 排队生成一批方案；读取最近一次方案任务 |
 | `DELETE /projects/{pid}/directions/{did}`、`POST /projects/{pid}/directions/delete` | 删除一个或多个方案 |
 | `POST /projects/{pid}/script-drafts`、`POST /projects/{pid}/scripts?version=`、`PUT /projects/{pid}/scripts/{version}` | 采用方案建立剧本草稿、把草稿写成剧本与设定、修改剧本或设定 |
 | `POST /projects/{pid}/slots`、`POST /projects/{pid}/slots/{number}`、`DELETE /projects/{pid}/slots/{number}` | 新增参考图位；为图位生成、上传或从资产库选图；删除图位 |
+| `POST /projects/{pid}/refs/vary-prompt` | 用改写模型和 `mv2-ref-variant.txt` 把填写的图位描述改成一条变体描述并返回，不保存 |
 | `POST /projects/{pid}/slots/{number}/move/{position}`、`POST /projects/{pid}/slots/{number}/remove/{aid}` | 调整图位顺序、移除图位中的图片 |
 | `GET /assets`、`GET /assets/{aid}`、`GET /assets/{aid}/prompt` | 资产库全部图片、读取图片、读取生成提示词 |
 | `POST /projects/{pid}/boards` | 按剧本版本、所选图位、单镜时长上限和要求切镜 |
@@ -369,6 +373,7 @@ data/
 | `GET /api/mv/records/{record_id}/media/{digest}` | 读取制作记录保存的原曲片段、参考图或首帧 |
 | `GET /api/mv/records/{record_id}/frame-sources`、`GET /api/mv/records/{record_id}/frame-sources/{job_id}/{edge}` | 列出可选的成片帧来源，或读取指定首帧/尾帧 |
 | `GET /api/mv/records/{record_id}/versions/{version}/batch`、`POST /api/mv/records/{record_id}/versions/{version}/batch`、`POST /api/mv/records/{record_id}/versions/{version}/batch/{run_id}/resume` | 查看、启动或恢复批量计划 |
+| `POST /api/mv/records/{record_id}/versions/{version}/batch/{run_id}/stop`、`…/skip` | 暂停批量（已提交的镜头继续生成）；跳过失败的镜头继续下一镜 |
 | `GET /api/mv/records/{record_id}/versions/{version}/clips/{clip_index}/videos/{job_id}/upscale`、`POST /api/mv/records/{record_id}/versions/{version}/clips/{clip_index}/videos/{job_id}/upscale` | 预估尺寸或排队生成超分版 |
 | `PUT /api/mv/records/{record_id}/versions/{version}/clips/{clip_index}/videos/{job_id}/sequence-quality/{video_id}` | 保存本成片在连看中使用的画质 |
 | `POST /api/videos/junction-preview`、`POST /api/videos/export-sequence` | 以有序任务 ID 数组预览接点或导出同一方案的连续成片 |
@@ -379,16 +384,18 @@ data/
 ## 验证与限制
 
 ```bash
-python -m unittest discover -s tests -v
+python scripts/check.py           # 按 git 改动挑选并运行相关测试；--plan 只列出，--all 全部运行
+python -m unittest discover -s tests
+python scripts/update_fixtures.py # 接口、表结构或 mv2 字段有意变更后，重新生成 tests/fixtures/*.json
 ```
 
 测试使用临时 SQLite、本地合成媒体、真实 FFmpeg 和模拟 HTTP 模型调用。覆盖普通视频流程、三种 ASR 协议、原轮继续和快照、MV 版本与批量恢复、超分、连看导出、调用日志、API / SQLite 契约和删除回滚。
 
-维护导演台及资产库时，可先分别运行 `python -m unittest discover -s tests -p test_mv2.py` 和 `python -m unittest discover -s tests -p test_catalog.py`。浏览器用例还验证资产库筛选后点击的是当前结果，以及剧本连续补图时使用的是上一步返回的项目版本。
+`check.py` 按改动的模块挑选导入了它的测试；改了存储、worker、远端视频等核心模块时运行全量。改了 `static/` 时运行浏览器回归，改提示词时还会核对 `defaults/prompts/` 与 `prompts/` 两份副本是否一致。浏览器用例还验证资产库筛选后点击的是当前结果，以及剧本连续补图时使用的是上一步返回的项目版本。
 
 当前已在 Windows + Python 3.12 上验证；代码采用跨平台路径、进程锁和子进程调用，macOS/Linux 的实机验证尚未执行。中转服务的实际视频/音频支持与模型输出质量，需要填写真实配置后验证。
 
-截至 2026-12-08，Python 套件 124 项中 123 项通过、1 项真实模型测试（`test_mv2_prompt_live.py`）按配置跳过，浏览器回归覆盖 125 组布局快照。导演台流程重排（歌曲分析、设定层、按镜首帧）的范围与未验证项见[重构记录](docs/REFACTORING.md#mv-pipeline-2026-12-08)。真实模型的出稿质量（设定、参考图、首帧）尚未在真实项目上验证。
+截至 2026-12-11，Python 套件 133 项中 132 项通过、1 项真实模型测试（`test_mv2_prompt_live.py`）按配置跳过，浏览器回归覆盖 62 组布局快照。导演台流程重排（歌曲分析、设定层、按镜首帧）的范围与未验证项见[重构记录](docs/REFACTORING.md#mv-pipeline-2026-12-08)。真实模型的出稿质量（设定、参考图、首帧）尚未在真实项目上验证。
 
 `.claude/launch.json` 中的 `app-no-worker` 在 8766 端口启动不带后台任务的服务副本，用于在不影响正在运行的服务的前提下检查页面；`redesign-prototype` 在 8790 端口提供 `docs/redesign/` 下的设计稿。
 
@@ -408,5 +415,6 @@ python -m unittest discover -s tests -v
 - [工作台交互与响应式布局](docs/UI-UX-REDESIGN.md)
 - [2026-11-18 工作台走查](docs/UI-UX-WALKTHROUGH-2026-11-18.md)
 - [排版与可读性审查](docs/TYPOGRAPHY-AUDIT.md)
+- [2026-12-15 代码与界面审阅](docs/CODE-REVIEW-2026-12-15.md)
 - [主设计规范](design-system/videoreplicator/MASTER.md)
 - 设计稿：[导演台七步流程](docs/redesign/seven-steps.html)、[拍摄 / 成片布局](docs/redesign/shoot-split.html)、[导演台桌面](docs/mv2-director-desk.html)

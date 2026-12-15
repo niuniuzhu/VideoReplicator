@@ -9,9 +9,9 @@ import time
 from urllib.parse import unquote, urlsplit
 
 from .assets import generate_asset_image, plan_scene_views
-from .config import AppConfig, Config
+from .config import AppConfig, current as current_config
 from . import media
-from .mv2 import generate_direction_batch
+from .mv2 import SAVED_DIRECTIONS, generate_direction_batch
 from .mv_batch import advance_batches
 from .models import ModelClient
 from .schema import Analysis, FullScript, Story, Storyboard, VisualResult, h3_prompt, validate_timeline
@@ -126,7 +126,7 @@ class Service:
             config = self.config
             try:
                 # Model credentials and prompts are loaded for each task, then snapshotted.
-                config = Config(self.config.path)
+                config = current_config(self.config.path)
                 if config.data != self.store.root:
                     raise ValueError("data_dir 已更改，请重启服务")
                 folder = self.store.root / "jobs" / job_id
@@ -174,6 +174,8 @@ class Service:
             snapshot = self.store.root / "jobs" / job_id / "image-config.json"
             if snapshot.exists():
                 request["quality"] = read_json(snapshot).get("parameters", {}).get("quality")
+        if old["kind"] == "mv2_directions" and (self.store.root / "jobs" / job_id / SAVED_DIRECTIONS).exists():
+            request["saved_batch"] = job_id  # The model already answered; the retry only writes the batch.
         if old["kind"] == "rewrite":
             cached = request.get("script_job_id", job_id)
             if (self.store.root / "jobs" / cached / "full-script.json").exists():
@@ -184,7 +186,7 @@ class Service:
         board = self.store.get(board_id, "storyboard")
         if not 0 <= clip_index < len(board["result"]["clips"]):
             raise ValueError("片段序号无效")
-        settings = Config(self.config.path).model("video")
+        settings = current_config(self.config.path).model("video")
         return self.store.enqueue("video_generation", {"story_id": board["parent_id"],
             "storyboard_id": board_id, "clip_index": clip_index, "base_url": settings["base_url"].rstrip("/")})
 
@@ -231,7 +233,7 @@ class Service:
         return self.store.enqueue("asset", request)
 
     def _image_quality(self, quality):
-        settings = Config(self.config.path).model("image")
+        settings = current_config(self.config.path).model("image")
         return quality if quality is not None else settings.get("parameters", {}).get("quality")
 
     def enqueue_asset_edit(self, asset_id, instruction, source_group=None, region=None, quality=None):

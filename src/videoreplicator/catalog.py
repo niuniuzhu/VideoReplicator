@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 from .mv2_projects import cut_label
 from .storage import now, read_json
 from .mv_records import uploaded_frame
+from .config import current as current_config
 
 
 def inspect_image(data, mime):
@@ -101,9 +102,22 @@ class Catalog:
             raise ValueError("缺失资产：图片内容已改变 · " + row["name"])
         return dict(row), data
 
+    def _pending(self, db):
+        """Whether any picture is still to be imported (a failed one stays pending and is tried again).
+        Read-only, so listing the catalog takes the write lock only when there is something to add."""
+        seen = {r[0] for r in db.execute("SELECT source FROM picture_sources")}
+        return (any(path.stem not in seen for path in self.folder.glob("*.json"))
+                or db.execute("""SELECT 1 FROM mv_media m JOIN mv_records r ON r.id=m.record_id
+                    WHERE m.mime LIKE 'image/%' AND NOT EXISTS(SELECT 1 FROM picture_sources
+                    WHERE source='/api/mv/records/'||m.record_id||'/media/'||m.digest) LIMIT 1""").fetchone()
+                or db.execute("""SELECT 1 FROM records WHERE kind='asset'
+                    AND NOT EXISTS(SELECT 1 FROM picture_sources WHERE source=records.id) LIMIT 1""").fetchone())
+
     def sync(self):
         problems = []
         with self.store.connect() as db:
+            if not self._pending(db):
+                return problems
             db.execute("BEGIN IMMEDIATE")
             self._sync_project_images(db, problems)
             self._sync_mv_media(db, problems)
@@ -192,11 +206,15 @@ class Catalog:
         return refs
 
 
+# Pictures an MV shooting record saved as inputs (see Store.save_mv_media).
+SHOOTING_KIND = "MV 制作 v2"
+
+
 def register(app, store, config):
     cat=Catalog(store)
     api=APIRouter(prefix="/api/catalog",tags=["资产库"])
     @api.get("")
-    def listing(q:str="", project:str="", kind:str="", page:int=Query(1,ge=1)):
+    def listing(q:str="", project:str="", kind:str="", page:int=Query(1,ge=1), shooting:bool=True):
         issues=cat.sync()
         with store.connect() as db:
             labels={r[0]:r[1] for r in db.execute("SELECT id,name FROM mv_records")}
@@ -214,8 +232,11 @@ def register(app, store, config):
             projects={s["project"]:labels.get(s["project"], fallback_label(s["project"])) for s in sources}
             kinds=sorted({s["kind"] for s in sources})
             where=""" WHERE p.deleted=0 AND instr(lower(p.name),lower(?)) AND EXISTS(
-                SELECT 1 FROM picture_sources s WHERE s.picture=p.id AND (?='' OR s.project=?) AND (?='' OR s.kind=?))"""
-            args=(q,project,project,kind,kind)
+                SELECT 1 FROM picture_sources s WHERE s.picture=p.id AND (?='' OR s.project=?) AND (?='' OR s.kind=?)
+                AND (? OR s.kind<>?))"""
+            # shooting=false leaves out pictures that only came in as shooting inputs (frames cut from
+            # takes, frames uploaded in the generate dialog); kind still picks them when asked for.
+            args=(q,project,project,kind,kind,shooting or kind==SHOOTING_KIND,SHOOTING_KIND)
             total=db.execute("SELECT count(*) FROM pictures p"+where,args).fetchone()[0]
             pages=max(1,(total+23)//24);page=min(page,pages)
             items=[]
@@ -228,7 +249,7 @@ def register(app, store, config):
             return dict(items=items,total=total,page=page,pages=pages,projects=projects,kinds=kinds,issues=issues)
     @api.post("")
     def upload(body:Upload):
-        if len(body.data)>config.app.max_model_file_mb*1024**2*4/3+100:
+        if len(body.data)>current_config(config.path).app.max_model_file_mb*1024**2*4/3+100:
             raise ValueError("图片超过大小限制")
         mime,data=uploaded_frame(body.data)
         if not body.name.strip(): raise ValueError("请填写图片名称")

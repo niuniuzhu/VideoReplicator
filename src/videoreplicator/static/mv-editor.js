@@ -1,5 +1,5 @@
 import {bindRewriteSession} from "./mv-prompt-rewrite.js";
-import {bindPromptHistory, bindSaveDefault} from "./mv-prompt-history.js";
+import {bindPromptHistory} from "./mv-prompt-history.js";
 import {setupFramePicker} from "./mv-frame-picker.js";
 import {bindEditorSource, bindPromptDraft} from "./mv-editor-source.js";
 import {bindEditorReferences} from "./mv-editor-references.js";
@@ -44,7 +44,6 @@ function bindPromptEditing(card, board, index, {review, select, clipPath, tasks,
   const dismiss = review.querySelector("[data-dismiss]");
   const source = review.querySelector("[data-source]");
   const prompt = review.querySelector("[data-run-prompt]");
-  const saveDefault = review.querySelector("[data-save-default]");
   const promptEditor = review.querySelector("[data-prompt-editor]");
   const rewrite = review.querySelector("[data-rewrite]");
   const draft = review.querySelector("[data-draft]");
@@ -70,19 +69,12 @@ function bindPromptEditing(card, board, index, {review, select, clipPath, tasks,
     references.updateReferenceSelection(locked);
     dismiss.textContent = busy ? "关闭" : review.dataset.discardArmed ? "放弃修改" : "取消";
     draft.hidden = !task?.result?.prompt;
-    saveDefault.disabled = stale || locked;
     if (stale) {
-      editorStatus.textContent = "本镜默认内容已更新。请重新打开后再保存。";
+      editorStatus.textContent = "本镜内容已在其他位置更新，请重新打开后再编辑。";
     } else if (task?.error) editorStatus.textContent = task.error;
     return busy;
   }
   review.addEventListener("close",() => { if (!review.open && tasks.refreshEditor === syncEditor) tasks.refreshEditor = null; });
-  bindSaveDefault(review, clip, clipPath, versions, references, () => {
-    updatePrompt();
-    history.updateRevisions();
-    syncEditor();
-    session.forgetEntry();
-  });
   function sourceChanged() {
     session.forgetEntry();
     requirements.value = "";
@@ -102,7 +94,7 @@ function bindPromptEditing(card, board, index, {review, select, clipPath, tasks,
   return {prepare, sourceChanged, submitted, syncEditor, syncRewriteFeedback:session.syncRewriteFeedback};
 }
 
-function bindGenerationSubmit(card, review, index, {clipPath, references, picker, versions, refresh, onSubmitted}) {
+function bindGenerationSubmit(card, review, clip, {clipPath, references, picker, versions, refresh, updatePrompt, onSubmitted}) {
   const button = card.querySelector("[data-generate]");
   const status = card.querySelector("[data-clip-status]");
   const confirmVersion = review.querySelector("[data-confirm-version]");
@@ -111,6 +103,8 @@ function bindGenerationSubmit(card, review, index, {clipPath, references, picker
     if (!review.open || confirmVersion.disabled || event.detail > 1 || button.disabled || card.dataset.submitting === "true") return;
     if (!versions.validEnding()) return;
     if (!references.checkReferences(prompt)) return;
+    let savedDefaults = false;
+    let submitted = false;
     const prevLabel = confirmVersion.textContent;
     confirmVersion.disabled = true;
     confirmVersion.textContent = "正在提交…";
@@ -126,6 +120,26 @@ function bindGenerationSubmit(card, review, index, {clipPath, references, picker
           model: genSettings.model, resolution: genSettings.resolution, ratio: genSettings.ratio
         }));
       } catch {}
+      const baselineInputs = await references.requestInputs({includeBaseline: true});
+      const currentExcluded = [...(clip.excluded_images || [])].sort((a, b) => a - b);
+      const nextExcluded = [...(baselineInputs.excluded_images || [])].sort((a, b) => a - b);
+      const contentChanged = prompt.value.trim() !== effectivePrompt(clip).trim()
+        || Object.keys(baselineInputs.images).length > 0
+        || baselineInputs.image_count !== references.defaultPhotos().length
+        || currentExcluded.length !== nextExcluded.length
+        || currentExcluded.some((v, i) => v !== nextExcluded[i]);
+      if (contentChanged && versions.expectedEdit === (clip.edit_number || 0)) {
+        const edited = await api(clipPath, {
+          method: "PUT",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({expected: versions.expectedEdit, prompt: prompt.value, ...baselineInputs})
+        });
+        Object.assign(clip, edited);
+        versions.expectedEdit = edited.edit_number;
+        references.reset({images:references.defaultPhotos(), excluded_images:clip.excluded_images || []});
+        savedDefaults = true;
+        updatePrompt();
+      }
       await post(clipPath + "/videos", {
         ...genSettings,
         ...await references.requestInputs(),
@@ -133,6 +147,7 @@ function bindGenerationSubmit(card, review, index, {clipPath, references, picker
         ...await picker.submission(),
         edit_number:versions.expectedEdit
       });
+      submitted = true;
       delete card.dataset.submitting;
       confirmVersion.textContent = prevLabel;
       confirmVersion.disabled = false;
@@ -143,12 +158,14 @@ function bindGenerationSubmit(card, review, index, {clipPath, references, picker
       delete card.dataset.submitting;
       confirmVersion.textContent = prevLabel;
       confirmVersion.disabled = false;
-      status.dataset.state = "failed";
+      status.dataset.state = submitted ? "running" : "failed";
       status.setAttribute("role", "status");
-      status.textContent = error.message;
       const modalStatus = review.querySelector("[data-editor-status]");
       modalStatus.hidden = false;
-      modalStatus.textContent = "提交失败：" + error.message;
+      const message = submitted ? "任务已提交，刷新状态失败。" : savedDefaults ? "本镜修改已保存，生成提交未确认。请检查任务状态后重试。" : "提交失败：";
+      modalStatus.textContent = message + error.message;
+      status.textContent = submitted || savedDefaults ? modalStatus.textContent : error.message;
+      if (!submitted && savedDefaults) confirmVersion.textContent = "重试生成";
       button.disabled = false;
       if (error.message.includes("已有视频生成任务")) await refresh();
     }
@@ -207,8 +224,8 @@ export function bindClipEditor(card, board, index, {path, refresh, updatePrompt}
   const editing = bindPromptEditing(card, board, index, {
     review, select, clipPath, tasks, promptDraft, picker, references, versions, updatePrompt
   });
-  bindGenerationSubmit(card, review, index, {
-    clipPath, references, picker, versions, refresh, onSubmitted() {
+  bindGenerationSubmit(card, review, clip, {
+    clipPath, references, picker, versions, refresh, updatePrompt, onSubmitted() {
       editing.submitted();
       tasks.notify(board.record_id);
     }

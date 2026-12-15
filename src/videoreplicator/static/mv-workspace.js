@@ -70,7 +70,7 @@ export function createWorkspace(board, cards, studio) {
   rail.innerHTML = `<header><h2>时间线</h2><select aria-label="筛选镜头"></select><p class="muted" data-summary></p>
         ${studio.review
           ? '<span class="studio-tl-hint">点任意位置，从那一刻播放</span><span class="studio-tl-legend" aria-hidden="true"><span data-k="ready">成片</span><span data-k="standin">代替画面</span></span>'
-          : '<span class="studio-tl-hint">Shift + 点击或拖动：选一段 · 单击取消</span><span class="studio-tl-legend" aria-hidden="true"><span data-k="ready">已有成片</span><span data-k="running">生成中</span><span data-k="failed">生成失败</span><span data-k="idle">待生成</span></span>'}
+          : '<span class="studio-tl-hint is-fine">Shift + 点击或拖动：选一段 · 单击取消</span><span class="studio-tl-hint is-coarse">点歌词或接缝菱形：选一段 · 点别处取消</span><span class="studio-tl-legend" aria-hidden="true"><span data-k="ready">已有成片</span><span data-k="running">生成中</span><span data-k="failed">生成失败</span><span data-k="idle">待生成</span></span>'}
         <div class="studio-tl-zoom tab-strip segmented" role="group" aria-label="时间线缩放"><button type="button" data-zoom="1" aria-pressed="true">适应</button><button type="button" data-zoom="2" aria-pressed="false">2×</button><button type="button" data-zoom="4" aria-pressed="false">4×</button></div>
         <button type="button" class="icon-button studio-tl-fold" data-tl-fold aria-expanded="true"><svg aria-hidden="true"><use href="#i-down"/></svg></button></header>
       <div class="studio-tl-scroll"><div class="studio-tl-grid"><div class="studio-tl-heads" aria-hidden="true"><span></span><span>镜头</span><span>歌词</span><span>音频</span></div>
@@ -312,7 +312,8 @@ export function createWorkspace(board, cards, studio) {
   }
   function seekAt(event) { seekTo(timeAt(event)); }
   const filter = rail.querySelector("select");
-  filter.hidden = !!studio?.review;
+  // A timeline keeps every shot at its time; 拍摄 shows states in the shot blocks and the legend.
+  filter.hidden = !!studio;
   const labels = {idle:"待生成",queued:"排队中",running:"生成中",ready:"已有成片",failed:"生成失败",interrupted:"已中断",cancelled:"已取消"};
   for (const [value,label] of Object.entries({all:"全部",...labels})) filter.add(new Option(label,value));
   const list = rail.querySelector("nav");
@@ -360,9 +361,10 @@ export function createWorkspace(board, cards, studio) {
         originalNote.hidden=!original || (!excluded && original.url===reference);
         const notes=originalNote.closest(".studio-inspector");
         notes.hidden=originalNote.hidden && notes.querySelectorAll("p").length===1;
+        const stageStill = (clip.first_frame?.planned && clip.first_frame.url) || reference;
         const img=card.querySelector("[data-stage-image], .mv-desk-excerpt img");
-        if(img && img.getAttribute("src")!==reference && reference)img.src=reference;
-        if(img)img.hidden=!!excluded || !reference;
+        if(img && img.getAttribute("src")!==stageStill && stageStill)img.src=stageStill;
+        if(img)img.hidden=!stageStill || (!clip.first_frame?.planned && !!excluded);
       }
       const source = takes.value ? "/api/mv/records/" + encodeURIComponent(board.record_id) +
         "/frame-sources/" + encodeURIComponent(takes.value) + "/first_frame?thumbnail=true" : reference;
@@ -527,6 +529,19 @@ export function createWorkspace(board, cards, studio) {
         subline.append(duration);
         heading.append(subline);
         heading.querySelector(".mv-shot-actions").append(card.querySelector("[data-generate]"));
+        const statusBar = heading.querySelector(".mv-shot-status");
+        const taskBtn = heading.querySelector("[data-task-toggle]");
+        const cancelBtn = heading.querySelector("[data-cancel-running]");
+        if (statusBar && taskBtn) {
+          taskBtn.className = "text-button studio-job-act";
+          taskBtn.textContent = "任务详情";
+          statusBar.append(taskBtn);
+        }
+        if (statusBar && cancelBtn) {
+          cancelBtn.className = "text-button danger studio-job-act";
+          cancelBtn.textContent = "取消生成";
+          statusBar.append(cancelBtn);
+        }
 
         const source=card.querySelector(":scope > details.mv-metadata:not([data-task-details])");
         const notes=document.createElement("details");

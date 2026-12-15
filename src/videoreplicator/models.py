@@ -64,9 +64,15 @@ class ModelClient:
                 except httpx.TransportError as exc:
                     entry.update(status="failed", elapsed_seconds=round(time.monotonic() - began, 3), error=type(exc).__name__)
                     self._write_log(self.last_call, entry)
-                    if attempt < retries:
+                    # Only a request that never reached the service is sent again. After a read timeout or a
+                    # dropped response the model may already have run (and billed) it, so a person decides.
+                    unsent = isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout))
+                    if unsent and attempt < retries:
                         time.sleep(2 ** attempt)
                         continue
+                    if not unsent:
+                        raise ValueError(f"{self.role} 响应中断（{type(exc).__name__}）：服务可能已处理此请求，"
+                                         "未自动重发，请查看调用记录后再重试") from exc
                     raise ValueError(f"{self.role} 网络错误：{type(exc).__name__}；请检查地址和代理") from exc
                 try:
                     raw = response.json()
@@ -87,7 +93,8 @@ class ModelClient:
                 if no_words:
                     self.last_response = raw
                     return {"output": {"text": ""}}
-                if (response.status_code == 429 or response.status_code >= 500) and attempt < retries:
+                # 429 means the request was refused before any work; a 5xx may follow work already done.
+                if response.status_code == 429 and attempt < retries:
                     time.sleep(2 ** attempt)
                     continue
                 if response.is_error:

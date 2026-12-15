@@ -18,9 +18,10 @@ from pydantic import BaseModel, Field, ValidationError
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.background import BackgroundTask
 
-from .config import Config
+from .config import Config, current as current_config, remember
 from . import mv_records as mv_records_store
 from . import mv_batch
+# Tests patch videoreplicator.web.generate_mv_prompt and rewrite_one_clip: keep them imported here.
 from .mv import MVDirection, MVDirectionInput, MVInput, generate_mv_direction, generate_mv_prompt, rewrite_one_clip
 from .mv_clip import MVOutputOptions
 from .music_listening import analyze_song
@@ -165,7 +166,7 @@ def register_mv_routes(app, config, service, submission_lock):
             raise ValueError("参考图与资产编号不匹配")
         with service.store.connect() as db:
             for index,uri in enumerate(body.images):
-                if len(uri)>config.app.max_model_file_mb*1024**2*4/3+100:
+                if len(uri)>current_config(config.path).app.max_model_file_mb*1024**2*4/3+100:
                     raise ValueError("图片超过大小限制")
                 mime,data=mv_records_store.uploaded_frame(uri)
                 inspect_image(data,mime)
@@ -184,7 +185,7 @@ def register_mv_routes(app, config, service, submission_lock):
     @app.post("/api/mv/direction", tags=["MV 制作"])
     def mv_direction(body: MVDirectionInput, request: Request) -> MVDirection:
         validate_pictures(body)
-        current = Config(config.path)
+        current = current_config(config.path)
         owner = body.record_id or identifier("mv")
         music = {}
         if body.record_id:
@@ -205,7 +206,7 @@ def register_mv_routes(app, config, service, submission_lock):
 
     def generate_version(record_id, body, request):
         validate_pictures(body)
-        current = Config(config.path)
+        current = current_config(config.path)
         owner = record_id or identifier("mv")
         def generate(folder):
             clips = generate_mv_prompt(current, body, call_folder=folder)
@@ -236,7 +237,7 @@ def register_mv_routes(app, config, service, submission_lock):
                 mv_records_store.finish_operation(store, trace, summary)
                 return result
             except Exception as exc:
-                mv_records_store.fail_operation(store, trace, config.redact(str(exc))[:1000])
+                mv_records_store.fail_operation(store, trace, redact(config, str(exc))[:1000])
                 raise
 
     @app.get("/api/mv/records/{record_id}/operations", tags=["MV 制作"])
@@ -263,7 +264,7 @@ def register_mv_routes(app, config, service, submission_lock):
 
     @app.post("/api/mv/records/{record_id}/versions/{version}/clips/{clip_index}/videos", status_code=202, tags=["MV 制作"])
     def generate_mv_video(record_id: str, version: int, clip_index: int, body: MVVideoOptions):
-        request, images = video_job_request(service.store, Config(config.path), record_id, version, clip_index, body)
+        request, images = video_job_request(service.store, current_config(config.path), record_id, version, clip_index, body)
         return service.store.enqueue("video_generation", request, frame_images=images)
 
     clip_path = "/api/mv/records/{record_id}/versions/{version}/clips/{clip_index}"
@@ -297,17 +298,17 @@ def register_mv_routes(app, config, service, submission_lock):
     @app.put("/api/mv/records/{record_id}/versions/{version}/images/{slot}", tags=["MV 制作"])
     def replace_mv_board_image(record_id: str, version: int, slot: int, body: BoardImageReplacement):
         return mv_records_store.replace_board_image(service.store, record_id, version, slot, body,
-                                                    Config(config.path).app.max_model_file_mb)
+                                                    current_config(config.path).app.max_model_file_mb)
 
     @app.get(take_path + "/upscale", tags=["MV 制作"])
     def preview_mv_upscale(record_id: str, version: int, clip_index: int, job_id: str,
                            scale: float | None = Query(default=None, ge=0.5, le=8)):
-        return mv_records_store.upscale_spec(service.store, config.app, record_id, version, clip_index, job_id, scale)
+        return mv_records_store.upscale_spec(service.store, current_config(config.path).app, record_id, version, clip_index, job_id, scale)
 
     @app.post(take_path + "/upscale", status_code=202, tags=["MV 制作"])
     def upscale_mv_take(record_id: str, version: int, clip_index: int, job_id: str,
                         scale: float | None = Query(default=None, ge=0.5, le=8)):
-        current = Config(config.path)
+        current = current_config(config.path)
         spec = mv_records_store.upscale_spec(service.store, current.app, record_id, version, clip_index, job_id, scale)
         return service.store.enqueue("video_generation", {"mv_record_id": record_id, "version": version,
             "clip_index": clip_index, "upscale_of": job_id, "base_url": current.model("video")["base_url"].rstrip("/"), **spec})
@@ -319,7 +320,7 @@ def register_mv_routes(app, config, service, submission_lock):
     @app.put(clip_path, tags=["MV 制作"])
     def edit_mv_clip(record_id: str, version: int, clip_index: int, body: ClipEdit):
         return mv_records_store.edit_clip(service.store, record_id, version, clip_index, body,
-                                          Config(config.path).app.max_model_file_mb)
+                                          current_config(config.path).app.max_model_file_mb)
 
     @app.post(clip_path + "/adopt/{job_id}", tags=["MV 制作"])
     def adopt_mv_video(record_id: str, version: int, clip_index: int, job_id: str, request: Request):
@@ -334,14 +335,14 @@ def register_mv_routes(app, config, service, submission_lock):
     def rewrite_mv_clip(record_id: str, version: int, clip_index: int, body: ClipRewrite, request: Request):
         board = mv_records_store.get_record(service.store, record_id, version)["snapshot"]
         def rewrite(folder):
-            prompt = rewrite_one_clip(Config(config.path), service.store, record_id, board, clip_index,
+            prompt = rewrite_one_clip(current_config(config.path), service.store, record_id, board, clip_index,
                                       body, folder)
             if body.update_description:
                 opening, text = prompt
                 edit = ClipEdit(expected=body.expected, prompt=text, images=body.images,
                                 excluded_images=body.excluded_images)
                 clip = mv_records_store.edit_clip(service.store, record_id, version, clip_index, edit,
-                                                  config.app.max_model_file_mb, opening=opening)
+                                                  current_config(config.path).app.max_model_file_mb, opening=opening)
                 return {"clip": clip, "prompt": text}
             return {"prompt": prompt}
         return run_operation(record_id, f"rewrite/{version}/{clip_index}", request, rewrite)
@@ -352,7 +353,7 @@ def register_mv_routes(app, config, service, submission_lock):
         digest = board["song"]["url"].split("/")[-1]
         _, audio = mv_records_store.get_media(service.store, record_id, digest)
         def analyze(folder):
-            report = analyze_song(Config(config.path), audio, board["duration"], folder, regenerate=True)
+            report = analyze_song(current_config(config.path), audio, board["duration"], folder, regenerate=True)
             if not report:
                 raise ValueError("请先配置听感分析模型 Gemini")
             return report
@@ -371,7 +372,7 @@ def register_mv_routes(app, config, service, submission_lock):
 
     @app.get("/api/mv/records/{record_id}/frame-sources/{job_id}/{edge}", tags=["MV 制作"])
     def preview_frame(record_id: str, job_id: str, edge: Literal["first_frame", "last_frame"], thumbnail: bool = False):
-        _, data = mv_records_store.extract_frame(service.store, config.app, record_id, job_id, edge, thumbnail=thumbnail)
+        _, data = mv_records_store.extract_frame(service.store, current_config(config.path).app, record_id, job_id, edge, thumbnail=thumbnail)
         if thumbnail:
             return Response(data, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"})
         return Response(data, media_type="image/png", headers={"Cache-Control": "no-store"})
@@ -420,6 +421,16 @@ def register_docs(app):
         return get_swagger_ui_oauth2_redirect_html()
 
 
+def redact(config, text):
+    """Hide the keys of the configuration as it reads now and as it was loaded: a key edited into
+    config.toml while the service runs is hidden too."""
+    try:
+        text = current_config(config.path).redact(text)
+    except (OSError, ValueError):
+        pass  # A config file being edited may not parse; the loaded keys are still hidden.
+    return config.redact(text)
+
+
 def protect(app, config):
     """Only same-origin local requests may write; errors become JSON with secrets redacted."""
     @app.middleware("http")
@@ -445,7 +456,7 @@ def protect(app, config):
     def format_validation_error(exc):
         errors = exc.errors() if hasattr(exc, "errors") else []
         if not errors:
-            return config.redact(str(exc))
+            return redact(config, str(exc))
         parts = []
         for err in errors[:3]:
             loc = [str(x) for x in err.get("loc", ()) if x not in ("body", "query", "path")]
@@ -453,20 +464,20 @@ def protect(app, config):
             msg = err.get("msg", "参数无效")
             parts.append(f"{field}：{msg}" if field else msg)
         more = f"（另有 {len(errors) - 3} 项）" if len(errors) > 3 else ""
-        return config.redact("请求参数有误：" + "；".join(parts) + more)
+        return redact(config, "请求参数有误：" + "；".join(parts) + more)
 
     @app.exception_handler(KeyError)
     async def missing(request, exc):
         detail = exc.args[0] if exc.args and isinstance(exc.args[0], str) else str(exc)
-        return JSONResponse({"detail": config.redact(detail)}, status_code=404)
+        return JSONResponse({"detail": redact(config, detail)}, status_code=404)
 
     @app.exception_handler(ProjectBusy)
     async def busy(request, exc):
-        return JSONResponse({"detail": config.redact(str(exc))}, status_code=409)
+        return JSONResponse({"detail": redact(config, str(exc))}, status_code=409)
 
     @app.exception_handler(ValueError)
     async def invalid(request, exc):
-        return JSONResponse({"detail": config.redact(str(exc))}, status_code=400)
+        return JSONResponse({"detail": redact(config, str(exc))}, status_code=400)
 
     @app.exception_handler(ValidationError)
     async def validation(request, exc):
@@ -507,20 +518,22 @@ def register_video_routes(app, config, service, submission_lock):
         with junction_lock:
             if cached_junction is None or cached_junction[0] != job_ids:
                 with TemporaryDirectory(dir=service.store.root) as folder:
-                    data, gap = media.junction_preview(paths, Path(folder), config.app)
+                    data, gap = media.junction_preview(paths, Path(folder), current_config(config.path).app)
                 cached_junction = (job_ids, data, gap)
             _, data, gap = cached_junction
         return Response(data, media_type="video/mp4", headers={"X-Junction-Gap-Ms": f"{gap:.3f}", "Cache-Control": "no-store"})
 
     @app.post("/api/videos/export-sequence", tags=["视频库"])
     def export_sequence(job_ids: list[str]):
+        if len(job_ids) > 200:
+            raise ValueError("一次最多合并导出 200 个片段")
         paths = sequence_clips(job_ids)
         temp = TemporaryDirectory(dir=service.store.root)
         try:
             with submission_lock("export", json.dumps(job_ids).encode()) as acquired:
                 if not acquired:
                     raise ValueError("这些片段正在合并导出")
-                path = media.join_clips(paths, Path(temp.name), config.app)
+                path = media.join_clips(paths, Path(temp.name), current_config(config.path).app)
             return FileResponse(path, media_type="video/mp4", filename="sequence.mp4",
                                 background=BackgroundTask(temp.cleanup))
         except Exception:
@@ -543,14 +556,14 @@ def register_video_routes(app, config, service, submission_lock):
             owner = next(iter(records))[0] if records else None
             size = (1280, 720)
             if footage:
-                first = media.probe(next(iter(footage.values()))[1], config.app)
+                first = media.probe(next(iter(footage.values()))[1], current_config(config.path).app)
                 size = (first["width"], first["height"])
             # Check every item first, then encode the pieces side by side: each is one ffmpeg run.
             tasks = []
             for i, item in enumerate(items):
                 if i in footage:
                     tasks.append((lambda i=i, item=item: media.trim_clip(
-                        footage[i][1], folder, i, item.start, item.duration, config.app))
+                        footage[i][1], folder, i, item.start, item.duration, current_config(config.path).app))
                         if item.duration > 0 else (lambda path=footage[i][1]: path))
                     continue
                 if item.duration <= 0:
@@ -566,14 +579,14 @@ def register_video_routes(app, config, service, submission_lock):
                     image = folder / f"still-{i}"
                     image.write_bytes(data)
                 tasks.append(lambda i=i, item=item, image=image: media.placeholder_clip(
-                    folder, i, item.duration, config.app, image, size))
+                    folder, i, item.duration, current_config(config.path).app, image, size))
             with ThreadPoolExecutor(max_workers=max(1, min(4, (os.cpu_count() or 2) // 2))) as pool:
                 sources = list(pool.map(lambda task: task(), tasks))
             key = json.dumps([item.model_dump() for item in items]).encode()
             with submission_lock("export", key) as acquired:
                 if not acquired:
                     raise ValueError("这些镜头正在合并导出")
-                path = media.join_clips(sources, folder, config.app)
+                path = media.join_clips(sources, folder, current_config(config.path).app)
             return FileResponse(path, media_type="video/mp4", filename="board.mp4",
                                 background=BackgroundTask(temp.cleanup))
         except Exception:
@@ -589,7 +602,9 @@ def register_video_routes(app, config, service, submission_lock):
             jobs = mv_records_store.video_jobs(service.store, request["mv_record_id"], request["version"])
             takes = [job for job in reversed(jobs) if job["request"]["clip_index"] == clip-1 and job["status"] == "succeeded"]
             source = request.get("upscale_of", job_id)
-            take = next(i for i, job in enumerate(takes, 1) if job["id"] == source)
+            take = next((i for i, job in enumerate(takes, 1) if job["id"] == source), None)
+            if take is None:
+                raise KeyError("此成片的原始版本已不存在")
             quality = (f"upscale-{min(request['target_width'], request['target_height'])}p" if request.get("upscale_of")
                        else "original-" + request.get("resolution", "source"))
             filename = f"board-{request['version']}-clip-{clip}-V{take}-{quality}.mp4"
@@ -598,7 +613,7 @@ def register_video_routes(app, config, service, submission_lock):
 
 
 def create_app(config_path="config.toml", start_worker=True):
-    config = Config(config_path)
+    config = remember(Config(config_path))
     service = Service(config)
 
     @asynccontextmanager

@@ -71,7 +71,7 @@
   /* Type */
   --font-ui: "Inter", "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif;
   --font-mono: "JetBrains Mono", "Cascadia Mono", ui-monospace, Consolas, monospace;
-  --text-micro: .6875rem;      /* 11 · only for labels packed into timeline rows and step numbers */
+  --text-micro: .6875rem;      /* 11 · only for labels packed into timeline rows, step numbers and tags laid over media */
   --text-small: .75rem;        /* 12 · timecodes, badges, captions */
   --text-label: .8125rem;      /* 13 · UI text, controls, tables */
   --text-body: .875rem;        /* 14 · reading text */

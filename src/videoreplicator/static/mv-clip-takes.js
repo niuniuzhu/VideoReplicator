@@ -71,13 +71,15 @@ function markSelected(card, select, adopt, board, clip) {
   if (caption && label && caption.textContent !== label) caption.textContent = label;
   const single = card.querySelector("[data-single-version]");
   const chosen = !!select.value && clip.selected_video === select.value;
-  adopt.textContent = chosen ? "取消设为成片" : "设为成片";
+  // The cut uses the adopted take, else the latest. Adopting the latest only pins it, so the
+  // button says so instead of offering to "set" what is already in use.
+  const used = Array.from(select.options).some(option => option.value === clip.selected_video) ? clip.selected_video : select.options[0]?.value;
+  const automatic = !chosen && !!select.value && select.value === used;
+  adopt.textContent = chosen ? "取消固定" : automatic ? "固定用这版" : "设为成片";
   if (select.value) {
     adopt.textContent += " V" + (select.length - select.selectedIndex);
-    // In the director's 拍摄, adopting is urgent only when the take on screen is not the
-    // one the cut uses (the adopted take, else the latest).
-    const used = Array.from(select.options).some(option => option.value === clip.selected_video) ? clip.selected_video : select.options[0]?.value;
-    const settled = chosen || (select.value === used && !!card.closest("#mv2-video-workspace"));
+    // In the director's 拍摄, adopting is urgent only when the take on screen is not the one the cut uses.
+    const settled = chosen || (automatic && !!card.closest("#mv2-video-workspace"));
     adopt.className = settled ? "secondary" : "primary";
     if (select.length === 1 && single.textContent !== select.options[0].text) single.textContent = select.options[0].text;
     const adopted = card.querySelector(".mv-desk-adopted");
@@ -85,7 +87,8 @@ function markSelected(card, select, adopt, board, clip) {
     adopted.hidden = select.length < 2;
     adopted.textContent = selectedIndex < 0 ? "未设成片 · 默认 V" + select.length : "成片用 V" + (select.length - selectedIndex);
   }
-  adopt.title = chosen ? "取消后成片改用最新版本" : "成片、导出和连看都用这一版，相邻镜头也优先从它取帧";
+  adopt.title = chosen ? "取消后成片改用最新版本" : automatic ? "现在成片自动用最新一版；固定后，以后再生成新版本也继续用这一版"
+    : "成片、导出和连看都用这一版，相邻镜头也优先从它取帧";
 }
 
 function showTakeDetails(card, tray, request, board, index, cards, panels) {

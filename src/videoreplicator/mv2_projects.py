@@ -202,6 +202,8 @@ class Projects:
         return {"label": label, "elapsed": max(0, round(elapsed))}
 
     def change(self, pid, action, expected=None, *, touch=True, label=QUICK_OPERATION):
+        """The only way to write project.json: holds the project lock and, given the browser's
+        `expected`, refuses a stale edit so two tabs cannot overwrite each other. Never write the file directly."""
         path = self.path(pid)
         if not path.exists():
             raise KeyError("项目不存在")

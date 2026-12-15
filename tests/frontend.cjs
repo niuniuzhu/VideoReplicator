@@ -102,11 +102,12 @@ async function main() {
   const server = http.createServer(async (req, res) => {
     try {
       const url = new URL(req.url, 'http://localhost');
+      // Mock API: every /api route the page calls needs a branch below (grep the path to find its neighbours).
       if (url.pathname.startsWith('/api/')) {
         requests.push({ method: req.method, path: url.pathname, query: url.search });
         if (url.pathname === '/api/mv2/projects') {
           res.writeHead(200, {'Content-Type':'application/json'});
-          res.end(JSON.stringify([{id:'studio_fixture',name:'导演台入口测试',stage:'准备分镜',updated:created}]));
+          res.end(JSON.stringify([{id:'studio_fixture',name:'导演台入口测试',stage:'准备分镜',progress:{done:4,label:'待切分镜'},updated:created}]));
           return;
         }
         if (url.pathname === '/api/mv2/projects/studio_fixture') {
@@ -215,6 +216,19 @@ async function main() {
           directorVideos = directorVideos.filter(job => job.id !== 'director-B');
           res.writeHead(200, {'Content-Type':'application/json'});
           res.end('{}');
+          return;
+        }
+        if (url.pathname === '/api/mv/records/mv2_script_fixture/versions/1/clips/1' && req.method === 'PUT') {
+          const chunks = [];
+          for await (const chunk of req) chunks.push(chunk);
+          const edit = JSON.parse(Buffer.concat(chunks));
+          const clip = mvVersions[0].clips[1];
+          assert.equal(edit.expected, clip.edit_number || 0);
+          clip.revisions = [...(clip.revisions || []), edit.prompt];
+          clip.edit_number = edit.expected + 1;
+          clip.excluded_images = edit.excluded_images;
+          res.writeHead(200, {'Content-Type':'application/json'});
+          res.end(JSON.stringify(clip));
           return;
         }
         if (url.pathname === '/api/mv/records/mv2_script_fixture/versions/1/clips/1/videos' && req.method === 'POST') {
@@ -625,7 +639,8 @@ async function main() {
       if (result.exceptionDetails) throw Error(JSON.stringify(result.exceptionDetails));
       return result.result.value;
     };
-    const until = async (expression, attempts = 60) => {
+    // About ten seconds: async chains (frame reads, submits, history moves) can outlast three on a busy machine.
+    const until = async (expression, attempts = 200) => {
       for (let i = 0; i < attempts; i++) { if (await evaluate(expression)) return; await sleep(50); }
       throw Error('Timed out: ' + expression);
     };
@@ -838,7 +853,10 @@ async function main() {
       await until("!document.getElementById('story-text').hidden && document.querySelector('[data-video-step=text]').getAttribute('aria-current') === 'page'");
       await evaluate("history.back()");
       await until("!document.getElementById('analysis-result').hidden && document.getElementById('storyboard-panel').hidden");
-      await evaluate("history.forward()"); await evaluate("history.forward()");
+      // Two traversals queued back to back can collapse into one; wait between them as for Back.
+      await evaluate("history.forward()");
+      await until("!document.getElementById('story-text').hidden && document.querySelector('[data-video-step=text]').getAttribute('aria-current') === 'page'");
+      await evaluate("history.forward()");
       await until("!document.getElementById('story-boards').hidden && location.hash.includes('tab=boards')");
       assert.equal(videoReads(), before, 'Moving between steps must not reload the video');
     }
@@ -1147,8 +1165,8 @@ async function main() {
     // A project resumes the step it was left on, shown in the seven-step bar.
     assert.equal(await evaluate("document.querySelector('.v2-list a').hash"), '#mv-studio/studio_fixture');
     await evaluate("document.querySelector('.v2-list a').click()");
-    await until("location.hash==='#mv-studio/studio_fixture/audio' && document.querySelector('.studio-step[aria-current]')?.dataset.stepLink==='audio'");
-    assert.deepEqual(await evaluate("[...document.querySelectorAll('.studio-steps .studio-step b')].map(b => b.textContent)"),
+    await until("location.hash==='#mv-studio/studio_fixture/audio' && document.querySelector('#mv2-view .studio-step[aria-current]')?.dataset.stepLink==='audio'");
+    assert.deepEqual(await evaluate("[...document.querySelectorAll('#mv2-view .studio-steps .studio-step b')].map(b => b.textContent)"),
       ['歌曲','方案','剧本','参考图','分镜','拍摄','成片']);
     assert.equal(await evaluate("document.querySelector('.studio-step-head h2').textContent"), '歌曲');
     assert.equal(await evaluate("document.querySelector('a[href^=\"#mv2\"]')"), null);
@@ -1284,14 +1302,14 @@ async function main() {
     await until("document.querySelector('.v2-body .studio-empty-step a')?.hash.endsWith('/storyboard')");
     await evaluate("document.querySelector('.v2-body .studio-empty-step a').click()");
     await until("document.querySelector('.v2-body .studio-cut #board')");
-    assert.equal(await evaluate("document.querySelector('.studio-step[aria-current]').dataset.stepLink"), 'storyboard');
+    assert.equal(await evaluate("document.querySelector('#mv2-view .studio-step[aria-current]').dataset.stepLink"), 'storyboard');
     // The first cut shows what it needs above the form.
     assert.equal(await evaluate("document.querySelectorAll('.studio-cut > .studio-checks li').length"), 3);
     assert.ok(await evaluate("document.querySelector('#board [type=submit]').textContent === '切分镜头' && !document.querySelector('#board .board-note')"));
     // 参考图 only prepares images; its next step is 分镜, where the cut happens.
     await evaluate("location.hash='mv-studio/script_fixture/refs?v=1'");
     await until("document.querySelector('.studio-prep-refs .v2-slot-list')");
-    assert.equal(await evaluate("document.querySelector('.studio-step[aria-current]').dataset.stepLink"), 'refs');
+    assert.equal(await evaluate("document.querySelector('#mv2-view .studio-step[aria-current]').dataset.stepLink"), 'refs');
     assert.equal(await evaluate("document.querySelector('.studio-step-head h2').textContent"), '参考图');
     assert.equal(await evaluate("document.querySelector('.v2-body #board')"), null);
     assert.ok(await evaluate("document.querySelector('.studio-step-next').textContent === '下一步：分镜' && document.querySelector('.studio-step-next').hash.endsWith('/storyboard')"));
@@ -1316,7 +1334,7 @@ async function main() {
     await evaluate("location.hash='mv-studio/script_fixture/board/1/1'");
     await until("document.querySelector('#mv2-video-workspace:not([hidden]) .mv-directory nav button')");
     // 拍摄 is the timeline alone, with 成片 as its next step; no version numbers.
-    assert.equal(await evaluate("document.querySelector('.studio-step[aria-current]').dataset.stepLink"), 'board');
+    assert.equal(await evaluate("document.querySelector('#mv2-view .studio-step[aria-current]').dataset.stepLink"), 'board');
     assert.equal(await evaluate("document.querySelector('.studio-views')"), null);
     assert.ok(await evaluate("!!document.querySelector('.studio-step-actions [data-batch]') && document.querySelector('.studio-step-next').hash.endsWith('/review/1')"));
     assert.equal(await evaluate("document.querySelector('.studio-step-next').textContent"), '下一步：成片');
@@ -1346,22 +1364,24 @@ async function main() {
     }
     await evaluate("document.querySelector('[data-material-back]').click()");
     await until("!document.querySelector('.mv-desk').dataset.material && getComputedStyle(document.querySelector('#mv-output')).display !== 'none'");
-    // Playback lives in the timeline header: no transport under the stage, no song bar in the project head.
+    // Playback lives in the timeline header: no transport under the stage; the project head keeps the song name only.
     assert.ok(await evaluate("document.querySelector('.mv-directory > header .studio-tl-transport').checkVisibility()"));
     assert.equal(await evaluate("document.querySelector('.studio-shotbar')"), null);
-    assert.equal(await evaluate("document.querySelector('#studio-track').checkVisibility()"), false);
+    assert.equal(await evaluate("document.querySelector('#studio-track [data-track-play]').checkVisibility()"), false);
+    assert.ok(await evaluate("document.querySelector('#studio-track').hidden || document.querySelector('#studio-track [data-track-name]').checkVisibility()"));
     // On a phone the tracks start folded so they don't cover the picture; the transport stays.
     assert.ok(await evaluate("document.querySelector('.mv-directory').hasAttribute('data-folded') && !document.querySelector('.studio-tl-scroll').checkVisibility()"));
     await evaluate("document.querySelector('[data-tl-fold]').click()");
     assert.ok(await evaluate("document.querySelector('.studio-tl-scroll').checkVisibility()"));
-    // Clicking the timeline moves the playhead and selects the shot under it; 循环 and 连播 are remembered.
+    // Clicking the timeline moves the playhead and selects the shot under it; 播放方式 is remembered.
     await evaluate(`(() => {const lane=document.querySelector('.studio-tl-wave'), r=document.querySelector('.studio-tl-tracks').getBoundingClientRect();
       lane.dispatchEvent(new MouseEvent('click',{bubbles:true,clientX:r.right-2,clientY:r.bottom-4,detail:1}));})()`);
     assert.equal(await evaluate("document.querySelector('.mv-directory nav button:last-of-type').getAttribute('aria-current')"), 'true');
     assert.notEqual(await evaluate("document.querySelector('.studio-tl-head').style.left"), '0%');
-    await evaluate("document.querySelector('[data-shot-chain]').click()");
-    assert.equal(await evaluate("JSON.parse(localStorage.getItem('mv2-shoot-playback')).chain"), true);
-    await evaluate("document.querySelector('[data-shot-chain]').click()");
+    const playMode = mode => evaluate(`(() => {const s=document.querySelector('[data-shot-mode]'); s.value='${mode}'; s.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+    await playMode('all');
+    assert.deepEqual(await evaluate("(({chain,loop}) => ({chain,loop}))(JSON.parse(localStorage.getItem('mv2-shoot-playback')))"), {chain: true, loop: true});
+    await playMode('once');
     // Shift+drag across the lanes marks a range (shown as a chip, not selecting a shot); Esc clears it.
     assert.equal(await evaluate(`(() => {const tracks=document.querySelector('.studio-tl-tracks'), r=tracks.getBoundingClientRect(), row=document.querySelector('.mv-directory nav button');
       const ev=(type,x,target)=>(target||tracks).dispatchEvent(new PointerEvent(type,{bubbles:true,cancelable:true,clientX:r.left+r.width*x,clientY:row.getBoundingClientRect().top+4,shiftKey:true,button:0,pointerId:1}));
@@ -1517,10 +1537,10 @@ async function main() {
     await until(`document.querySelectorAll('.studio-storyboard .studio-shot-card').length === ${board.clips.length}`);
     assert.ok(await evaluate("document.querySelector('.studio-shot-card > footer a').hash.endsWith('/board/1/1')"));
     assert.equal(await evaluate("document.querySelector('.studio-shot-card').tagName"), 'ARTICLE');
-    assert.equal(await evaluate("document.querySelector('.studio-step[aria-current]').dataset.stepLink"), 'storyboard');
+    assert.equal(await evaluate("document.querySelector('#mv2-view .studio-step[aria-current]').dataset.stepLink"), 'storyboard');
     assert.ok(await evaluate("document.querySelector('.studio-step-next').hash.endsWith('/board/1')"));
-    // With one shot list there is no 切镜历史, so 重新切镜 is a link of its own.
-    assert.ok(await evaluate("!document.querySelector('[data-history=board]') && [...document.querySelectorAll('.studio-step-actions a')].some(a => a.textContent === '重新切镜' && a.hash.endsWith('/storyboard/1?cut=1'))"));
+    // With one shot list 切镜历史 shows but is disabled, and 重新切镜 is a link of its own.
+    assert.ok(await evaluate("!document.querySelector('[data-history=board]') && document.querySelector('.studio-history-button').disabled && [...document.querySelectorAll('.studio-step-actions a')].some(a => a.textContent === '重新切镜' && a.hash.endsWith('/storyboard/1?cut=1'))"));
     await studioShots('studio-storyboard', 'storyboard/1', `document.querySelectorAll('.studio-storyboard .studio-shot-card').length === ${board.clips.length} && ${progressRead}`);
     await studioShots('studio-board', 'board/1', `!!document.querySelector('#mv2-video-workspace:not([hidden]) .mv-directory nav button') && !!document.querySelector('.studio-bin') && ${progressRead}`);
     await studioShots('studio-review', 'review/1', `!!document.querySelector('.studio-delivery-panel [data-export-board]') && ${progressRead}`);
@@ -1609,7 +1629,7 @@ async function main() {
     // 重新切镜 opens the cut form on 分镜, preset from the shot list it came from.
     await evaluate("location.hash='mv-studio/script_fixture/storyboard/1?cut=1'");
     await until("document.querySelector('.studio-cut #board')");
-    assert.equal(await evaluate("document.querySelector('.studio-step[aria-current]').dataset.stepLink"), 'storyboard');
+    assert.equal(await evaluate("document.querySelector('#mv2-view .studio-step[aria-current]').dataset.stepLink"), 'storyboard');
     // Its button says it makes a new shot list, and the note beside it says where the current one goes.
     assert.ok(await evaluate("document.querySelector('#board [type=submit]').textContent === '切成新分镜' && document.querySelector('#board footer .board-note').textContent.includes('切镜历史')"));
     assert.ok(await evaluate("[...document.querySelectorAll('.studio-step-actions a')].some(a => a.textContent === '返回分镜' && a.hash.endsWith('/storyboard/1'))"));
@@ -1704,8 +1724,17 @@ async function main() {
       await evaluate(`location.hash='mv-studio/script_fixture/board/1/2'`);
       await until(`document.querySelector('#mv2-video-workspace:not([data-review]):not([hidden])')
         && ${inCard('[data-history]')}?.options.length === 2 && ${inCard('[data-recovery-toggle]')}?.checkVisibility()`);
+      // The take the cut uses says whether it is pinned or picked automatically; the adopt button
+      // agrees with it for the take on screen. Read without changing the view, so nothing new loads.
+      const usedTake = await evaluate(`${inCard('.studio-take.is-used')}.dataset.take`);
+      const usedNote = await evaluate(`${inCard('.studio-take.is-used small')}.textContent`);
+      assert.match(usedNote, /^成片用 · (已固定|自动选最新)/);
+      const adoptLabel = viewed => viewed !== usedTake ? /^设为成片 V\d$/ : usedNote.includes('已固定') ? /^取消固定 V\d$/ : /^固定用这版 V\d$/;
+      if (await evaluate(`${inCard('[data-history]')}.value`))
+        assert.match(await evaluate(`${inCard('[data-adopt]')}.textContent`), adoptLabel(await evaluate(`${inCard('[data-history]')}.value`)));
       await evaluate(`${inCard('[data-history]')}.value='mvvideo0'; ${inCard('[data-history]')}.dispatchEvent(new Event('change'))`);
       assert.ok(await evaluate(`${inCard('.mv-desk-player video')}.src.includes('/mvvideo0/video')`));
+      assert.match(await evaluate(`${inCard('[data-adopt]')}.textContent`), adoptLabel('mvvideo0'));
       await evaluate(`${inCard('[data-inputs]')}.click()`);
       assert.equal(await evaluate(`${inCard('.mv-frame-history pre')}.textContent`), '成片快照 mvvideo0');
       const beforeSubmit = submitted(generatePath);
@@ -1716,6 +1745,12 @@ async function main() {
       await until(`${inCard('.mv-regenerate-dialog')}?.open`);
       const prompt = inCard('[data-run-prompt]');
       const source = inCard('[data-source]');
+      // The button stays disabled while a frame or reference is still being read;
+      // a click in that window is ignored, as it would be for a user.
+      const confirmVersion = async (times = 1) => {
+        await until(`!${inCard('[data-confirm-version]')}.disabled`);
+        await evaluate(Array(times).fill(`${inCard('[data-confirm-version]')}.click()`).join('; '));
+      };
       const typePrompt = value => evaluate(`${prompt}.value=${JSON.stringify(value)}; ${prompt}.dispatchEvent(new Event('input',{bubbles:true}))`);
       const originalPrompt = await evaluate(prompt + '.value');
       for (const failed of [true, false]) {
@@ -1796,7 +1831,7 @@ async function main() {
       assert.equal(await evaluate(`${source}.value`), 'mvvideo1');
       assert.equal(await evaluate(`${inCard('[data-resolution]')}.value`), finished.find(job => job.id === 'mvvideo1').request.resolution);
       await typePrompt('<Picture 99>');
-      await evaluate(`${inCard('[data-confirm-version]')}.click()`);
+      await confirmVersion();
       assert.ok(await evaluate(`${inCard('.mv-regenerate-dialog')}.open && document.activeElement === ${prompt}`));
       assert.match(await evaluate(`${inCard('[data-editor-status]')}.textContent`), /尚未添加.*Picture 99/);
       assert.equal(submitted(generatePath), beforeSubmit);
@@ -1804,8 +1839,10 @@ async function main() {
       await chooseFrames();
       const submittedText = step + ' 使用所选版本的参数';
       await typePrompt(submittedText);
-      await evaluate(`${inCard('[data-confirm-version]')}.click(); ${inCard('[data-confirm-version]')}.click()`);
-      await until(`${inCard('[data-clip-status]')}.textContent === '分镜生成提交失败'`);
+      await confirmVersion(2);
+      await until(`${inCard('[data-clip-status]')}.textContent.includes('分镜生成提交失败')`);
+      assert.match(await evaluate(`${inCard('[data-editor-status]')}.textContent`), /本镜修改已保存/);
+      const savedRevision = mvVersions[0].clips[1].edit_number;
       assert.equal(submitted(generatePath), beforeSubmit + 1);
       assert.deepEqual(directorGenerations.at(-1).first_frame, {job_id:'archive-frame',edge:'last_frame'});
       assert.deepEqual(directorGenerations.at(-1).last_frame, {name:'尾帧.png',
@@ -1818,8 +1855,9 @@ async function main() {
       await switchVersion(true);
       assert.equal(await evaluate(`${prompt}.value`), submittedText);
       await chooseFrames();
-      await evaluate(`${inCard('[data-confirm-version]')}.click()`);
+      await confirmVersion();
       await until(`!${inCard('.mv-regenerate-dialog')}.open && !${inCard('[data-generate]')}.disabled`);
+      assert.equal(mvVersions[0].clips[1].edit_number, savedRevision);
       assert.equal(submitted(generatePath), beforeSubmit + 2);
       assert.deepEqual(directorGenerations.at(-1), directorGenerations.at(-2));
       await openRetry();
@@ -1828,14 +1866,14 @@ async function main() {
       await evaluate(`${inCard('.mv-review-actions [data-dismiss]')}.click()`);
       await openRetry();
       await switchVersion(true, 'mvvideo0');
-      await evaluate(`${inCard('[data-confirm-version]')}.click()`);
-      await until(`${inCard('[data-clip-status]')}.textContent === '分镜生成提交失败'`);
+      await confirmVersion();
+      await until(`${inCard('[data-clip-status]')}.textContent.includes('分镜生成提交失败')`);
       assert.deepEqual(directorGenerations.at(-1).first_frame, {name:'开场.png',
         data:'data:image/png;base64,' + mvFiles.get('/api/mv/media/img0').bytes.toString('base64')});
       assert.equal(directorGenerations.at(-1).last_frame, undefined);
       await openRetry();
       await switchVersion(true);
-      await evaluate(`${inCard('[data-confirm-version]')}.click()`);
+      await confirmVersion();
       await until(`!${inCard('[data-generate]')}.disabled`);
       assert.deepEqual(directorGenerations.at(-1).last_frame, {job_id:'mvvideo0',edge:'last_frame'});
       assert.equal(directorGenerations.at(-1).first_frame, undefined);

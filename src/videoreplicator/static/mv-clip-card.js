@@ -74,8 +74,6 @@ function createClipCard(clip, index, heading) {
         <section data-content>
           <div class="mv-clip-prompt-actions">
             <button type="button" class="text-button" data-discard-draft hidden aria-label="撤销草稿并恢复来源提示词">撤销</button>
-            <button type="button" class="icon-button" popovertarget="mv-prompt-menu-${index}" title="提示词操作" aria-label="提示词操作">${icon("more")}</button>
-            <div class="mv-file-actions" popover id="mv-prompt-menu-${index}"><button type="button" class="secondary" data-save-default>设为本镜默认内容</button></div>
           </div>
           <details data-prompt-editor open><summary data-prompt-label>镜头提示词</summary>
           <textarea id="mv-run-prompt-${index}" data-run-prompt aria-label="镜头提示词" rows="5" maxlength="20000"></textarea>
@@ -83,8 +81,6 @@ function createClipCard(clip, index, heading) {
           <button type="button" data-rewrite class="secondary">改写</button>
           <small class="muted" data-rewrite-frames role="status" hidden></small>
           <button type="button" data-undo-rewrite class="text-button" hidden>撤销本次改写</button>
-          <details data-revisions hidden><summary>提示词修订</summary>
-            <select aria-label="选择历史提示词"></select><button type="button" data-restore class="text-button">载入修订</button></details>
           <button type="button" data-draft class="text-button" hidden>载入上次重写草稿</button>
         </details></section>
         </div>${document.getElementById("mv-output-options").innerHTML}
@@ -93,7 +89,7 @@ function createClipCard(clip, index, heading) {
         <div class="mv-frame-slots" data-frames id="mv-frames-${index}"></div>
         </div></div>
         <p data-rewrite-wait role="status" hidden>正在改写提示词，完成后可查看草稿。</p>
-        <p data-editor-status role="status"></p>
+        <p class="muted">生成时会先将修改的提示词和参考图保存为本镜默认内容。</p><p data-editor-status role="status"></p>
         <div class="mv-review-actions"><button type="button" class="secondary" data-dismiss>取消</button>
           <button type="button" class="primary" data-confirm-version>生成新版本</button></div>
       </dialog>`;

@@ -25,7 +25,7 @@ dialog.batch[open] {display:flex;flex-direction:column}
 .batch .ending {grid-column:1/-1;flex-wrap:wrap;white-space:normal}
 .batch .ending input {width:4.5rem;height:var(--control-height)}
 .batch .ending small {flex-basis:100%;font-size:var(--text-small)}
-.batch label:has(:disabled) {color:var(--muted)}
+.batch label:has(> :disabled) {color:var(--muted)}
 .batch :is([data-state=running],[data-state=waiting_source],[data-state=resume]) strong {color:var(--pending)}
 .batch [data-state=done] strong {color:var(--success)}
 .batch [data-error],.batch :is([data-state=failed],[data-state=source_failed]) strong {color:var(--danger)}

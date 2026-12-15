@@ -2,10 +2,12 @@
 import json
 import sqlite3
 
+from typing import Literal
+
 from pydantic import BaseModel, Field
 
 from . import media
-from .config import Config
+from .config import current as current_config
 from .mv_clip import MVOutputOptions, validate_ending
 from .mv_records import extract_frame, read_board
 from .storage import decode_job, identifier
@@ -22,19 +24,25 @@ class ShotChoice(BaseModel):
 class BatchPlan(MVOutputOptions):
     shots: list[ShotChoice]
     previous: str = ""
+    seed_mode: Literal["random", "reuse"] = "random"
 
 
 def setup(con, owner, version):
     board = read_board(con, owner, version)
-    takes, active = {}, {}
-    for row in con.execute("""SELECT id,status,json_extract(request,'$.clip_index') AS idx FROM jobs
+    takes, active, take_seeds = {}, {}, {}
+    for row in con.execute("""SELECT id,status,json_extract(request,'$.clip_index') AS idx,
+            COALESCE(NULLIF(json_extract(request,'$.seed'),''), NULLIF(json_extract(request,'$.result_seed'),'')) AS seed
+            FROM jobs
             WHERE status IN ('succeeded','queued','running') AND kind='video_generation' AND json_extract(request,'$.mv_record_id')=?
             AND json_extract(request,'$.version')=? AND json_extract(request,'$.upscale_of') IS NULL
             ORDER BY created_at DESC,rowid DESC""", (owner, version)):
         if row["status"] == "succeeded":
             takes.setdefault(row["idx"], []).append(row["id"])
+            if row["seed"] is not None:
+                take_seeds[row["id"]] = str(row["seed"]).strip() or None
         else:
             active.setdefault(row["idx"], row["id"])
+    default_seed = str(board.get("seed") or "").strip() or None
     shots = []
     for i, clip in enumerate(board["clips"]):
         history = takes.get(i, [])
@@ -42,6 +50,8 @@ def setup(con, owner, version):
         if take not in history:
             take = history[0] if history else None
         shots.append({"start": clip["start"], "end": clip["end"], "existing": take, "active": active.get(i),
+                      "seed_source": "take" if take_seeds.get(take) else "board" if default_seed else "random",
+                      "seed": (take_seeds.get(take) if take else None) or default_seed,
                       "image": (clip.get("image_overrides", {}).get(str(clip["picture"])) or
                                 board["images"][clip["picture"]-1])["url"]})
     return shots
@@ -82,10 +92,14 @@ def start(store, owner, version, body):
                     items[-1].update(job=source, external=True)
                 elif not items[-1]["job"]:
                     raise ValueError(f"分镜 {i} 没有成片或进行中的任务，请取消分镜 {i+1} 的尾帧衔接或勾选生成分镜 {i}")
-            items.append({**choice.model_dump(exclude={"source_job"}), "state": "waiting" if choice.generate else "skipped",
-                          "job": None if choice.generate else shot["existing"], "attempt": 1})
+            item = {**choice.model_dump(exclude={"source_job"}), "state": "waiting" if choice.generate else "skipped",
+                    "job": None if choice.generate else shot["existing"], "attempt": 1}
+            if choice.generate and body.seed_mode == "reuse" and shot.get("seed"):
+                item["seed"] = shot["seed"]
+            items.append(item)
         plan = {"id": identifier("batch"), "items": items, "error": "",
-                "model": body.model, "resolution": body.resolution, "ratio": body.ratio}
+                "model": body.model, "resolution": body.resolution, "ratio": body.ratio,
+                "seed_mode": body.seed_mode}
         con.execute("INSERT OR REPLACE INTO mv_batches VALUES (?,?,?,?)",
                     (owner, version, "running", json.dumps(plan)))
 
@@ -168,7 +182,7 @@ def _advance_item(store, config, row, plan, index, output, token):
         raise ValueError("任务已删除")
 
     owner, version = row["owner"], row["version"]
-    current = Config(config.path)
+    current = current_config(config.path)
     frames = []
     if item["tail"]:
         previous = plan["items"][index - 1]
@@ -184,7 +198,7 @@ def _advance_item(store, config, row, plan, index, output, token):
                 plan["error"] = f"分镜 {index} 的单镜任务未生成成片。请先在单镜恢复该任务，或重新配置队列。"
                 return "failed"
         _, png = extract_frame(store, current.app, owner, source, "last_frame")
-        frames.append(("first_frame", f"分镜 {index} 尾帧", "image/png", png,
+        frames.append(("first_frame", f"镜 {index:02d} · 尾帧", "image/png", png,
                        {"job_id": source, "edge": "last_frame"}))
         if item["motion"]:
             motion = media.motion_tail(store.resolve(f"jobs/{source}/result.mp4"), current.app)
@@ -192,6 +206,10 @@ def _advance_item(store, config, row, plan, index, output, token):
     request = {"mv_record_id": owner, "version": version, "clip_index": index, "batch_token": token,
                "ending_seconds": item.get("ending_seconds", 0),
                **output, "base_url": current.model("video")["base_url"].rstrip("/")}
+    if plan.get("seed_mode") == "reuse":
+        request["seed"] = item.get("seed")
+    elif "seed_mode" in plan:
+        request["seed"] = None
     item.update(job=store.enqueue("video_generation", request, frame_images=frames)["id"], state="running")
     return "running"
 

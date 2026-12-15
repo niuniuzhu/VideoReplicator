@@ -466,6 +466,7 @@ select {
   color: var(--ink);
   min-height: var(--control-height);
   font-size: var(--text-label);
+  line-height: 1.4; /* With the font's own line height a text field grew 1px taller than a select beside it. */
 }
 :is(input, select, textarea):focus-visible { outline: none; border-color: var(--brand-fill); box-shadow: 0 0 0 3px var(--tint); }
 
@@ -584,13 +585,14 @@ input::placeholder {
   border-radius: var(--radius);
   overflow: hidden;
 }
+/* Every row is its own grid: the header lines up only because no track depends on a row's content. */
+.video-list {
+  --row-actions-width: calc(118px + var(--action-gap) + var(--control-height));
+}
 .list-head,
 .video-row {
   display: grid;
-  grid-template-columns: minmax(180px, 2fr) minmax(100px, 1fr) minmax(
-      84px,
-      0.6fr
-    ) auto;
+  grid-template-columns: minmax(180px, 2fr) minmax(100px, 1fr) minmax(84px, 0.6fr) var(--row-actions-width);
   align-items: center;
   gap: var(--space-3);
   padding: 14px 16px;
@@ -598,7 +600,7 @@ input::placeholder {
 @container (max-width: 48.75rem) {
   .list-head,
   .video-row {
-    grid-template-columns: minmax(0, 1fr) auto auto;
+    grid-template-columns: minmax(0, 1fr) 6rem var(--row-actions-width);
     gap: var(--space-2);
     padding: 12px 14px;
   }
@@ -1627,10 +1629,21 @@ dialog h2 {
   }
 }
 .call-source {
-  display: block;
+  display: inline;
   white-space: normal;
   overflow-wrap: anywhere;
   font-size: inherit;
+}
+.call-shot {
+  display: inline-block;
+  margin-inline-start: var(--space-2);
+  padding: 0 6px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-mark);
+  color: var(--muted);
+  font-size: var(--text-small);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 .theme-toggle { margin-left: 0; }
 .theme-sun {
@@ -1666,7 +1679,6 @@ dialog h2 {
 }
 
 /* 资产 and 分镜成片 before there is a story: still reachable (they explain), but read as not yet. */
-.video-steps a[aria-disabled] { color: var(--faint); }
 #story-boards > .generation-history { margin-block: 16px; }
 .story-actions { display: flex; flex-wrap: wrap; gap: var(--action-gap); margin-top: var(--space-4); }
 
@@ -2062,7 +2074,7 @@ h1, h2 { text-wrap: balance; }
 /* ───────── 2026-12 redesign: video workspace ───────── */
 #detail-view:not([hidden]) { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); align-items: start; margin: calc(-1 * var(--main-pad-top)) calc(-1 * var(--main-pad-x)) 0; }
 #detail-view > * { grid-column: 1 / -1; min-width: 0; margin-inline: var(--main-pad-x); }
-#detail-view > .studio-head { margin: 0; }
+#detail-view > :is(.studio-head, .studio-steps) { margin: 0; }
 
 #detail-view .studio-head-tools .muted { font-size: var(--text-small); white-space: nowrap; }
 #detail-view #toggle-overview { justify-self: start; margin-block: var(--space-3) 0; }
@@ -2104,6 +2116,11 @@ h1, h2 { text-wrap: balance; }
 #videos [data-video] { cursor: pointer; }
 .video-row[data-selected] { background: var(--tint); box-shadow: inset 2px 0 var(--brand-fill); }
 .video-card[data-selected] { outline: 2px solid var(--brand-fill); outline-offset: 1px; }
+/* With the detail panel beside the list, the selected row's actions live in the panel; other
+   rows show theirs on hover or keyboard focus, so the same buttons are not repeated down the list. */
+@media (width > 70rem) {
+  #library-view.has-videos:has(#library-inspector:not([hidden])) .video-row:is([data-selected], :not(:hover, :focus-within)) .row-actions { visibility: hidden; }
+}
 @media (width <= 70rem) {
   #library-view.has-videos:not([hidden]) { display: block; }
   .library-inspector { display: none; }

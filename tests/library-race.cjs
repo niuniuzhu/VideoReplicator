@@ -6,7 +6,7 @@ const start = text.indexOf('async function refreshLibrary()');
 const end = text.indexOf('\nlet libraryFilterTimer', start);
 (async () => {
   const pending = [], rendered = [];
-  const context = vm.createContext({URLSearchParams, $:()=>({value:""}), state:{page:1,version:0}, api:()=>new Promise(resolve=>pending.push(resolve)), renderLibrary(){rendered.push(context.state.page)}});
+  const context = vm.createContext({URLSearchParams, lockLibraryResults(){}, $:()=>({value:""}), state:{page:1,version:0}, api:()=>new Promise(resolve=>pending.push(resolve)), renderLibrary(){rendered.push(context.state.page)}});
   vm.runInContext(text.slice(start,end),context);
   const old = context.refreshLibrary();
   context.state.page=2;

@@ -12,6 +12,7 @@
 | 任务与媒体 | `tests/test_workflow.py`、`tests/test_video_generation.py`、`tests/test_recovery.py` 等使用临时数据库、真实 FFmpeg 和模拟模型服务，核对快照、恢复、批量和媒体输出 |
 | 调用记录 | `tests/test_call_index.py` 验证缓存失效、跨进程修改和并发读取。性能实测见 [调用日志基准](#call-index-benchmark) |
 | 前端 | `tests/frontend.cjs` 运行交互、布局、响应式与浏览器异常检查。`tests/library-race.cjs` 验证视频库过期响应防护 |
+| 日常改动 | `scripts/check.py` 按 git 改动挑选上述测试（`--plan` 只列出）；`scripts/update_fixtures.py` 重新生成契约与 mv2 字段快照 |
 | 发布内容 | `uv build --offline --wheel` 可在构建依赖已缓存时离线构建，检查包内默认配置、提示词、模块和静态资源 |
 
 在项目根目录激活虚拟环境后运行以下命令。浏览器测试使用 Node.js 22、本机 Chrome 和模拟 API，另需 FFmpeg 生成媒体夹具。

@@ -62,7 +62,7 @@ export function mountDelivery(desk, p, v, snapshot, {url}, signal, onChange = ()
       <div data-missing></div></section>
     <section class="studio-export" aria-labelledby="studio-export-title"><h2 id="studio-export-title">导出全片</h2>
       <label class="studio-export-field">画质<select data-export-quality><option value="upscale">优先超分</option><option value="original">全部原片</option></select></label>
-      <fieldset class="studio-export-field"><legend>缺片处理</legend><div class="studio-seg">
+      <fieldset class="studio-export-field" data-gap-field><legend>缺片处理</legend><div class="studio-seg">
         ${Object.entries({still: "参考图静帧", black: "黑场", skip: "跳过"}).map(([value, label]) =>
           `<label><input type="radio" name="mv2-export-gaps" value="${value}"><span>${label}</span></label>`).join("")}</div></fieldset>
       <p class="studio-export-summary" data-export-summary></p>
@@ -124,6 +124,8 @@ export function mountDelivery(desk, p, v, snapshot, {url}, signal, onChange = ()
         }).join("")}</ul>`
       : `<p class="studio-allgood"><svg aria-hidden="true"><use href="#i-check"/></svg>${n} 镜都有成片，导出的全片不含代替画面。</p>`));
 
+    // With every shot taken there is nothing to fill, so the choice steps aside (it is kept).
+    panel.querySelector("[data-gap-field]").hidden = !missing.length;
     const skipped = mode === "skip" ? missing.reduce((sum, i) => sum + span(clips[i]), 0) : 0;
     panel.querySelector("[data-export-summary]").textContent = (missing.length
       ? missing.length + " 镜缺片" + FILL[mode] + "，预览窗里看到的就是导出效果" : n + " 镜都用成片") + " · 时长 " + clock(length - skipped);

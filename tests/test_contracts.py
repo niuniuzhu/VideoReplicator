@@ -24,7 +24,8 @@ class ContractTests(unittest.TestCase):
         self.store = Store(self.config.data)
 
     def test_api_routes_and_database_schema(self):
-        app = create_app(self.config_path, start_worker=False)
+        # After an intended API or schema change, run scripts/update_fixtures.py and review only the diff it makes.
+        app =create_app(self.config_path, start_worker=False)
         actual = {
             path: {method: {key: operation[key] for key in ('operationId', 'parameters', 'requestBody', 'responses') if key in operation}
                    for method, operation in methods.items()}
@@ -163,6 +164,11 @@ class ContractTests(unittest.TestCase):
             self.assertEqual(job['request'], {**payload, 'group_id': group['id']})
         reopened = Store(self.config.data)
         self.assertEqual(reopened.list('scene_group', story['id']), [group])
+        # The job indexes arrive with the last migration and opening again changes nothing.
+        with reopened.connect() as con:
+            self.assertEqual(con.execute('PRAGMA user_version').fetchone()[0], 3)
+            names = {row[0] for row in con.execute("SELECT name FROM sqlite_master WHERE type='index'")}
+        self.assertLessEqual({'jobs_state', 'jobs_mv_board'}, names)
 
     def test_round_numbers_survive_legacy_requests_and_failures(self):
         video = self.store.save('video', {'name': 'reference'})

@@ -19,7 +19,9 @@ from PIL import Image, UnidentifiedImageError
 from pydantic import BaseModel, Field
 
 from . import media, mv_records
-from .config import Config
+from .config import current as current_config
+# Tests patch videoreplicator.mv2.ModelClient and the names imported from .mv by this module path:
+# keep these model calls here, or update every patch() in tests/ together.
 from .models import ModelClient
 from .music_listening import request_analysis
 from .mv import MVInput, generate_mv_prompt, picture_content, rewrite_clip_content, song_lyrics, source_sections
@@ -32,7 +34,7 @@ from .mv2_frames import FRAME_RATIOS, first_frame_request
 from .mv2_song import analyze_structure
 from .mv2_script import (bible_prompt, board_rules, derive_references, document_text, edited_document, film_brief,
                          picture_subjects, public_fields, reference_prompt, variant_prompt, write_script)
-from .storage import now, write_json
+from .storage import now, read_json, write_json
 
 
 class Name(BaseModel):
@@ -397,9 +399,14 @@ def pick_format(config, folder, brief):
     return client.chat_result("mv2-format", [{"type": "text", "text": json.dumps(ask, ensure_ascii=False)}], pick_model(usable, spec))
 
 
-def generate_direction_batch(request, config, folder, job_id):
-    projects = Projects(config)
-    pid = UUID(request["project_id"])
+# How long a finished direction batch waits for a project held by another operation (a song analysis or
+# a script can hold it for minutes) before the task fails; the batch is kept so a retry only writes it.
+DIRECTION_WRITE_WAIT_SECONDS = 600
+SAVED_DIRECTIONS = "directions.json"
+
+
+def write_direction_batch(request, config, folder):
+    """Ask the model for one batch of directions; the stored batch, without its job id."""
     brief = dict(request["brief"])
     count = brief.get("count", 3)
     recommendation = None
@@ -417,23 +424,76 @@ def generate_direction_batch(request, config, folder, job_id):
                                batch_model(fmt, count, spec))
     # Generation runs are still stored together: scripts read the shared interpretation and instruction.
     directions = [dict(stored_direction(fmt, d), id=uuid4().hex) for d in batch.directions[:count]]
+    return {"version": request.get("version"), "instruction": brief["instruction"], "format": fmt.key,
+            "recommendation": recommendation, "song_interpretation": brief["song_structure"]["interpretation"],
+            "directions": directions}
+
+
+def generate_direction_batch(request, config, folder, job_id):
+    projects = Projects(config)
+    pid = UUID(request["project_id"])
+    if request.get("saved_batch"):
+        # A retry of a task whose batch was made but could not be written: no new model call.
+        entry = read_json(folder.parent / request["saved_batch"] / SAVED_DIRECTIONS)
+    else:
+        entry = write_direction_batch(request, config, folder)
+
     def append(project, _folder):
-        project.setdefault("direction_batches", []).append({
-            "job_id": job_id, "version": request.get("version"), "instruction": brief["instruction"],
-            "format": fmt.key, "recommendation": recommendation,
-            "song_interpretation": brief["song_structure"]["interpretation"], "directions": directions,
-        })
+        project.setdefault("direction_batches", []).append({"job_id": job_id, **entry})
         if not project["scripts"]:
             project["stage"] = "已有导演方案"
+    deadline = time.monotonic() + DIRECTION_WRITE_WAIT_SECONDS
     while True:
         try:
             projects.change(pid, append, touch=False)
             break
         except ProjectBusy:
+            if time.monotonic() >= deadline:
+                write_json(folder / SAVED_DIRECTIONS, entry)
+                raise ValueError("方案已生成，但项目长时间被其他操作占用，未能写入；重试会直接写入已生成的方案，不再调用模型")
             time.sleep(0.25)
-    return {"id": directions[0]["id"]}
+    return {"id": entry["directions"][0]["id"]}
 
 
+
+
+def filmed_shots(db):
+    """How many shots of each director-desk board have a take, keyed by (workspace owner, board):
+    one query for the whole project list instead of one scan of the jobs per project."""
+    return {(owner, version): count for owner, version, count in db.execute("""
+        SELECT json_extract(request,'$.mv_record_id') AS owner, json_extract(request,'$.version'),
+               count(DISTINCT json_extract(request,'$.clip_index')) FROM jobs
+        WHERE status='succeeded' AND kind='video_generation' AND json_extract(request,'$.upscale_of') IS NULL
+          AND owner LIKE 'mv2\\_%' ESCAPE '\\' GROUP BY 1, 2""")}
+
+
+def list_progress(p, filmed):
+    """Where the project's current line stands, for the project list: how many of the seven
+    steps (歌曲 方案 剧本 参考图 分镜 拍摄 成片) are done and what comes next. Read from the
+    project and its video jobs (filmed_shots) each time, so it never lags behind the work."""
+    line = p.get("current") or {}
+    if not p.get("song"):
+        return dict(done=0, label="待上传歌曲")
+    if not p.get("listening") or p.get("lyrics_ready") is False or not p.get("song_structure"):
+        return dict(done=0, label="待分析歌曲")
+    if not line.get("direction"):
+        return dict(done=1, label="待选方案" if p.get("direction_batches") else "待生成方案")
+    script = line.get("script") and p["scripts"][line["script"] - 1]
+    if not script or script.get("draft"):
+        return dict(done=2, label="剧本草稿" if script else "待写剧本")
+    slots = [s for s in p.get("slots", []) if s.get("script") == line["script"]]
+    ready = sum(1 for s in slots if s.get("asset"))
+    needed = max(len((script.get("document") or {}).get("references") or []), 1)
+    if ready < needed:
+        return dict(done=3, label=f"参考图 {ready} / {needed}")
+    board = line.get("board") and p["boards"][line["board"] - 1]
+    if not board:
+        return dict(done=4, label="待切分镜")
+    shots = len(board["clips"])
+    done = filmed.get(("mv2_" + p["id"], line["board"]), 0)
+    if done < shots:
+        return dict(done=5, label=f"拍摄中 · {done} / {shots} 镜有成片" if done else f"待拍摄 · {shots} 镜")
+    return dict(done=6, label=f"{shots} 镜都有成片 · 可导出")
 
 
 def workspace_owner(pid):
@@ -604,17 +664,9 @@ class Desk:
 
     def __init__(self, config, catalog):
         self.config = config
-        self._config_mtime = self._file_mtime(getattr(config, "path", None))
         self.catalog = catalog
         self.files = Projects(config)
         self.assets = self.files.root / "assets"
-
-    @staticmethod
-    def _file_mtime(path):
-        try:
-            return Path(path).stat().st_mtime_ns if path else None
-        except OSError:
-            return None
 
     def asset_bytes(self, aid):
         with self.catalog.store.connect() as db:
@@ -697,12 +749,9 @@ class Desk:
         return {"prompt": snapshot.read_bytes().decode("utf-8")}
 
     def current_config(self):
+        """config.toml as it reads now (keys, models and limits apply without a restart)."""
         path = getattr(self.config, "path", None)
-        mtime = self._file_mtime(path)
-        if path and mtime is not None and mtime != self._config_mtime:
-            self.config = Config(path)
-            self._config_mtime = mtime
-        return self.config
+        return current_config(path) if path else self.config
 
     def generate_image(self, folder, prompt, ratio, inputs=()):
         """One picture from the image model, sized to the ratio. inputs are catalog pictures to hold to,
@@ -770,7 +819,7 @@ class Desk:
                     current = json.loads(snapshot[0])["images"][i]["url"]
                     body = SimpleNamespace(data=data_url(row["mime"], data),
                                            name=asset["name"], expected_url=current, expected_shots=None)
-                    mv_records.replace_board_image(self.catalog.store, owner, v, i + 1, body, self.config.app.max_model_file_mb)
+                    mv_records.replace_board_image(self.catalog.store, owner, v, i + 1, body, self.current_config().app.max_model_file_mb)
                 done.append((v, i, asset))
             except (KeyError, ValueError):
                 continue  # Left as it was; the shot list still says its images changed.
@@ -886,8 +935,10 @@ def register(app, config, catalog):
     @router.get("/projects")
     def projects():
         rows = [load(path) for path in project_files.root.glob("*/project.json")]
-        return sorted(({k: p[k] for k in ("id", "name", "updated", "stage")} for p in rows),
-                      key=lambda p: p["updated"], reverse=True)
+        with catalog.store.connect() as db:
+            filmed = filmed_shots(db)
+        listed = [{**{k: p[k] for k in ("id", "name", "updated", "stage")}, "progress": list_progress(p, filmed)} for p in rows]
+        return sorted(listed, key=lambda p: p["updated"], reverse=True)
 
     @router.post("/projects")
     def create(body: Name):
@@ -1004,16 +1055,16 @@ def register(app, config, catalog):
             if p["song"]:
                 raise ValueError("项目已有音频")
             ext = Path(body.name).suffix.lower()
-            if ext not in (".mp3", ".flac", ".wav") or len(body.data) > (config.app.max_upload_mb * 1024**2 + 2)//3*4:
+            if ext not in (".mp3", ".flac", ".wav") or len(body.data) > (desk.current_config().app.max_upload_mb * 1024**2 + 2)//3*4:
                 raise ValueError("请选择大小符合限制的 MP3、FLAC 或 WAV")
             path = folder / ("song" + ext)
             path.write_bytes(base64.b64decode(body.data, validate=True))
-            pcm = media.run([config.app.ffmpeg, "-v", "error", "-protocol_whitelist", "file",
+            pcm = media.run([desk.current_config().app.ffmpeg, "-v", "error", "-protocol_whitelist", "file",
                              "-format_whitelist", "mp3,wav,flac", "-i", str(path), "-t",
-                             str(config.app.max_duration_seconds + 1), "-vn", "-ac", "1", "-ar", "16000",
+                             str(desk.current_config().app.max_duration_seconds + 1), "-vn", "-ac", "1", "-ar", "16000",
                              "-f", "s16le", "pipe:1"])
             duration = len(pcm) / 32000
-            if not 0 < duration <= config.app.max_duration_seconds:
+            if not 0 < duration <= desk.current_config().app.max_duration_seconds:
                 raise ValueError("音频时长超出限制")
             (folder / "audio.pcm").write_bytes(pcm)
             p.update(song=dict(name=body.name, file=path.name, duration=duration), stage="待分析听感")
@@ -1234,7 +1285,7 @@ def register(app, config, catalog):
                     restore_matched_downstream(p, owner, slot, desk.selected_asset)
                 return
             if body.upload:
-                if len(body.upload.data) > config.app.max_model_file_mb * 1024**2 * 4/3 + 100:
+                if len(body.upload.data) > desk.current_config().app.max_model_file_mb * 1024**2 * 4/3 + 100:
                     raise ValueError("图片超过大小限制")
                 mime, data = uploaded_frame(body.upload.data)
                 width, height, data = prepare_slot_image(data, mime, False)
@@ -1377,7 +1428,7 @@ def register(app, config, catalog):
             raise ValueError("这个镜头的参考图已缺失，请先重新切镜或补图")
         prompt, data = desk.generate_image(project_files.path(pid).parent, prompt, body.ratio, inputs)
         width, height, data = prepare_slot_image(data, "image/png", False)
-        asset = desk.add_asset(project, f"{cut_label(project, version)} · 镜 {number:02d} 首帧", "image/png", data, dict(
+        asset = desk.add_asset(project, f"镜 {number:02d} · 首帧 · {cut_label(project, version)}", "image/png", data, dict(
             width=width, height=height, script=board["script"], source="生成", instruction=prompt))
 
         def save(p, folder):

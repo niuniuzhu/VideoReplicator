@@ -71,7 +71,7 @@ function bindGenerationParameters(review, clip, isLast, defaultSeed, picker, dra
   }
   review.querySelector("[data-frames]").addEventListener("framechange",() => {draft.dirty = true;});
   function restore(settings, sourceLabel, repeatLast) {
-    const seed = String(settings.seed ?? settings.result_seed ?? defaultSeed ?? "");
+    const seed = String(settings.seed || settings.result_seed || defaultSeed || "").trim();
     const inherit = reuseSeed.options[1];
     inherit.disabled = !seed;
     inherit.value = seed || "inherit";
@@ -79,7 +79,7 @@ function bindGenerationParameters(review, clip, isLast, defaultSeed, picker, dra
     inherit.textContent = version ? "沿用 " + version + " 的种子" : "沿用来源种子";
     let savedPrefs = {};
     try { savedPrefs = JSON.parse(sessionStorage.getItem("mv-output-prefs") || "{}"); } catch {}
-    reuseSeed.selectedIndex = seed && !(repeatLast && settings.seed == null) ? 1 : 0;
+    reuseSeed.selectedIndex = seed && !(repeatLast && !settings.seed) ? 1 : 0;
     review.querySelector("[data-model]").value = settings.model ?? settings.remote_metadata?.effective_params?.model ?? savedPrefs.model ?? "h3";
     review.querySelector("[data-resolution]").value = settings.resolution || savedPrefs.resolution || "720p";
     review.querySelector("[data-ratio]").value = settings.ratio || savedPrefs.ratio || defaultRatio || "adaptive";
@@ -117,7 +117,9 @@ export function bindEditorSource(review, board, index, select, {picker, referenc
     const settings = (activeSource ? request : previous?.request) || {};
     const expectedEdit = clip.edit_number || 0;
     let baseline = (!fixedImages && request.clip_inputs) || {
-      prompt:clip.revisions?.at(-1) ?? clip.prompt, images:references.defaultPhotos(), excluded_images:clip.excluded_images
+      prompt: (activeSource && request.clip_inputs?.prompt) || clip.revisions?.at(-1) || clip.prompt,
+      images: references.defaultPhotos(),
+      excluded_images: clip.excluded_images
     };
     if (!fixedImages && promptTake?.request.clip_inputs) baseline = {...baseline, prompt:promptTake.request.clip_inputs.prompt};
     const draftKey = ["mv-prompt",board.record_id,board.number,index,promptTake?.id || activeSource || "default",...(fixedImages?[expectedEdit]:[])].join(":");
@@ -140,7 +142,7 @@ export function bindEditorSource(review, board, index, select, {picker, referenc
     const target = source.selectedOptions[0].text;
     const request = select.videoRequests?.get(source.value);
     const lines = [
-      fixedImages ? "载入生成参数，使用本镜的图和默认提示词。" : "本次生成的镜头提示词、参考图、分辨率、画面比例、种子设置、首尾帧及延续运镜设置" + (isLast ? "、片尾延长时间" : "") + "都会重新载入。"
+      fixedImages ? "载入该版本的生成参数与提示词，参考图保持本镜当前设置。" : "本次生成的镜头提示词、参考图、分辨率、画面比例、种子设置、首尾帧及延续运镜设置" + (isLast ? "、片尾延长时间" : "") + "都会重新载入。"
     ];
     if (source.value && !request?.clip_inputs) lines.push("该版本未记录提示词和参考图，这两项将使用本镜当前的内容。");
     lines.push("继续切换会覆盖本次尚未提交的修改。");

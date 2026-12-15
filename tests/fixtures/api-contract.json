@@ -46,6 +46,16 @@
             }
           },
           {
+            "name": "shooting",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": true,
+              "title": "Shooting"
+            }
+          },
+          {
             "name": "x-videoreplicator",
             "in": "header",
             "required": false,
@@ -889,53 +899,6 @@
         }
       }
     },
-    "/api/mv2/projects/{pid}/running": {
-      "get": {
-        "operationId": "running_api_mv2_projects__pid__running_get",
-        "parameters": [
-          {
-            "name": "pid",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "format": "uuid",
-              "title": "Pid"
-            }
-          },
-          {
-            "name": "x-videoreplicator",
-            "in": "header",
-            "required": false,
-            "schema": {
-              "type": "string",
-              "default": "1",
-              "title": "X-Videoreplicator"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/api/mv2/projects/{pid}/name": {
       "post": {
         "operationId": "rename_project_api_mv2_projects__pid__name_post",
@@ -1037,6 +1000,53 @@
             }
           }
         },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/mv2/projects/{pid}/running": {
+      "get": {
+        "operationId": "running_api_mv2_projects__pid__running_get",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "x-videoreplicator",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "1",
+              "title": "X-Videoreplicator"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -7392,6 +7402,15 @@
             "type": "string",
             "title": "Previous",
             "default": ""
+          },
+          "seed_mode": {
+            "type": "string",
+            "enum": [
+              "random",
+              "reuse"
+            ],
+            "title": "Seed Mode",
+            "default": "random"
           }
         },
         "type": "object",
@@ -8752,6 +8771,14 @@
     [
       "jobs",
       "CREATE TABLE jobs (\n                    id TEXT PRIMARY KEY, kind TEXT NOT NULL, status TEXT NOT NULL,\n                    created_at TEXT NOT NULL, updated_at TEXT NOT NULL,\n                    progress TEXT NOT NULL, request TEXT NOT NULL,\n                    result_id TEXT, error TEXT, retry_of TEXT\n                , cancel_state TEXT)"
+    ],
+    [
+      "jobs_mv_board",
+      "CREATE INDEX jobs_mv_board ON jobs(\n                    json_extract(request,'$.mv_record_id'), json_extract(request,'$.version'))"
+    ],
+    [
+      "jobs_state",
+      "CREATE INDEX jobs_state ON jobs(status, kind)"
     ],
     [
       "live_picture",

@@ -383,7 +383,7 @@ delegateClicks($("rewrite-workspace"), {
       if(items.length!==count)throw Error("请选择 "+count+" 张图片");
       await api("/catalog/stories/"+id+"/"+index,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(items.map(a=>a.id))});
       await refreshStoryboards();
-    },count);
+    },count > 1 ? assetData.scene_views[index] : 1);
   },
   "[data-edit-candidate]": openCandidateEdit,
   "[data-scene-groups]": entry => {

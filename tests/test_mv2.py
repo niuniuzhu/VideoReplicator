@@ -94,6 +94,41 @@ class ProjectListeningTest(unittest.TestCase):
             self.assertEqual(first["timeline"][1]["part"], "副歌")
             self.assertNotIn("setups", first)
 
+    def test_direction_batch_kept_when_project_stays_busy_and_retry_only_writes_it(self):
+        from uuid import UUID
+        from videoreplicator.mv2_formats import format_of
+        from videoreplicator.mv2_projects import Projects
+        with tempfile.TemporaryDirectory() as tmp:
+            app = create_app(initialize(Path(tmp) / "config.toml"), start_worker=False)
+            client = TestClient(app, headers={"X-VideoReplicator": "1"})
+            service = app.state.service
+            project = client.post("/api/mv2/projects", json={"name": "忙"}).json()
+            route = "/api/mv2/projects/" + project["id"]
+            path = Path(tmp) / "data" / "mv2" / project["id"] / "project.json"
+            write_json(path, {**read_json(path), "song": {"duration": 12}, "listening": "钢琴", "lyrics": "向前走",
+                              "song_structure": song_structure(12)})
+            job = client.post(route + "/directions", json={"count": 1, "format": "performance"}).json()
+            performance = format_of(service.config.prompts, "performance")
+            timeline = [dict(time_range="0:00-0:06", part="主歌", plan="近景"), dict(time_range="0:06-0:12", part="副歌", plan="拉远")]
+            answer = lambda tag, content, schema: schema(directions=[dict(
+                title="一", concept="离开", look="实拍", lyric_anchor="出发", music_cue="鼓", timeline=timeline,
+                **{f.key: f.label for f in performance.idea_facets})])
+            projects = Projects(service.config)
+            with patch("videoreplicator.mv2.ModelClient") as model, patch("videoreplicator.config.Config.model", return_value={}), \
+                    patch("videoreplicator.mv2.DIRECTION_WRITE_WAIT_SECONDS", 0):
+                model.return_value.chat_result.side_effect = answer
+                with projects.locked(UUID(project["id"]), "写剧本"):
+                    failed = service.run_until(job["id"])
+                self.assertEqual(failed["status"], "failed")
+                self.assertIn("重试会直接写入", failed["error"])
+                self.assertNotIn("direction_batches", read_json(path))
+                retry = service.retry(job["id"])
+                self.assertEqual(retry["request"]["saved_batch"], job["id"])
+                self.assertEqual(service.run_until(retry["id"])["status"], "succeeded")
+                self.assertEqual(model.return_value.chat_result.call_count, 1)
+            batches = read_json(path)["direction_batches"]
+            self.assertEqual([(b["job_id"], b["directions"][0]["title"]) for b in batches], [(retry["id"], "一")])
+
     def test_previous_concepts_skip_deleted_and_keep_recent(self):
         from videoreplicator.mv2 import PREVIOUS_CONCEPT_LIMIT, previous_concepts
         directions = [{"concept": f"旧{i}", "format": "narrative"} for i in range(20)] +             [{"concept": "已删", "format": "narrative", "deleted": True}]
@@ -193,6 +228,32 @@ class ProjectListeningTest(unittest.TestCase):
             self.assertEqual(schema.model_json_schema()["properties"]["reason"]["description"], "一两句话：为什么这首歌适合这个类型。")
             self.assertEqual(len(schema.model_json_schema()["properties"]["format"]["enum"]), 7)
             self.assertNotIn("dance", schema.model_json_schema()["properties"]["format"]["enum"])
+
+    def test_project_list_progress_follows_the_current_line(self):
+        import sqlite3
+        from videoreplicator.mv2 import filmed_shots, list_progress
+        db = sqlite3.connect(":memory:")
+        db.execute("CREATE TABLE jobs(id TEXT, kind TEXT, status TEXT, request TEXT)")
+        p = {"id": "abc", "song": None, "slots": [], "scripts": [], "boards": []}
+        self.assertEqual(list_progress(p, filmed_shots(db)), {"done": 0, "label": "待上传歌曲"})
+        p.update(song={"duration": 10}, listening="渐强", song_structure=song_structure(10), direction_batches=[{}])
+        self.assertEqual(list_progress(p, filmed_shots(db)), {"done": 1, "label": "待选方案"})
+        p.update(current={"direction": "d", "script": 1, "board": None},
+                 scripts=[{"document": {"references": [{"name": "她"}, {"name": "屋"}]}}],
+                 slots=[{"script": 1, "asset": {"id": "x"}}, {"script": 1, "asset": None}])
+        self.assertEqual(list_progress(p, filmed_shots(db)), {"done": 3, "label": "参考图 1 / 2"})
+        p["slots"][1]["asset"] = {"id": "y"}
+        p["boards"] = [{"script": 1, "clips": [{}, {}]}]
+        p["current"]["board"] = 1
+        video = lambda clip, status="succeeded", **extra: db.execute("INSERT INTO jobs VALUES(?,?,?,?)", (
+            "j", "video_generation", status, json.dumps({"mv_record_id": "mv2_abc", "version": 1, "clip_index": clip, **extra})))
+        video(0, "failed")
+        self.assertEqual(list_progress(p, filmed_shots(db)), {"done": 5, "label": "待拍摄 · 2 镜"})
+        video(0)
+        video(1, upscale_of="j")
+        self.assertEqual(list_progress(p, filmed_shots(db)), {"done": 5, "label": "拍摄中 · 1 / 2 镜有成片"})
+        video(1)
+        self.assertEqual(list_progress(p, filmed_shots(db)), {"done": 6, "label": "2 镜都有成片 · 可导出"})
 
     def test_current_line_is_validated_and_follows_new_work(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1042,6 +1103,7 @@ class ProjectListeningTest(unittest.TestCase):
             client = TestClient(create_app(initialize(Path(tmp) / "config.toml"), start_worker=False), headers={"X-VideoReplicator": "1"})
             fields = client.get("/api/mv2/fields").json()
             # The browser test serves this copy; it must match what the packaged prompts declare.
+            # Regenerate it with scripts/update_fixtures.py after changing 【字段】 in mv2-*.txt.
             self.assertEqual(json.loads((Path(__file__).parent / "fixtures" / "mv2-fields.json").read_text(encoding="utf-8")), fields)
             self.assertEqual(list(fields),["script", "section", "look", "shoot", "character", "group", "location", "prop"])
             self.assertEqual([f["key"] for f in fields["script"]], ["title", "concept"])

@@ -16,7 +16,10 @@ export function showStoryboard(view, p, tree, n, {url, post, current, reload, bo
     const frame = clip.opening_frame, ref = board.refs[clip.picture - 1];
     if (frame?.asset && !frame.asset.missing)
       return `${img(frame.asset).replace(' loading="lazy"', ' decoding="async"')}<figcaption class="studio-shot-frame">首帧</figcaption>`;
-    return ref?.asset ? img(ref.asset).replace(' loading="lazy"', ' decoding="async"') : '<span class="studio-shot-blank">没有参考图</span>';
+    // Without a first frame the card shows its main reference, dimmed and labelled, so a
+    // character sheet is not mistaken for the shot's picture.
+    return ref?.asset ? `${img(ref.asset).replace(' loading="lazy"', ' decoding="async" data-ref-stand-in')}<figcaption class="studio-shot-frame is-ref">参考图 · 还没有首帧</figcaption>`
+      : '<span class="studio-shot-blank">没有参考图</span>';
   };
   const frameActions = (clip, i) => `<button type="button" class="text-button" data-frame="${i}">${clip.opening_frame ? "重新生成首帧" : "生成首帧"}</button>
     ${clip.opening_frame ? `<button type="button" class="text-button" data-frame-remove="${i}">不用首帧</button>` : ""}`;

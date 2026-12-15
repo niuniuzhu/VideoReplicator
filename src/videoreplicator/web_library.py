@@ -9,7 +9,7 @@ from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 
 from . import media
-from .config import Config
+from .config import current as current_config
 from .schema import h3_prompt
 from .storage import identifier, read_json
 
@@ -41,7 +41,7 @@ class RewriteInput(BaseModel):
 def register(app, config, service):
     @app.get("/api/status", tags=["工作空间"])
     def status():
-        current = Config(config.path)
+        current = current_config(config.path)
         models = {}
         for role in ("vision", "asr", "rewrite", "image", "video", "gemini"):
             raw = current.models.get(role, {})
@@ -123,7 +123,7 @@ def register(app, config, service):
         if not path.exists():
             temporary = path.with_name(identifier("cover") + ".jpg")
             try:
-                media.frame(service.store.resolve(video["preview"]), temporary, config.app, min(video["duration"] / 2, 1))
+                media.frame(service.store.resolve(video["preview"]), temporary, current_config(config.path).app, min(video["duration"] / 2, 1))
                 temporary.replace(path)
             finally:
                 temporary.unlink(missing_ok=True)
@@ -151,7 +151,7 @@ def register(app, config, service):
         path = folder / (identifier("upload") + ".bin")
         size = 0
         digest = hashlib.sha256()
-        limit = Config(config.path).app.max_upload_mb * 1024 * 1024
+        limit = current_config(config.path).app.max_upload_mb * 1024 * 1024
         name = unquote(request.headers.get("x-filename", "video.mp4"))[:255]
         try:
             with path.open("wb") as f:
@@ -220,7 +220,7 @@ def register(app, config, service):
     def story_workspace(story_id: str):
         story = service.store.get(story_id, "story")
         try:
-            Config(config.path).model("image")
+            current_config(config.path).model("image")
             image_configured = True
         except (OSError, ValueError):
             image_configured = False

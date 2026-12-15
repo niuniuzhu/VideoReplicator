@@ -485,6 +485,10 @@ $("videos").addEventListener("click", event => {
   state.librarySelected = row.dataset.video;
   renderLibraryInspector();
 });
+function lockLibraryResults(locked) {
+  for (const el of [$("videos"), $("library-inspector"), $("page-info").parentElement]) el.inert = locked;
+}
+$("retry-library").onclick = () => action($("retry-library"), refreshLibrary);
 async function refreshLibrary() {
   const request = state.libraryRequest = (state.libraryRequest || 0) + 1;
   const version = state.version;
@@ -496,13 +500,18 @@ async function refreshLibrary() {
     data = await api("/videos?" + params);
   } catch (error) {
     if (request !== state.libraryRequest || version !== state.version) return;
+    lockLibraryResults(true);
+    $("library-error").hidden = false;
+    $("library-error").querySelector("span").textContent = state.library ? "筛选或刷新失败，下方显示上一次结果。" : "视频库读取失败。";
     if (!state.library) {
       $("videos").innerHTML = empty("无法读取视频库", error.message + " 请点击“刷新视频库”重试。", "refresh");
       return;
     }
-    throw error;
+    return;
   }
   if (request !== state.libraryRequest || version !== state.version) return;
+  lockLibraryResults(false);
+  $("library-error").hidden = true;
   state.library = data;
   state.page = data.page;
   renderLibrary();
@@ -511,6 +520,7 @@ let libraryFilterTimer;
 function applyLibraryFilter() {
   clearTimeout(libraryFilterTimer);
   state.page = 1;
+  lockLibraryResults(true);
   $("library-filter").querySelector("[type=reset]").hidden = !($("library-query").value || $("library-status").value);
   action(null, refreshLibrary);
 }
@@ -942,11 +952,15 @@ function syncVideoSteps() {
   const clips = board ? new Set(workspace.video_jobs.filter(j => j.status === "succeeded" && j.request.storyboard_id === board.id).map(j => j.request.clip_index)).size : 0;
   const done = {analysis: state.round?.status === "succeeded", text: !!story, assets: !!workspace && assets.length > 0 && ready === assets.length,
     boards: board && board.clip_count > 0 && clips >= board.clip_count};
-  const labels = {analysis:"分析", text:"故事", assets: workspace && assets.length ? `资产 ${ready}/${assets.length}` : "资产",
-    boards: clips ? `分镜成片 ${clips}/${board.clip_count}` : board ? "分镜成片 · 已就绪" : "分镜成片"};
+  // Same step bar as the MV desk: a mark (number, check or lock) and a status line under the name.
+  const subs = {analysis: state.round ? (done.analysis ? "已完成" : "进行中或未完成") : "未分析",
+    text: story ? "已有故事" : "未生成",
+    // Until the story's workspace has loaded, 资产 and 分镜成片 show no status rather than a wrong one.
+    assets: !story ? "先生成故事" : !workspace ? "" : assets.length ? `${ready} / ${assets.length} 已选` : "未选图",
+    boards: !story ? "先生成故事" : !workspace ? "" : clips ? `${clips} / ${board.clip_count} 段有成片` : board ? "已就绪" : "未生成分镜"};
   for (const link of document.querySelectorAll("[data-video-step]")) {
     const step = link.dataset.videoStep;
-    link.querySelector(".studio-step-label").textContent = labels[step];
+    link.querySelector(".studio-step-text small").textContent = subs[step];
     // Real addresses, so a step can open in a new tab and Back/Forward move between steps.
     const target = step === "analysis" ? videoLocation("result") : videoLocation("storyboard", step);
     if (target) link.href = target; else link.removeAttribute("href");
@@ -954,11 +968,10 @@ function syncVideoSteps() {
     const waiting = !story && (step === "assets" || step === "boards");
     link.toggleAttribute("aria-disabled", waiting);
     link.title = waiting ? "先在「故事」生成一版故事" : "";
-    const finished = !!done[step] && step !== current;
-    link.toggleAttribute("aria-current", step === current);
-    if (step === current) link.setAttribute("aria-current", "page");
-    link.classList.toggle("done", finished);
-    link.querySelector(".studio-step-n").innerHTML = finished ? '<svg><use href="#i-check"/></svg>' : String(order.indexOf(step) + 1);
+    if (step === current) link.setAttribute("aria-current", "page"); else link.removeAttribute("aria-current");
+    link.className = "studio-step is-" + (waiting ? "locked" : done[step] ? "done" : "todo");
+    link.querySelector(".studio-step-mark").innerHTML = waiting ? '<svg><use href="#i-lock"/></svg>'
+      : done[step] ? '<svg><use href="#i-check"/></svg>' : String(order.indexOf(step) + 1);
   }
 }
 document.querySelector(".video-steps").addEventListener("click", event => {
@@ -984,11 +997,16 @@ function formatCallPayload(value) {
     return '"' + inner.replace(/\\n/g, "\n") + '"';
   });
 }
+// Copied projects share their first segments; keep the first and the last so two copies stay apart.
+const shortWorkName = name => {
+  const parts = String(name).split(" · ");
+  return parts.length > 2 ? parts[0] + " · … · " + parts.at(-1) : name;
+};
 function callSourceLink(source) {
   if (!source) return "";
   const route = source.kind === "project" ? "#mv-studio/" : "#video/";
-  if (source.kind === "mv_record") return `<span class="call-source">${esc(source.name)}</span>`;
-  return `<a class="call-source" href="${route}${encodeURIComponent(source.id)}">${esc(source.name)}</a>`;
+  if (source.kind === "mv_record") return `<span class="call-source" title="${esc(source.name)}">${esc(shortWorkName(source.name))}</span>`;
+  return `<a class="call-source" href="${route}${encodeURIComponent(source.id)}" title="${esc(source.name)}">${esc(shortWorkName(source.name))}</a>`;
 }
 function renderCalls(target, data, filtered = false) {
   const signature = JSON.stringify([filtered, data.items]);
@@ -1000,7 +1018,7 @@ function renderCalls(target, data, filtered = false) {
         filtered ? "调整筛选条件，或清除筛选查看全部记录。" : "开始分析后，可以在这里查看每次请求的状态、耗时和返回结果。",
         "clock",
       )
-    : `<div class="table-wrap"><table class="call-table"><thead><tr><th>阶段 / 模型</th><th>开始时间</th><th>状态</th><th>耗时</th><th>Token 用量</th><th></th></tr></thead><tbody>${data.items.map((c) => `<tr><td><div class="call-model">${roles[c.role] || esc(c.role)}</div>${callSourceLink(c.source)}<div class="call-secondary">${esc(c.model)} · ${esc(videoStages[c.tag] || c.tag || "请求")}${c.poll_count > 1 ? " · 共 " + c.poll_count + " 次轮询" : " · 第 " + c.attempt + " 次请求"}</div></td><td><span class="call-mobile-label">开始时间</span>${date(c.started_at)}</td><td>${badge(c.status)}${c.http_status >= 400 ? `<div class="call-secondary">HTTP ${c.http_status}</div>` : ""}</td><td><span class="call-mobile-label">耗时</span>${c.elapsed_seconds == null ? "—" : c.elapsed_seconds.toFixed(1) + "s"}</td><td><span class="call-mobile-label">Token</span>${c.usage?.total_tokens ?? "—"}</td><td><button class="icon-button" data-call="${esc(c.id)}" data-job="${esc(c.job_id)}" aria-label="查看${esc(roles[c.role] || c.role)}调用详情" title="查看调用详情">${icon("eye")}</button></td></tr>`).join("")}</tbody></table></div>`;
+    : `<div class="table-wrap"><table class="call-table"><thead><tr><th>阶段 / 模型</th><th>开始时间</th><th>状态</th><th>耗时</th><th>Token 用量</th><th></th></tr></thead><tbody>${data.items.map((c) => `<tr><td><div class="call-model">${roles[c.role] || esc(c.role)}</div>${callSourceLink(c.source)}${c.shot ? `<span class="call-shot">镜 ${String(c.shot).padStart(2, "0")}</span>` : ""}<div class="call-secondary">${esc(c.model)} · ${esc(videoStages[c.tag] || c.tag || "请求")}${c.poll_count > 1 ? " · 共 " + c.poll_count + " 次轮询" : " · 第 " + c.attempt + " 次请求"}</div></td><td><span class="call-mobile-label">开始时间</span>${date(c.started_at)}</td><td>${badge(c.status)}${c.http_status >= 400 ? `<div class="call-secondary">HTTP ${c.http_status}</div>` : ""}</td><td><span class="call-mobile-label">耗时</span>${c.elapsed_seconds == null ? "—" : c.elapsed_seconds.toFixed(1) + "s"}</td><td><span class="call-mobile-label">Token</span>${c.usage?.total_tokens ?? "—"}</td><td><button class="icon-button" data-call="${esc(c.id)}" data-job="${esc(c.job_id)}" aria-label="查看${esc(roles[c.role] || c.role)}调用详情" title="查看调用详情">${icon("eye")}</button></td></tr>`).join("")}</tbody></table></div>`;
   delegateClicks(target, {
     "[data-call]": (b) =>
       action(b, async () => {
@@ -1036,6 +1054,9 @@ $("call-filter").onsubmit = event => {
   else location.hash = next.slice(1);
 };
 $("call-status").onchange = () => $("call-filter").requestSubmit();
+// The name search filters as you type, like the video library and the asset library.
+let callQueryTimer;
+$("call-query").oninput = () => { clearTimeout(callQueryTimer); callQueryTimer = setTimeout(() => $("call-filter").requestSubmit(), 400); };
 $("call-expand-polls").onchange = () => { state.callPage = 1; $("call-filter").requestSubmit(); };
 async function refreshCalls(background = false) {
   if (background && callsInFlight) return;

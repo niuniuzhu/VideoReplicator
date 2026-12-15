@@ -1,7 +1,7 @@
 import {bind, bindVaryPrompt, cutName, emptyStep, img, link, nextStepAction, refFormatBar, refPromptField, refPromptFooter, submit} from "./mv2-forms.js";
 import {openReferenceCompare} from "./mv2-ref-compare.js";
 import {animateFlip, applyLineageHighlight, buildDependencyGraph, createCanvasController, drawTreeEdges} from "./mv2-ref-graph.js";
-import {missingReferenceIndices, referenceSlot, renderScript, scriptSlots, staleReferenceIndices} from "./mv2-script.js";
+import {referenceSummary, missingReferenceIndices, referenceSlot, renderScript, scriptSlots, staleReferenceIndices} from "./mv2-script.js";
 import {bindSlotActions, pickSlot} from "./mv2-slot-actions.js";
 import {picturesOf} from "./mv2-materials.js";
 
@@ -589,10 +589,8 @@ export async function renderReferences(view, p, page) {
   const staleCount = () => staleReferenceIndices(slots, references, graph).length;
   const coverage = () => {
     if (!references.length) return `${slots.filter(s => s.asset && !s.asset.missing).length} 张可用`;
-    const parts = [`剧本参考图已齐 ${references.length - missing()}/${references.length}`];
+    const parts = [referenceSummary(references.length, missing(), staleCount())];
     if (graph.edges.length) parts.push(`${graph.edges.length} 组依赖关系`);
-    const sc = staleCount();
-    if (sc) parts.push(`${sc} 张待同步`);
     return parts.join(" · ");
   };
 

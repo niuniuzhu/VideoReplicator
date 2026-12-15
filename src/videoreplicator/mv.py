@@ -11,6 +11,7 @@ from typing import Literal
 
 from pydantic import Field, PrivateAttr
 
+# Tests patch videoreplicator.mv.ModelClient.chat_result: keep model calls going through this name.
 from .models import ModelClient
 from .storage import process_lock, read_json, write_json
 from .music_listening import analyze_song

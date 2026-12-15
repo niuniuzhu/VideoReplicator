@@ -2,6 +2,7 @@ from pathlib import Path
 import os
 import shutil
 import tomllib
+from threading import Lock
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -42,8 +43,8 @@ class Config:
         self.path = Path(path).resolve()
         if not self.path.is_file():
             raise ValueError(f"找不到配置文件 {self.path}；请运行 python -m videoreplicator 启动工作台并初始化配置")
-        with self.path.open("rb") as f:
-            self.raw = tomllib.load(f)
+        self.content = self.path.read_bytes()
+        self.raw = tomllib.loads(self.content.decode("utf-8"))
         self.app = AppConfig.model_validate(self.raw.get("app", {}))
         self.data = (self.path.parent / self.app.data_dir).resolve()
         self.prompts = PromptFiles(self.path.parent / "prompts")
@@ -83,6 +84,33 @@ class Config:
                 if secret:
                     text = text.replace(secret, "[REDACTED]")
         return text
+
+
+_current = {}
+_current_lock = Lock()
+
+
+def current(path):
+    """The configuration as the file reads now, shared by every request and task: edits to config.toml
+    (keys, models, limits) apply to the next call without a restart. Parsed again only when the bytes change."""
+    path = Path(path).resolve()
+    try:
+        content = path.read_bytes()
+    except OSError:
+        return Config(path)  # Raises the usual missing-file message.
+    with _current_lock:
+        config = _current.get(path)
+        if config is None or config.content != content:
+            config = _current[path] = Config(path)
+        return config
+
+
+def remember(config):
+    """Make a loaded configuration the current one for its file until the file changes (the app's own
+    instance, so what holds it and what asks for the current configuration see the same object)."""
+    with _current_lock:
+        _current[config.path] = config
+    return config
 
 
 def initialize(path="config.toml"):

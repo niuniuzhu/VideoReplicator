@@ -5,7 +5,8 @@ import {spaceBelongsToControl} from "./mv2-forms.js";
 // sound: a shot without a take (or whose take will not load) stops playback
 // there. Each shot lasts as long as the storyboard says, as the export does: a
 // short take holds its last frame, a long one is cut.
-// 循环 repeats the shot, or with 连播 the whole run; 连播 goes on to the next shot.
+// 播放方式 is one choice over two remembered flags: chain (go on to the next shot) and loop
+// (repeat the shot, or with chain the whole run): 本镜一次 / 本镜循环 / 连播 / 全片循环.
 // The timeline holds at most one selection: a junction diamond (1 s either side), a lyric
 // line, Shift+click / Shift+drag, or I / O. Making one never plays it; 播放 plays it across
 // shots regardless of 连播, stopping at its end, or looping while 循环 is on.
@@ -49,8 +50,8 @@ export function mountShotTransport(desk, clips, signal, {total = 0, onExport, on
     <span class="studio-tl-clock"><span data-shot-clock></span><span class="studio-tl-total"> / ${stamp(total)}</span></span>
     <span class="studio-tl-inner" data-shot-inner></span>
     <span class="studio-tl-modes">
-      <button type="button" class="secondary" data-shot-loop aria-pressed="false" title="连播关：本镜反复播放；连播开：播完最后一镜后从第一镜重来"><svg aria-hidden="true"><use href="#i-refresh"/></svg><span class="studio-tl-mode-label">循环</span></button>
-      <button type="button" class="secondary" data-shot-chain aria-pressed="false" title="播完这一镜接着播下一镜"><svg aria-hidden="true"><use href="#i-film"/></svg><span class="studio-tl-mode-label">连播</span></button>
+      <select data-shot-mode aria-label="播放方式" title="播放方式 · 本镜一次：播完这一镜停下 · 本镜循环：反复播这一镜 · 连播：一镜接一镜播到最后 · 全片循环：播完最后一镜从第一镜重来">
+        <option value="once">本镜一次</option><option value="loop">本镜循环</option><option value="chain">连播</option><option value="all">全片循环</option></select>
       <button type="button" class="secondary" data-shot-snap aria-pressed="true" title="吸附开：拖黄线吸到镜头分界，选区两端吸到分界、段落、重音、歌词和节拍 · 按住 Alt 临时关闭"><svg aria-hidden="true"><use href="#i-magnet"/></svg><span class="studio-tl-mode-label">吸附</span></button>
     </span>
     <span class="studio-tl-range-chip" data-range-chip hidden><span></span>${onExport ? `<button type="button" class="text-button" data-range-export title="把选区这一段导出为视频 · 画质和缺片处理沿用成片页的设置"><svg aria-hidden="true"><use href="#i-download"/></svg><span>导出</span></button>` : ""}${onReshoot ? `<button type="button" class="text-button" data-range-reshoot><svg aria-hidden="true"><use href="#i-refresh"/></svg><span></span></button>` : ""}<button type="button" class="icon-button" data-range-clear aria-label="清除选区（Esc）" title="清除选区 · Esc"><svg aria-hidden="true"><use href="#i-close"/></svg></button></span>`;
@@ -161,15 +162,19 @@ export function mountShotTransport(desk, clips, signal, {total = 0, onExport, on
     for (const [key, value] of Object.entries(box)) if (overlay.style[key] !== value) overlay.style[key] = value;
     const video = take(shot), clip = clips[shot];
     const waiting = playing && active === video && video && video.readyState < 3 && !video.ended;
+    const statusNode = cards[shot]?.querySelector("[data-clip-status]");
+    const jobRunning = ["running", "queued"].includes(statusNode?.dataset.state);
+    const jobText = statusNode?.textContent?.trim() || "";
     const status = notice || (waiting ? "缓冲中…"
       : playing && hold && video ? "成片已播完 · 定格到本镜结束"
       : failed(shot) ? "成片无法播放"
+      : !video && jobRunning ? (jobText || "正在生成视频…")
       : !video ? "本镜还没有成片 · 无法播放" : "");
     const pill = overlay.querySelector(".studio-stage-status");
     pill.hidden = !status;
     if (pill.textContent !== status) pill.textContent = status;
-    pill.dataset.kind = notice ? noticeTone : failed(shot) || !video ? "stop" : "info";
-    const slate = "<b>镜 " + shotNumber(shot) + "</b>" + (video ? " · 成片 " + versionOf(shot) : " · 参考图");
+    pill.dataset.kind = notice ? noticeTone : !video && jobRunning ? "running" : failed(shot) || !video ? "stop" : "info";
+    const slate = "<b>镜 " + shotNumber(shot) + "</b>" + (video ? " · 成片 " + versionOf(shot) : clip.first_frame?.planned ? " · 首帧" : " · 参考图");
     const slateNode = overlay.querySelector(".studio-stage-slate");
     if (slateNode.innerHTML !== slate) slateNode.innerHTML = slate;
     overlay.querySelector(".studio-stage-tc").textContent = stamp(pos) + "  " + Math.min(Math.max(pos - clip.start, 0), clip.end - clip.start).toFixed(1) + "s";
@@ -248,8 +253,7 @@ export function mountShotTransport(desk, clips, signal, {total = 0, onExport, on
     const label = playing ? "暂停" : !playable ? (failed(shot) ? "本镜成片无法播放" : "本镜还没有成片") : "播放";
     play.setAttribute("aria-label", label + (playable ? "（空格）" : ""));
     play.title = label + (playable ? " · 空格" : "");
-    bar.querySelector("[data-shot-loop]").setAttribute("aria-pressed", String(prefs.loop));
-    bar.querySelector("[data-shot-chain]").setAttribute("aria-pressed", String(prefs.chain));
+    bar.querySelector("[data-shot-mode]").value = prefs.chain ? (prefs.loop ? "all" : "chain") : (prefs.loop ? "loop" : "once");
     bar.querySelector("[data-shot-snap]").setAttribute("aria-pressed", String(prefs.snap));
     bar.querySelector('[data-shot-step="-1"]').disabled = shot === 0 && pos - clip.start < 0.05;
     bar.querySelector('[data-shot-step="1"]').disabled = shot === clips.length - 1;
@@ -416,13 +420,17 @@ export function mountShotTransport(desk, clips, signal, {total = 0, onExport, on
   }
   function save() { try { localStorage.setItem(prefsKey, JSON.stringify(prefs)); } catch {} }
 
+  bar.querySelector("[data-shot-mode]").addEventListener("change", event => {
+    const mode = event.target.value;
+    prefs.chain = mode === "chain" || mode === "all";
+    prefs.loop = mode === "loop" || mode === "all";
+    save(); paint();
+  }, {signal});
   bar.addEventListener("click", event => {
     const button = event.target.closest("button");
     if (!button) return;
     if (button.dataset.shotStep) step(Number(button.dataset.shotStep));
     else if (button.hasAttribute("data-shot-play")) toggle();
-    else if (button.hasAttribute("data-shot-loop")) { prefs.loop = !prefs.loop; save(); paint(); }
-    else if (button.hasAttribute("data-shot-chain")) { prefs.chain = !prefs.chain; save(); paint(); }
     else if (button.hasAttribute("data-shot-snap")) { prefs.snap = !prefs.snap; save(); paint(); }
     else if (button.hasAttribute("data-range-clear")) {
       // The chip goes away with the selection; focus stays in the transport.

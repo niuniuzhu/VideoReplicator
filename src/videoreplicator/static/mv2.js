@@ -1,7 +1,7 @@
 import {renderDirections} from "./mv2-directions.js";
 import {renderLyrics} from "./mv2-lyrics.js";
 import {bind, emptyStep, holdPage, submit} from "./mv2-forms.js";
-import {missingReferenceIndices, renderScript, scriptSlots, startScriptWrite} from "./mv2-script.js";
+import {referenceSummary, staleReferenceIndices, missingReferenceIndices, renderScript, scriptSlots, startScriptWrite} from "./mv2-script.js";
 import {mountWave} from "./mv2-wave.js";
 import {clockSeconds, songSections} from "./mv2-music.js";
 import {leaveBoard, renderBoard, showSharedImage} from "./mv2-board.js";
@@ -146,28 +146,21 @@ function loadFields() {
   fieldsRequest ??= api("fields").catch(error => { fieldsRequest = null; throw error; });
   return fieldsRequest;
 }
-// How many of the seven steps (STEPS) the project's saved stage has finished.
-// The stage text does not track reference images or shot videos, so a written
-// script stops at 参考图 and a cut shot list at 拍摄.
-function stageProgress(stage) {
-  if (stage.includes("分镜")) return 5;
-  if (stage.includes("剧本") && !stage.includes("待写") && !stage.includes("草稿")) return 3;
-  if (stage.includes("草稿") || stage.includes("待写")) return 2;
-  if (stage.includes("导演方案")) return 1;
-  return 0;
-}
 async function showProjectList(current) {
   const rows=await api("projects");
+  // The sidebar's recent list and task drawer read project names from this list instead of asking again.
+  document.dispatchEvent(new CustomEvent("mv2-projects", {detail: rows}));
   if (!current()) return;
   const createForm = `<form id="create"><label>项目名称<input required name="name" maxlength="255"></label>${submit("创建项目")}</form>`;
   const labels = STEPS.map(([,name]) => name);
   root.innerHTML=`<header class="studio-page-head"><h1>MV 导演台</h1><span class="muted">${rows.length} 个项目</span>${rows.length?`<button class="primary" id="new-project" aria-expanded="false"><svg aria-hidden="true"><use href="#i-plus"/></svg>新建项目</button>`:""}</header><div id="project-form" class="studio-create" ${rows.length?"hidden":""}>${createForm}</div>
-  ${rows.length?`<div class="studio-list-head" aria-hidden="true"><span>项目</span><span>进度</span><span>更新</span><span></span><span></span></div>`:""}<div class="v2-list">${rows.map(p=>{
+  ${rows.length?`<div class="studio-list-head" aria-hidden="true"><span>项目</span><span>进度</span><span>更新</span><span></span></div>`:""}<div class="v2-list">${rows.map(p=>{
     const resume=localStorage.getItem("mv2-step-"+p.id)||"";
     const [last,version,shot]=resume.split("?")[0].split("/");
     const position=[steps[last],Number(shot) && "镜 "+shot].filter(Boolean).join(" · ");
-    const progress=stageProgress(p.stage);
-    return `<article><a href="#mv-studio/${esc(p.id)}"><span class="studio-list-name"><strong>${esc(p.name)}</strong><span>${esc(p.stage)}</span></span><span class="studio-progress" title="${esc(labels.slice(0,progress).join(" · ")||"尚未开始")}">${labels.map((label,i)=>`<i class="${i<progress?"done":i===progress?"current":""}"></i>`).join("")}</span><time>${esc(new Date(p.updated).toLocaleString("zh-CN",{hour12:false}))}</time><span class="studio-resume">${position?"上次 · "+esc(position):"打开"} ›</span></a><button type="button" class="icon-button danger" data-delete-project="${esc(p.id)}" aria-label="删除项目 ${esc(p.name)}" title="删除项目"><svg aria-hidden="true"><use href="#i-trash"/></svg></button></article>`;
+    // progress is worked out by the server from the current line, so it matches the step bar inside.
+    const progress=p.progress.done;
+    return `<article><a href="#mv-studio/${esc(p.id)}"><span class="studio-list-name"><strong>${esc(p.name)}</strong><span>${esc(p.progress.label)}</span></span><span class="studio-progress" title="${esc(labels.slice(0,progress).join(" · ")||"尚未开始")}">${labels.map((label,i)=>`<i class="${i<progress?"done":i===progress?"current":""}"></i>`).join("")}</span><time>${esc(new Date(p.updated).toLocaleString("zh-CN",{hour12:false}))}</time><span class="studio-resume">${position?"上次 · "+esc(position):"打开"} ›</span></a><button type="button" class="icon-button danger" data-delete-project="${esc(p.id)}" aria-label="删除项目 ${esc(p.name)}" title="删除项目"><svg aria-hidden="true"><use href="#i-trash"/></svg></button></article>`;
   }).join("")||'<p class="muted studio-empty">还没有 MV 项目。先创建一个项目，再上传歌曲开始。</p>'}</div>`;
   const toggle=root.querySelector("#new-project");
   if(toggle)toggle.onclick=()=>{const panel=root.querySelector("#project-form");panel.hidden=!panel.hidden;toggle.setAttribute("aria-expanded",String(!panel.hidden));if(!panel.hidden)panel.querySelector("input").focus();};
@@ -403,6 +396,7 @@ function showCut(view, p, page, ver, {previous, own}) {
   const lines=p.lyric_ranges?.filter(row=>row.text).length || 0;
   const references=doc?.references || [];
   const missing=references.length ? missingReferenceIndices(slots,references).length : 0;
+  const stale=staleReferenceIndices(slots,references).length;
   const ready=slots.filter(s=>s.asset && !s.asset.missing).length;
   const check=(ok,title,detail,action="")=>`<li class="${ok?"is-ok":"is-missing"}"><svg aria-hidden="true"><use href="#i-${ok?"check":"close"}"/></svg>
     <div><b>${esc(title)}</b><small>${esc(detail)}</small>${action}</div></li>`;
@@ -412,7 +406,7 @@ function showCut(view, p, page, ver, {previous, own}) {
       check(!!p.listening && p.lyrics_ready!==false,"歌曲听感与歌词",p.listening?(lines?lines+" 句歌词":"未识别到歌词"):"尚未分析",
         p.listening && p.lyrics_ready!==false?"":`<a href="${esc(url("audio"))}">去听歌页</a>`),
       check(!!script && !script.draft,"剧本",doc?doc.sections.length+" 段 · 需要 "+references.length+" 张参考图":"按文本剧本生成"),
-      check(references.length?!missing:ready>0,"参考图",references.length?(missing?"还缺 "+missing+" 张 · "+ready+" 张可用":"都已就绪 · "+ready+" 张"):(ready?ready+" 张可用":"还没有可用的图"))
+      check(references.length?!missing && !stale:ready>0,"参考图",references.length?referenceSummary(references.length,missing,stale)+(stale?"，继续切镜将使用当前选图。":""):(ready?ready+" 张可用":"还没有可用的图"))
     ].join("")}</ul></section>`;
   // A re-cut says, next to its button, that it adds a shot list rather than editing this one.
   const again=own.length>0;
@@ -479,6 +473,13 @@ function copyDialog(p, line) {
     <div class="v2-tools"><button type="submit" class="primary" value="copy">复制并打开</button><button type="button" class="secondary" data-cancel>取消</button></div>
     <p role="status"></p></form>`;
   return dialog;
+}
+// A copy is named after the project's own name (its first segment) and the idea it tries,
+// so copies of copies do not pile up "· 副本 · …" segments.
+function copyName(p, idea) {
+  const base = String(p.name).split(" · ")[0];
+  const name = base + " · " + (idea || "副本");
+  return name === p.name ? name + " · 副本" : name;
 }
 async function copyProject(p, name, upto) {
   return api("projects/" + p.id + "/copy", {name, upto});
@@ -571,15 +572,15 @@ export async function open(hash, loadedProject) {
   const stepActions=stepHead.querySelector(".studio-step-actions");
   // The step head: one line of context beside the title, 历史 when there are
   // earlier versions, secondary actions and the one next step on the right.
-  function headline({note, history, also, alsoDisabled, alsoAccent, next, nextLabel, secondary}){
+  function headline({note, history, also, alsoDisabled, next, nextLabel, secondary}){
     if(note)stepTitle.insertAdjacentHTML("beforeend",`<span class="studio-step-note">${esc(note)}</span>`);
-    if(history)stepActions.insertAdjacentHTML("beforeend",`<button type="button" class="secondary studio-history-button" data-history="${history[0]}" aria-haspopup="true"><svg aria-hidden="true"><use href="#i-clock"/></svg>${esc(history[1])}</button>`);
+    if(history)stepActions.insertAdjacentHTML("beforeend",history[2]>1
+      ? `<button type="button" class="secondary studio-history-button" data-history="${history[0]}" aria-haspopup="true"><svg aria-hidden="true"><use href="#i-clock"/></svg>${esc(history[1])}</button>`
+      : `<button type="button" class="secondary studio-history-button" disabled title="${esc(history[3])}"><svg aria-hidden="true"><use href="#i-clock"/></svg>${esc(history[1])}</button>`);
     if(also){
-      const cls = alsoAccent ? "studio-accent-action" : "secondary";
-      const inner = alsoAccent ? `<svg aria-hidden="true"><use href="#i-refresh"/></svg><span>${esc(also[1])}</span>` : esc(also[1]);
       stepActions.insertAdjacentHTML("beforeend", alsoDisabled
-        ? `<button type="button" class="${cls}" data-step-also disabled title="正在后台切分新分镜…">${inner}</button>`
-        : `<a class="${cls}" data-step-also href="${esc(url(also[0]))}">${inner}</a>`);
+        ? `<button type="button" class="secondary" data-step-also disabled title="正在后台切分新分镜…">${esc(also[1])}</button>`
+        : `<a class="secondary" data-step-also href="${esc(url(also[0]))}">${esc(also[1])}</a>`);
     }
     if(next)stepActions.insertAdjacentHTML("beforeend",`<a class="${secondary?"secondary":"primary"} studio-step-next" href="${esc(url(next))}">${esc(nextLabel)}<svg aria-hidden="true"><use href="#i-next"/></svg></a>`);
   }
@@ -604,7 +605,7 @@ export async function open(hash, loadedProject) {
   root.append(dialog);
   const copyForm=dialog.querySelector("form");
   head.querySelector("[data-copy-project]").onclick=()=>{
-    copyForm.elements.name.value=p.name+" · 副本";
+    copyForm.elements.name.value=copyName(p,line.direction && tree.direction(line.direction)?.title);
     copyForm.querySelector("[role=status]").textContent="";
     dialog.showModal();
   };
@@ -671,7 +672,8 @@ export async function open(hash, loadedProject) {
 
   const script=ver && p.scripts[ver-1];
   const blocked=(icon,title,text,target,label)=>{view.innerHTML=emptyStep(icon,title,text,target?`<a class="primary" href="${esc(url(target))}">${esc(label)}</a>`:"");};
-  const scriptHistory=p.scripts.length>1 && ["script","历史稿 · "+p.scripts.length];
+  // 历史 shows from the first draft on, disabled until there is a second, so users know where versions will go.
+  const scriptHistory=p.scripts.length>0 && ["script","历史稿 · "+p.scripts.length,p.scripts.length,"只有这一稿。重写一稿后，旧稿会留在这里，随时可以切回"];
 
   if (step === "audio") {
     if(status.audio.state==="done")headline({note:"歌曲分析是方案与剧本的依据", next:"directions", nextLabel:"下一步：方案"});
@@ -688,7 +690,7 @@ export async function open(hash, loadedProject) {
     if(noDirections && beforeAnalysis)return blocked("wand","先分析歌曲","方案根据歌曲的听感、歌词和歌曲结构来构思。","audio","去歌曲");
     // One project, one idea: once a script is written, another idea goes to a new project.
     const writeElsewhere=script && !script.draft ? async direction=>{
-      const copy=await copyProject(p,p.name+" · "+direction.title,"song");
+      const copy=await copyProject(p,copyName(p,direction.title),"song");
       await api("projects/"+copy.id+"/script-drafts?expected="+encodeURIComponent(copy.updated),{direction_id:direction.id});
       startScriptWrite.add(copy.id+"/1");
       location.hash="mv-studio/"+copy.id+"/script?v=1";
@@ -752,10 +754,11 @@ export async function open(hash, loadedProject) {
     // Missing images don't block the cut, but the way on says so and steps back from primary.
     const syncNext=project=>{
       const {usable, missing}=projectTree(project).refs(ver);
+      const stale=staleReferenceIndices(scriptSlots(project,ver),project.scripts[ver-1]?.document?.references || []).length;
       // With no usable image yet the way on stays visible and says what it waits for.
-      nextLink.classList.toggle("primary",!missing && !!usable);
-      nextLink.classList.toggle("secondary",!!missing || !usable);
-      nextLink.firstChild.textContent=!usable?"下一步：分镜（先准备参考图）":missing?"下一步：分镜（还缺 "+missing+" 张）":"下一步：分镜";
+      nextLink.classList.toggle("primary",!missing && !stale && !!usable);
+      nextLink.classList.toggle("secondary",!!missing || !!stale || !usable);
+      nextLink.firstChild.textContent=!usable?"下一步：分镜（先准备参考图）":missing?"下一步：分镜（还缺 "+missing+" 张）":stale?"下一步：分镜（"+stale+" 张待同步）":"下一步：分镜";
       nextLink.title=!usable?"切镜至少要用到一张参考图":missing?"剧本要的参考图还没备齐，也可以先用已有的图切镜":"";
     };
     syncNext(p);
@@ -837,15 +840,15 @@ export async function open(hash, loadedProject) {
       ()=>{ void run(); return {message:""}; }, "开始重写", "取消", "primary");
   }
   const cuttingNow = boardCutStates.get(id)?.state === "running" || p.running?.label === "切分镜";
-  const boardHistory=own.length>1 && ["board","切镜历史 · "+own.length];
+  const boardHistory=own.length>0 && ["board","切镜历史 · "+own.length,own.length,"只切过这一次。重新切镜后，旧分镜会留在这里，随时可以切回"];
   const shotsNote=board.clips.length+" 镜"+(board.max_shot?" · 单镜 ≤ "+board.max_shot+" 秒":"");
   if(route==="review")headline({note:board.clips.length+" 镜"});
   else if(route==="board")headline({note:shotsNote, next:"review/"+boardNumber, nextLabel:"下一步：成片"});
-  // 重新切镜 is always directly visible in the step header alongside 切镜历史 (disabled while cutting).
+  // 重新切镜 stays in the step header beside 切镜历史 (disabled while cutting), as a plain
+  // secondary action: it opens the cut form rather than cutting, and must not outweigh 下一步.
   else headline({note:shotsNote, history:boardHistory,
     also:["storyboard/"+boardNumber+"?cut=1", cuttingNow ? "正在切分镜…" : "重新切镜"],
     alsoDisabled:cuttingNow,
-    alsoAccent:true,
     next:"board/"+boardNumber, nextLabel:"下一步：拍摄"});
   if(route==="storyboard"){
     const storyboard=showStoryboard(view, p, tree, boardNumber, {
@@ -853,7 +856,7 @@ export async function open(hash, loadedProject) {
       onCutFinished: () => {
         const alsoEl = stepActions.querySelector("[data-step-also]");
         if (alsoEl && alsoEl.tagName === "BUTTON") {
-          alsoEl.outerHTML = `<a class="studio-accent-action" data-step-also href="${esc(url("storyboard/"+boardNumber+"?cut=1"))}"><svg aria-hidden="true"><use href="#i-refresh"/></svg><span>重新切镜</span></a>`;
+          alsoEl.outerHTML = `<a class="secondary" data-step-also href="${esc(url("storyboard/"+boardNumber+"?cut=1"))}">重新切镜</a>`;
         }
       }
     });

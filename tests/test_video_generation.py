@@ -739,6 +739,55 @@ class VideoGenerationTest(unittest.TestCase):
             self.assertEqual(request["first_frame"]["job_id"], active)
             self.assertEqual(request["video_url"]["job_id"], active)
 
+    def test_batch_seed_mode_reuses_per_shot_seed_or_randomizes(self):
+        from videoreplicator.mv_batch import advance_batches
+
+        body = {"duration": 2, "max_shot": 1, "instruction": "", "pcm": "AAAA", "images": [png_uri()]}
+        clips = [{"start": i, "end": i + 1, "prompt": "pan <Picture 1>", "picture": 1} for i in range(2)]
+        with patch("videoreplicator.web.generate_mv_prompt", return_value=clips):
+            board = self.api.post("/api/mv/storyboard", json=body).json()
+        version = f"/api/mv/records/{board['record_id']}/versions/1"
+        route = version + "/batch"
+        # Shot 0 has an existing take with result_seed "424242"; shot 1 has no take yet.
+        old0 = self.api.post(version + "/clips/0/videos", json={}).raise_for_status().json()["id"]
+        with self.store.connect() as con:
+            req = json.loads(con.execute("SELECT request FROM jobs WHERE id=?", (old0,)).fetchone()[0])
+            req["result_seed"] = "424242"
+            con.execute("UPDATE jobs SET status='succeeded', request=? WHERE id=?", (json.dumps(req), old0))
+        view = self.api.get(route).raise_for_status().json()
+        self.assertEqual((view["shots"][0]["seed"], view["shots"][1]["seed"]), ("424242", None))
+        self.assertEqual([shot["seed_source"] for shot in view["shots"]], ["take", "random"])
+        with self.store.connect() as con:
+            con.execute("UPDATE mv_versions SET snapshot=json_set(snapshot, '$.seed', '88') WHERE record_id=?",
+                        (board["record_id"],))
+        view = self.api.get(route).raise_for_status().json()
+        self.assertEqual([(shot["seed_source"], shot["seed"]) for shot in view["shots"]],
+                         [("take", "424242"), ("board", "88")])
+
+        shots = [{"generate": True}, {"generate": True}]
+        run = self.api.post(route, json={"shots": shots, "seed_mode": "reuse"}).raise_for_status().json()["run"]
+        self.assertEqual(run["seed_mode"], "reuse")
+        advance_batches(self.store, self.service.config)
+        first_job = self.api.get(route).json()["run"]["items"][0]["job"]
+        self.assertEqual(self.store.job(first_job)["request"]["seed"], "424242")
+        self.store.update_job(first_job, status="succeeded")
+        advance_batches(self.store, self.service.config)
+        advance_batches(self.store, self.service.config)
+        second_job = self.api.get(route).json()["run"]["items"][1]["job"]
+        self.assertEqual(self.store.job(second_job)["request"]["seed"], "88")
+        self.store.update_job(second_job, status="succeeded")
+        advance_batches(self.store, self.service.config)
+        advance_batches(self.store, self.service.config)
+        self.assertEqual(self.api.get(route).json()["state"], "done")
+
+        # Switching to random ignores existing seeds.
+        run2 = self.api.post(route, json={"previous": run["id"], "shots": [{"generate": True}, {"generate": False}],
+                                          "seed_mode": "random"}).raise_for_status().json()["run"]
+        self.assertEqual(run2["seed_mode"], "random")
+        advance_batches(self.store, self.service.config)
+        third_job = self.api.get(route).json()["run"]["items"][0]["job"]
+        self.assertIsNone(self.store.job(third_job)["request"]["seed"])
+
     def test_replace_board_image_preserves_takes_custom_slots_and_other_versions(self):
         original = png_uri()
         body = {"duration": 3, "max_shot": 1, "instruction": "", "pcm": "AAAA", "images": [original, original]}
