@@ -139,9 +139,15 @@
     <div id="notice" role="status" aria-atomic="true" hidden></div>
     <main id="main" tabindex="-1">
       <section id="library-view">
-        <div class="page-intro library-heading">
+        <div class="page-head library-heading">
           <h1>视频库</h1>
-          <button id="toggle-import" class="primary" aria-controls="library-import" aria-expanded="false"><svg aria-hidden="true"><use href="#i-plus"/></svg><span>添加视频</span></button>
+          <span class="page-count"><span id="video-count">0</span> 个视频</span>
+          <div class="page-actions">
+            <button id="refresh" class="icon-button" aria-label="刷新视频库" title="刷新视频库">
+              <svg aria-hidden="true"><use href="#i-refresh" /></svg>
+            </button>
+            <button id="toggle-import" class="primary" aria-controls="library-import" aria-expanded="false"><svg aria-hidden="true"><use href="#i-plus"/></svg><span>添加视频</span></button>
+          </div>
         </div>
         <section id="library-import" class="import-panel" aria-labelledby="import-title">
           <div class="import-heading">
@@ -192,13 +198,10 @@
         <section class="library-section" aria-labelledby="library-title">
           <div class="section-heading">
             <div>
-              <h2 id="library-title">我的视频 <span id="video-count" class="count">0</span></h2>
+              <h2 id="library-title">我的视频</h2>
               <p class="muted">按添加时间排序</p>
             </div>
             <div class="toolbar">
-              <button id="refresh" class="icon-button" aria-label="刷新视频库" title="刷新视频库">
-                <svg aria-hidden="true"><use href="#i-refresh" /></svg>
-              </button>
               <div class="tab-strip segmented" role="group" aria-label="视频展示方式">
                 <button id="view-list" aria-label="行列表模式" title="行列表模式" aria-pressed="true">
                   <svg aria-hidden="true"><use href="#i-list" /></svg></button
@@ -208,7 +211,7 @@
               </div>
             </div>
           </div>
-          <form id="library-filter" class="library-filters">
+          <form id="library-filter" class="library-filters filter-bar">
             <label>视频名称<input type="search" id="library-query" placeholder="搜索文件名" /></label>
             <label>分析状态<select id="library-status"><option value="">全部</option><option value="not_started">待分析</option><option value="queued">排队中</option><option value="running">进行中</option><option value="failed">失败</option><option value="interrupted">已中断</option><option value="succeeded">已完成</option></select></label>
             <button type="reset" class="text-button" hidden>清除筛选</button>
@@ -490,16 +493,17 @@
         </section>
       </section>
       <section id="calls-view" hidden>
-        <div class="section-heading">
-          <div>
-            <h1>调用记录</h1>
-            <p class="muted">查看请求状态、耗时与返回结果。密钥和媒体编码不会展示。</p>
+        <header class="page-head">
+          <h1>调用记录</h1>
+          <span id="call-count" class="page-count"></span>
+          <div class="page-actions">
+            <button id="refresh-calls" class="icon-button" aria-label="刷新调用记录" title="刷新调用记录">
+              <svg aria-hidden="true"><use href="#i-refresh" /></svg>
+            </button>
           </div>
-          <button id="refresh-calls" class="icon-button" aria-label="刷新调用记录" title="刷新调用记录">
-            <svg aria-hidden="true"><use href="#i-refresh" /></svg>
-          </button>
-        </div>
-        <form id="call-filter" class="call-filters">
+        </header>
+        <p class="page-note">查看请求状态、耗时与返回结果。密钥和媒体编码不会展示。</p>
+        <form id="call-filter" class="call-filters filter-bar">
           <label>作品名称<input type="search" id="call-query" placeholder="搜索视频、歌曲或项目名" /></label>
           <label>调用状态 <select id="call-status"><option value="">全部</option><option value="failed">失败</option><option value="running">进行中</option><option value="succeeded">已完成</option><option value="interrupted">已中断</option></select></label>
           <button type="submit" hidden>筛选</button>

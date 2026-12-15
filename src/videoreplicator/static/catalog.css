@@ -38,8 +38,7 @@
 .catalog-pages,
 .catalog-submit,
 .catalog-actions,
-.catalog-content form,
-#catalog-view header {
+.catalog-content form {
   display: flex;
   align-items: end;
   gap: var(--space-3);

@@ -166,7 +166,7 @@ async function showProjectList(current) {
   if (!current()) return;
   const createForm = `<form id="create"><label>项目名称<input required name="name" maxlength="255"></label>${submit("创建项目")}</form>`;
   const labels = STEPS.map(([,name]) => name);
-  root.innerHTML=`<header class="studio-page-head"><h1>MV 导演台</h1><span class="muted">${rows.length} 个项目</span>${rows.length?`<button class="primary" id="new-project" aria-expanded="false"><svg aria-hidden="true"><use href="#i-plus"/></svg>新建项目</button>`:""}</header><div id="project-form" class="studio-create" ${rows.length?"hidden":""}>${createForm}</div>
+  root.innerHTML=`<header class="page-head"><h1>MV 导演台</h1><span class="page-count">${rows.length} 个项目</span>${rows.length?`<div class="page-actions"><button class="primary" id="new-project" aria-expanded="false"><svg aria-hidden="true"><use href="#i-plus"/></svg>新建项目</button></div>`:""}</header><div id="project-form" class="studio-create" ${rows.length?"hidden":""}>${createForm}</div>
   ${rows.length?`<div class="studio-list-head" aria-hidden="true"><span>项目</span><span>进度</span><span>更新</span><span></span></div>`:""}<div class="v2-list">${rows.map(p=>{
     const resume=localStorage.getItem("mv2-step-"+p.id)||"";
     const [last,version,shot]=resume.split("?")[0].split("/");

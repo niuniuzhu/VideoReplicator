@@ -1,6 +1,6 @@
 import {$, delegateClicks, esc, readFileDataURL} from "./ui.js";
 import {api, sendJSON} from "./http.js";
-import {icon, names, notice, thumbnail} from "./app.js";
+import {action, icon, names, notice, thumbnail} from "./app.js";
 export const AssetLibrary = (() => {
   const base = "/api/catalog";
   function refreshDeletedImages(paths) {
@@ -42,12 +42,13 @@ export const AssetLibrary = (() => {
     const parts = String(name).split(" · ");
     return parts.length > 2 ? parts[0] + " · … · " + parts.at(-1) : name;
   };
-  async function browse(container, { select, limit = 1, views, changed, newSlot } = {}) {
+  // counted, when given, hears the total for a page header; the list then names only problems.
+  async function browse(container, { select, limit = 1, views, changed, counted, newSlot } = {}) {
     let page = 1,
       sequence = 0,
       timer;
     const chosen = new Map();
-    container.innerHTML = `<form class="catalog-filters"><label>搜索图片<input type="search" placeholder="输入图片名称"></label><label>来源项目<select data-project></select></label><label>素材来源<select data-kind></select></label><label class="catalog-shooting"><input type="checkbox" data-shooting>含拍摄截帧</label>
+    container.innerHTML = `<form class="catalog-filters filter-bar"><label>搜索图片<input type="search" placeholder="输入图片名称"></label><label>来源项目<select data-project></select></label><label>素材来源<select data-kind></select></label><label class="catalog-shooting"><input type="checkbox" data-shooting>含拍摄截帧</label>
       <div class="catalog-size tab-strip segmented" role="group" aria-label="缩略图大小"><button type="button" data-size="s" aria-pressed="false">小</button><button type="button" data-size="m" aria-pressed="false">中</button><button type="button" data-size="l" aria-pressed="false">大</button></div></form>
       <ol class="catalog-order" aria-label="视角配图顺序" hidden></ol><p data-info role="status"></p><button class="secondary" type="button" data-retry hidden>重试</button><button class="text-button" type="button" data-reset hidden>清除筛选</button><div class="catalog-grid"></div><div class="catalog-pages"><button class="secondary" data-prev>上一页</button><span></span><button class="secondary" data-next>下一页</button></div>
       ${select ? '<footer class="catalog-submit"><span></span><a target="_blank" rel="noopener" hidden>查看选中原图</a><button class="primary">确认选用</button></footer>' : ""}`;
@@ -184,13 +185,9 @@ export const AssetLibrary = (() => {
           data.kinds.map((v) => [v, KIND_LABELS[v] || v]),
           filter.kind,
         );
-        info.textContent =
-          "共 " +
-          data.total +
-          " 张图片" +
-          (data.issues.length
-            ? " · " + data.issues.length + " 条历史记录无法导入"
-            : "");
+        const issues = data.issues.length ? data.issues.length + " 条历史记录无法导入" : "";
+        counted?.(data.total);
+        info.textContent = counted ? issues : "共 " + data.total + " 张图片" + (issues && " · " + issues);
         page = data.page;
         items = data.items;
         grid.innerHTML =
@@ -362,11 +359,13 @@ export const AssetLibrary = (() => {
   async function page() {
     const root = document.querySelector("#catalog-view");
     root.innerHTML =
-      '<header class="section-heading"><h1>资产库</h1><button class="primary" data-upload-btn>上传图片</button><input hidden type="file" multiple accept="image/png,image/jpeg,image/webp"></header><p role="status"></p><section></section>';
+      '<header class="page-head"><h1>资产库</h1><span class="page-count" data-count></span><div class="page-actions"><button type="button" class="icon-button" data-refresh title="刷新资产库" aria-label="刷新资产库"><svg aria-hidden="true"><use href="#i-refresh"/></svg></button><button class="primary" data-upload-btn>上传图片</button></div><input hidden type="file" multiple accept="image/png,image/jpeg,image/webp"></header><p role="status"></p><section></section>';
     const file = root.querySelector("input");
     const uploadBtn = root.querySelector("[data-upload-btn]");
     let refresh;
     uploadBtn.onclick = () => file.click();
+    const refreshBtn = root.querySelector("[data-refresh]");
+    refreshBtn.onclick = () => action(refreshBtn, () => refresh?.());
     file.onchange = async () => {
       const files = [...(file.files || [])];
       if (!files.length) return;
@@ -394,8 +393,10 @@ export const AssetLibrary = (() => {
         file.value = "";
       }
     };
+    const count = root.querySelector("[data-count]");
     await browse(root.querySelector("section"), {
       changed: (fn) => (refresh = fn),
+      counted: (total) => (count.textContent = total + " 张图片"),
     });
   }
   document.addEventListener(

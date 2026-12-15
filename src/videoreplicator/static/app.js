@@ -1087,6 +1087,7 @@ async function refreshCalls(background = false) {
   renderCalls($("all-calls"), data, filtered);
   $("clear-call-filter").hidden = !filtered;
   const ownerFilter = ["job_id", "round_id", "mv_record_id"].some(key => params.has(key));
+  $("call-count").textContent = data.total + " 次调用";
   $("call-info").textContent = (!ownerFilter && !params.has("q") ? "所有来源 · " : "") + `共 ${data.total} 次调用` + (data.visible_total < data.total ? ` · 折叠后 ${data.visible_total} 条` : "");
   $("call-page-number").textContent = `${data.page} / ${data.pages}`;
   $("call-prev").disabled = data.page <= 1;
