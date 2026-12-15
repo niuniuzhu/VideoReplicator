@@ -817,19 +817,29 @@ class Store:
             con.execute("UPDATE jobs SET " + ", ".join(f"{k}=?" for k in values) + " WHERE id=?",
                         (*values.values(), job_id))
 
-    def next_job(self):
-        # Called only while holding the process lock: no other worker can be running.
+    def next_job(self, lane=None):
+        """The next job of a worker lane: "model" runs model tasks, "video" submits and polls remote
+        videos; None takes either. Called only while holding that lane's process lock, so no job of
+        the lane can still be running: one marked running was left by a process that stopped."""
+        model = "kind!='video_generation'"
+        video = "kind='video_generation'"
         with self.connect() as con:
-            con.execute("""UPDATE jobs SET status='interrupted', error=?, updated_at=? WHERE status='running'
-                        AND (kind!='video_generation' OR json_extract(request,'$.remote_id') IS NULL)""",
-                        ("上次执行中断，可重试。", now()))
-            row = con.execute("""SELECT id FROM jobs WHERE
-                    (status='queued' AND (kind!='video_generation' OR json_extract(request,'$.remote_id') IS NOT NULL
-                     OR (SELECT count(*) FROM jobs WHERE kind='video_generation' AND status='running') < 4))
-                    OR (status='running' AND kind='video_generation'
-                        AND julianday(updated_at) + coalesce(json_extract(request,'$.retry_delay'),3)/86400.0
-                            <= julianday('now'))
-                    ORDER BY updated_at, created_at LIMIT 1""").fetchone()
+            if lane != "video":
+                con.execute(f"UPDATE jobs SET status='interrupted', error=?, updated_at=? WHERE status='running' AND {model}",
+                            ("上次执行中断，可重试。", now()))
+            if lane != "model":
+                con.execute(f"""UPDATE jobs SET status='interrupted', error=?, updated_at=? WHERE status='running'
+                            AND {video} AND json_extract(request,'$.remote_id') IS NULL""",
+                            ("上次执行中断，可重试。", now()))
+            row = con.execute(f"""SELECT id FROM jobs WHERE
+                    (status='queued' AND {model} AND ? != 'video')
+                    OR (? != 'model' AND {video} AND (
+                        (status='queued' AND (json_extract(request,'$.remote_id') IS NOT NULL
+                         OR (SELECT count(*) FROM jobs WHERE kind='video_generation' AND status='running') < 4))
+                        OR (status='running'
+                            AND julianday(updated_at) + coalesce(json_extract(request,'$.retry_delay'),3)/86400.0
+                                <= julianday('now'))))
+                    ORDER BY updated_at, created_at LIMIT 1""", (lane or "", lane or "")).fetchone()
         return self.job(row[0]) if row else None
 
     def rounds(self, video_id):

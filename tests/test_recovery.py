@@ -30,12 +30,12 @@ class RecoveryTests(unittest.TestCase):
         job = self.service.store.enqueue('import', {})
         original = self.service.store.next_job
         calls = 0
-        def next_job():
+        def next_job(lane=None):
             nonlocal calls
             calls += 1
             if calls == 1:
                 raise sqlite3.OperationalError('locked')
-            return original()
+            return original(lane)
         with patch.object(self.service.store, 'next_job', side_effect=next_job), \
              patch.object(self.service, 'import_video', return_value={'id': 'result'}) as handler:
             self.run_worker()

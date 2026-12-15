@@ -84,22 +84,32 @@ class Service:
         self.config = config
         self.store = Store(config.data)
         self.stopping = threading.Event()
-        self.thread = None
+        self.threads = []
+
+    # Each lane is one worker across processes. Model tasks run for minutes; remote videos only need
+    # a short submit or poll, so they get their own lane instead of waiting behind a model task.
+    # The model lane keeps the original lock name: an older process still excludes its tasks.
+    LANES = {"model": "worker.lock", "video": "video-worker.lock"}
 
     def start(self):
-        self.thread = threading.Thread(target=self.work, daemon=True, name="video-worker")
-        self.thread.start()
+        self.threads = [threading.Thread(target=self.work, args=(lane,), daemon=True, name=f"{lane}-worker")
+                        for lane in self.LANES]
+        for thread in self.threads:
+            thread.start()
 
     def stop(self):
         self.stopping.set()
-        if self.thread:
-            self.thread.join(timeout=2)
+        for thread in self.threads:
+            thread.join(timeout=2)
 
-    def work(self):
+    def work(self, lane=None):
         delay = 1
         while not self.stopping.is_set():
             try:
-                self.tick()
+                if lane:
+                    self.tick_lane(lane)
+                else:
+                    self.tick()
             except sqlite3.Error as exc:
                 # Retry queue access, never requeue a task that may have called a model.
                 # next_job marks persisted running tasks interrupted on recovery.
@@ -111,11 +121,17 @@ class Service:
             self.stopping.wait(0.5)
 
     def tick(self):
-        with process_lock(self.store.root / "worker.lock") as acquired:
+        """One step of every lane, in turn (tests and run_until)."""
+        for lane in self.LANES:
+            self.tick_lane(lane)
+
+    def tick_lane(self, lane):
+        with process_lock(self.store.root / self.LANES[lane]) as acquired:
             if not acquired:
                 return
-            advance_batches(self.store, self.config)
-            job = self.store.next_job()
+            if lane == "video":
+                advance_batches(self.store, self.config)
+            job = self.store.next_job(lane)
             if not job:
                 return
             job_id = job["id"]
@@ -576,7 +592,7 @@ class Service:
     def backfill_transcript_times(self):
         """Recover existing complete ASR timing locally, preserving text and saved prompts."""
         updated = []
-        with process_lock(self.store.root / "worker.lock") as acquired:
+        with process_lock(self.store.root / self.LANES["model"]) as acquired:
             if not acquired:
                 raise ValueError("请等待当前任务结束再补录对白时间")
             for record in self.store.list("analysis"):
@@ -609,39 +625,39 @@ class Service:
             raise ValueError("删除类型无效")
         moved = []
         trash = self.store.root / ".trash" / identifier("delete")
-        with process_lock(self.store.root / "worker.lock") as acquired:
-            if not acquired:
-                raise ValueError("后台正在处理任务，请等待任务结束后删除")
-            with self.store.connect() as con:
-                con.execute("BEGIN IMMEDIATE")
-                records = [json.loads(r[0]) for r in con.execute("SELECT payload FROM records")]
-                jobs = [decode_job(r) for r in con.execute("SELECT * FROM jobs")]
-                record_ids, job_ids = _deletion_targets(kind, target_id, records, jobs)
-                _unlink_asset_selection(con, kind, target_id, record_ids, records, jobs)
-                folders = [self.store.resolve(f"jobs/{job_id}") for job_id in job_ids]
-                if kind == "video":
-                    folders.append(self.store.resolve(f"videos/{target_id}"))
-                # Validate every resolved target before any recursive move/delete.
-                allowed = [(self.store.root / "jobs").resolve(), (self.store.root / "videos").resolve()]
-                if any(p.parent not in allowed for p in folders):
-                    raise ValueError("删除路径不属于应用管理的任务或视频目录")
-                try:
-                    for index, path in enumerate(folders):
-                        if path.exists():
-                            trash.mkdir(parents=True, exist_ok=True)
-                            destination = trash / str(index)
-                            path.rename(destination)
-                            moved.append((path, destination))
-                    if record_ids:
-                        con.execute("DELETE FROM records WHERE id IN (" + ",".join("?" for _ in record_ids) + ")", tuple(record_ids))
-                    if job_ids:
-                        con.execute("DELETE FROM jobs WHERE id IN (" + ",".join("?" for _ in job_ids) + ")", tuple(job_ids))
-                    con.commit()
-                except BaseException:
-                    con.rollback()
-                    for original, destination in reversed(moved):
-                        destination.rename(original)
-                    raise
+        # No worker lock: inside one write transaction the target is refused while any of its jobs is
+        # queued or running, and a queued job deleted here is never started (start_queued_job finds
+        # no row). Other lanes' work on unrelated records goes on.
+        with self.store.connect() as con:
+            con.execute("BEGIN IMMEDIATE")
+            records = [json.loads(r[0]) for r in con.execute("SELECT payload FROM records")]
+            jobs = [decode_job(r) for r in con.execute("SELECT * FROM jobs")]
+            record_ids, job_ids = _deletion_targets(kind, target_id, records, jobs)
+            _unlink_asset_selection(con, kind, target_id, record_ids, records, jobs)
+            folders = [self.store.resolve(f"jobs/{job_id}") for job_id in job_ids]
+            if kind == "video":
+                folders.append(self.store.resolve(f"videos/{target_id}"))
+            # Validate every resolved target before any recursive move/delete.
+            allowed = [(self.store.root / "jobs").resolve(), (self.store.root / "videos").resolve()]
+            if any(p.parent not in allowed for p in folders):
+                raise ValueError("删除路径不属于应用管理的任务或视频目录")
+            try:
+                for index, path in enumerate(folders):
+                    if path.exists():
+                        trash.mkdir(parents=True, exist_ok=True)
+                        destination = trash / str(index)
+                        path.rename(destination)
+                        moved.append((path, destination))
+                if record_ids:
+                    con.execute("DELETE FROM records WHERE id IN (" + ",".join("?" for _ in record_ids) + ")", tuple(record_ids))
+                if job_ids:
+                    con.execute("DELETE FROM jobs WHERE id IN (" + ",".join("?" for _ in job_ids) + ")", tuple(job_ids))
+                con.commit()
+            except BaseException:
+                con.rollback()
+                for original, destination in reversed(moved):
+                    destination.rename(original)
+                raise
         cleanup_pending = False
         if trash.exists():
             if trash.resolve().parent != (self.store.root / ".trash").resolve():

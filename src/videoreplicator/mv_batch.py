@@ -1,4 +1,4 @@
-"""Persistent MV sequence planner. The service worker holds worker.lock while advancing it."""
+"""Persistent MV sequence planner. The service's video lane holds video-worker.lock while advancing it."""
 import json
 import sqlite3
 

@@ -265,6 +265,28 @@ class WorkflowTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.service.store.resolve("../secret.txt")
 
+    def test_lanes_recover_and_take_only_their_own_jobs(self):
+        store = self.service.store
+        model = store.enqueue("analyze", {"video_id": "missing"})
+        store.update_job(model["id"], status="running")
+        with store.connect() as con:
+            con.execute("""INSERT INTO jobs(id,kind,status,created_at,updated_at,progress,request)
+                VALUES('job_video','video_generation','queued','t','t','','{}')""")
+        video = {"id": "job_video"}
+        # A model task running in the other lane survives the video lane's recovery.
+        self.assertEqual(store.next_job("video")["id"], video["id"])
+        self.assertEqual(store.job(model["id"])["status"], "running")
+        self.assertIsNone(store.next_job("model"))
+        self.assertEqual(store.job(model["id"])["status"], "interrupted")
+
+    def test_deleting_an_unrelated_record_does_not_wait_for_a_model_task(self):
+        target = self.service.store.save("video", {"name": "unrelated"})
+        with process_lock(self.config.data / "worker.lock") as acquired:
+            self.assertTrue(acquired)
+            self.service.delete("video", target["id"])
+        with self.assertRaises(KeyError):
+            self.service.store.get(target["id"], "video")
+
     def test_mv_storyboard_stops_on_oversized_shot(self):
         self.config_path.write_text(self.config_path.read_text(encoding="utf-8").replace(
             "max_duration_seconds = 300", "max_duration_seconds = 20"), encoding="utf-8")
