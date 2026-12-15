@@ -132,7 +132,22 @@ async function api(path,body,method = body === undefined ? "GET" : "POST") {
     if (response.status === 409) dispatchEvent(new Event("vr-project-busy"));
     throw error;
   }
-  return response.json();
+  const result = await response.json();
+  // Long model operations (歌曲分析, 写剧本, 切分镜, 生成参考图) are queued as background jobs: the call
+  // resolves with the changed project once the job is done, as the request itself used to.
+  return response.status === 202 && result.operation ? operationResult(path, result) : result;
+}
+async function operationResult(path, job) {
+  const project = path.split("/")[1];
+  dispatchEvent(new Event("vr-project-busy"));
+  for (;;) {
+    if (job.status === "succeeded") return job.project;
+    if (["failed", "interrupted", "cancelled"].includes(job.status)) {
+      throw Error(job.error || "「" + job.label.replace(/（.*）$/, "") + "」未完成，请重试");
+    }
+    await new Promise(resolve => setTimeout(resolve, 1500));
+    job = await api("projects/" + project + "/operations/" + job.operation);
+  }
 }
 // The MV formats (个人演唱, 叙事…) a direction batch can be generated in; read once per page load.
 let formatsRequest;

@@ -440,6 +440,12 @@ class Store:
                     AND json_extract(request,'$.project_id')=?""", (kind, request["project_id"])).fetchone()
                 if active:
                     return decode_job(active)
+            elif kind == "mv2_operation":
+                # One long operation per project at a time: a second would only wait for the first.
+                con.execute("BEGIN IMMEDIATE")
+                if con.execute("""SELECT 1 FROM jobs WHERE kind=? AND status IN ('queued','running')
+                    AND json_extract(request,'$.project_id')=?""", (kind, request["project_id"])).fetchone():
+                    raise ValueError("这个项目已有排队或进行中的操作，完成后再试")
             elif kind == "import":
                 con.execute("BEGIN IMMEDIATE")
                 field = next((key for key in ("url", "digest", "staged") if request.get(key)), None)
@@ -741,7 +747,7 @@ class Store:
         A failure stays listed until a newer job for the same target (the same shot,
         video, story or project) replaces it."""
         since = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
-        keys = ("mv_record_id", "version", "clip_index", "upscale_of", "project_id", "video_id",
+        keys = ("mv_record_id", "version", "clip_index", "upscale_of", "project_id", "operation", "video_id",
                 "storyboard_id", "story_id", "remote_id", "remote_failed")
         extract = ",".join(f"json_extract(request,'$.{key}') AS {key}" for key in keys)
         with self.connect() as con:
@@ -753,7 +759,7 @@ class Store:
             target = {key: value for key in keys if (value := row.pop(key)) is not None}
             remote_id, remote_failed = target.pop("remote_id", None), target.pop("remote_failed", None)
             key = (row["kind"], *(target.get(k) for k in ("mv_record_id", "version", "clip_index", "upscale_of",
-                                                          "project_id", "video_id", "storyboard_id", "story_id")))
+                                                          "project_id", "operation", "video_id", "storyboard_id", "story_id")))
             newest = key not in seen
             seen.add(key)
             resumable = row["status"] in ("failed", "interrupted") and bool(remote_id) and not remote_failed

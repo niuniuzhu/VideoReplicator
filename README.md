@@ -328,7 +328,7 @@ data/
 
 ### MV 导演台
 
-前缀均为 `/api/mv2`。`{pid}` 为项目 ID，剧本、分镜版本 `{version}`、参考图位 `{number}` 和镜号均从 1 开始。修改项目的请求多数带查询参数 `expected`（项目的 `updated` 值），项目已被修改时返回错误，需要刷新后重试。生成方案返回 HTTP 202 并在后台任务中完成，其余模型操作（歌曲分析、写剧本、生图、切镜、单镜改写、首帧）在请求中同步完成。
+前缀均为 `/api/mv2`。`{pid}` 为项目 ID，剧本、分镜版本 `{version}`、参考图位 `{number}` 和镜号均从 1 开始。修改项目的请求多数带查询参数 `expected`（项目的 `updated` 值），项目已被修改时返回错误，需要刷新后重试。生成方案、歌曲分析、写剧本、生成参考图和切分镜返回 HTTP 202，在后台模型通道中完成：方案用 `direction-task` 查询，其余四项的响应带 `operation`（任务 ID），用 `GET /projects/{pid}/operations/{operation}` 查询，成功时返回更新后的项目；同一项目同时只能有一项这类操作。单镜改写和首帧仍在请求中同步完成。
 
 | 接口 | 用途 |
 | --- | --- |
@@ -337,7 +337,8 @@ data/
 | `POST /projects/{pid}/name`、`POST /projects/{pid}/copy`、`PUT /projects/{pid}/current` | 重命名；复制为新项目（`upto` 为 `song`、`script` 或 `board`）；记住当前线的方案、剧本和分镜版本 |
 | `POST /projects/{pid}/audio`、`GET /projects/{pid}/audio` | 上传歌曲（JSON 含文件名和 Base64）、播放原曲 |
 | `POST /projects/{pid}/listen?redo=false`、`PUT /projects/{pid}/lyrics` | 补齐听感、歌词和歌曲分析，`redo=true` 重新分析听感；逐行修改歌词 |
-| `GET /projects/{pid}/running` | 占用项目的长操作（歌曲分析、写剧本、生图等）及已耗时秒数，没有时为 `null`；快速保存不报告 |
+| `GET /projects/{pid}/running` | 占用项目的长操作（歌曲分析、写剧本、生图等）及已耗时秒数，排队中的操作标为「排队中」，没有时为 `null`；快速保存不报告 |
+| `GET /projects/{pid}/operations/{operation}` | 排队的模型操作的状态和错误；成功时附带更新后的项目 |
 | `POST /projects/{pid}/directions`、`GET /projects/{pid}/direction-task` | 按 `format`（或 `auto`）和 `count` 排队生成一批方案；读取最近一次方案任务 |
 | `DELETE /projects/{pid}/directions/{did}`、`POST /projects/{pid}/directions/delete` | 删除一个或多个方案 |
 | `POST /projects/{pid}/script-drafts`、`POST /projects/{pid}/scripts?version=`、`PUT /projects/{pid}/scripts/{version}` | 采用方案建立剧本草稿、把草稿写成剧本与设定、修改剧本或设定 |

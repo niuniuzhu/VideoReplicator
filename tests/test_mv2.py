@@ -6,7 +6,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from fastapi.testclient import TestClient
+import httpx
+from fastapi.testclient import TestClient as BaseClient
 
 from videoreplicator.config import initialize
 from videoreplicator.mv import ClassicBoard, ContinuityReview, MVInput, ScriptCutPlan, StoryCutPlan, WrittenBoard, format_classic_prompt, generate_from_brief
@@ -16,7 +17,44 @@ from videoreplicator.storage import read_json, write_json
 from videoreplicator.web import create_app
 
 
+class TestClient(BaseClient):
+    """Runs a queued model operation (歌曲分析, 写剧本, 切分镜, 生成参考图) through the worker inside the
+    call, then answers as the route did before it was queued: 200 with the project or 400 with the error."""
+
+    def request(self, method, url, *args, **kwargs):
+        response = super().request(method, url, *args, **kwargs)
+        if response.status_code != 202 or "operation" not in response.json():
+            return response
+        job = response.json()
+        status = str(url).split("/slots/")[0].split("/listen")[0].split("/scripts")[0].split("/boards")[0]
+        for _ in range(50):
+            self.app.state.service.tick()
+            job = super().request("GET", status + "/operations/" + job["operation"]).json()
+            if job["status"] == "succeeded":
+                return httpx.Response(200, json=job["project"], request=response.request)
+            if job["status"] not in ("queued", "running"):
+                return httpx.Response(400, json={"detail": job["error"]}, request=response.request)
+        raise AssertionError("operation did not finish")
+
+
 class ProjectListeningTest(unittest.TestCase):
+    def test_model_operations_are_queued_one_per_project(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app = create_app(initialize(Path(tmp) / "config.toml"), start_worker=False)
+            client = BaseClient(app, headers={"X-VideoReplicator": "1"})
+            route = "/api/mv2/projects/" + client.post("/api/mv2/projects", json={"name": "排队"}).json()["id"]
+            queued = client.post(route + "/listen")
+            self.assertEqual((queued.status_code, queued.json()["status"]), (202, "queued"))
+            again = client.post(route + "/listen")
+            self.assertEqual(again.status_code, 400)
+            self.assertIn("排队或进行中", again.json()["detail"])
+            self.assertEqual(client.get(route + "/running").json()["running"]["label"], "分析歌曲（通常 1–3 分钟） · 排队中")
+            app.state.service.tick()
+            done = client.get(route + "/operations/" + queued.json()["operation"]).json()
+            self.assertEqual((done["status"], done["error"]), ("failed", "请先上传音频"))
+            self.assertIsNone(client.get(route + "/running").json()["running"])
+            self.assertEqual(client.get("/api/mv2/projects/" + "0" * 32 + "/operations/" + queued.json()["operation"]).status_code, 404)
+
     def test_direction_job_uses_snapshot_and_appends_to_latest_project(self):
         from threading import Event, Thread
         with tempfile.TemporaryDirectory() as tmp:

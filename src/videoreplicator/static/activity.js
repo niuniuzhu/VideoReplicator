@@ -100,7 +100,10 @@
   document.body.append(drawer);
 
   const KINDS = {video_generation: "视频生成", analyze: "视频分析", import: "导入视频", asset: "资产生图",
-    rewrite: "故事与分镜", story: "生成故事", mv2_directions: "生成方案"};
+    rewrite: "故事与分镜", story: "生成故事", mv2_directions: "生成方案", mv2_operation: "导演台操作"};
+  // A queued director-desk operation, by name: its label and the step that shows its result.
+  const OPERATIONS = {listen: ["分析歌曲", "audio"], script: ["写剧本", "script"], board: ["切分镜", "storyboard"],
+    picture: ["生成参考图", "refs"]};
   let data = {active: [], failed: [], counts: {active: 0, failed: 0}}, projects = null, projectsRead = 0, timer;
   const clock = iso => { const d = new Date(iso); return isNaN(d) ? "" : pad2(d.getHours()) + ":" + pad2(d.getMinutes()); };
 
@@ -126,6 +129,11 @@
     if (pid) {
       const name = projects?.[pid] || "MV 项目";
       if (job.kind === "mv2_directions") { title = name + " · 生成方案"; href = "#mv-studio/" + pid + "/directions"; }
+      else if (job.kind === "mv2_operation") {
+        const [label, step] = OPERATIONS[t.operation] || [kind, ""];
+        title = name + " · " + label;
+        href = "#mv-studio/" + pid + (step ? "/" + step : "");
+      }
       else {
         title = [name, shot || "分镜"].join(" · ");
         href = "#mv-studio/" + pid + "/board" + (t.version ? "/" + t.version + (shot ? "/" + (t.clip_index + 1) : "") : "");

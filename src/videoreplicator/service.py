@@ -11,7 +11,7 @@ from urllib.parse import unquote, urlsplit
 from .assets import generate_asset_image, plan_scene_views
 from .config import AppConfig, current as current_config
 from . import media
-from .mv2 import SAVED_DIRECTIONS, generate_direction_batch
+from .mv2 import SAVED_DIRECTIONS, generate_direction_batch, run_operation
 from .mv_batch import advance_batches
 from .models import ModelClient
 from .schema import Analysis, FullScript, Story, Storyboard, VisualResult, h3_prompt, validate_timeline
@@ -152,7 +152,8 @@ class Service:
                 if job["kind"] == "video_generation":
                     advance_video(self.store, job, config, folder)
                     return
-                handler = {"mv2_directions": generate_direction_batch, "import": self.import_video, "analyze": self.analyze, "rewrite": self.rewrite,
+                handler = {"mv2_directions": generate_direction_batch,
+                           "mv2_operation": lambda *task: run_operation(self.store.catalog, *task), "import": self.import_video, "analyze": self.analyze, "rewrite": self.rewrite,
                            "story": self.generate_story, "asset": self.generate_asset}[job["kind"]]
                 record = handler(job["request"], config, folder, job_id)
                 if job["kind"] != "asset":  # Asset completion also schedules its dependent view atomically.

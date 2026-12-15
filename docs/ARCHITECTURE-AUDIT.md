@@ -10,7 +10,7 @@
 flowchart LR
     UI["浏览器 · HTML / CSS / JavaScript"] --> API["FastAPI · 校验、静态资源、媒体"]
     API --> Store["SQLite · 记录、任务、MV 版本和批量计划"]
-    API --> Sync["同步 MV 操作 · 歌曲分析、剧本与设定、生图、切镜、改写、首帧"]
+    API --> Sync["同步 MV 操作 · 单镜改写、首帧"]
     API --> Desk["导演台项目文件 · mv2/<项目>/project.json"]
     Store --> Worker["Service worker · 领取任务、推进批量计划"]
     Sync --> Models["配置的模型服务"]
@@ -58,7 +58,7 @@ flowchart LR
 | 分镜 | `boards[]`：`refs`、`clips`（含 `opening_frame`）、`sections`、`frame_ratio`、`script_changes` | 切镜时冻结所选图位；剧本修改后在分镜上记录受影响段落；首帧图片存入资产库，拍摄快照只引用它 |
 | 当前线 | `current: {direction, script, board}` | 剧本须来自该方案、分镜须来自该剧本 |
 
-`Projects.change` 在项目文件锁内读取、修改、写回 `project.json`，带 `expected` 时先核对 `updated`，避免两个页签互相覆盖；另一个操作持有锁时直接返回“项目正在处理另一个操作”。同步模型操作（写剧本、切镜）在锁内完成，耗时较长的方案生成改为后台任务，完成后再写回项目。拍摄工作区建立后，单镜提示词的修改同时写入 `project.json` 和 SQLite 快照；首帧的设置与移除同样同步到快照。
+`Projects.change` 在项目文件锁内读取、修改、写回 `project.json`，带 `expected` 时先核对 `updated`，避免两个页签互相覆盖；另一个操作持有锁时直接返回“项目正在处理另一个操作”。方案生成是 `mv2_directions` 任务，模型返回后再取锁写回；歌曲分析、写剧本、生成参考图和切分镜是 `mv2_operation` 任务，由模型通道取得项目锁后在锁内完成（`OPERATIONS`、`run_operation`），页面通过 `operations/{id}` 等待结果。拍摄工作区建立后，单镜提示词的修改同时写入 `project.json` 和 SQLite 快照；首帧的设置与移除同样同步到快照。
 
 **结构化提示词。** `mv2_prompts.py` 把 `mv2-*.txt` 解析为 `【标题】` 段落和 `【字段 key｜标签｜阶段】` 字段：标签用于页面显示，字段下的文字成为返回结构的字段说明，阶段（方案、设定、分镜）决定类型字段在哪一步由模型填写、交给哪一步使用。程序固定必需的段落、字段和字段类型，措辞、顺序和额外的文本字段由文件决定。`mv2_formats.py` 读取八个 `mv2-format-<类型>.txt`，解析失败的类型从可选列表中去掉；请求生成时再次解析，文件有误时在排队前报错。
 

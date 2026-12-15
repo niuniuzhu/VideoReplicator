@@ -15,7 +15,7 @@ from typing import Literal
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response
 from PIL import Image, UnidentifiedImageError
 from pydantic import BaseModel, Field
 
@@ -456,6 +456,140 @@ def generate_direction_batch(request, config, folder, job_id):
     return {"id": entry["directions"][0]["id"]}
 
 
+# Long model operations run as mv2_operation jobs in the worker's model lane, not in the request:
+# the page polls the job (see operation_status) and the project lock is held only while it runs.
+# Each builder returns the project change; args is the JSON the route queued.
+
+def listen_action(desk, pid, args):
+    current = desk.current_config()
+    return lambda p, folder: analyze_song(current, desk.files, pid, p, folder, args.get("redo", False))
+
+
+def script_action(desk, pid, args):
+    body, version = ScriptRequest.model_validate(args["body"]), args["version"]
+
+    def save(p, folder):
+        draft = item(p["scripts"], version)
+        if not draft.get("draft") or draft.get("direction_id") != body.direction_id.hex:
+            raise ValueError("请选择当前草稿已采用的方案")
+        current = desk.current_config()
+        document = plan_script(current, folder, p, version)
+        p["scripts"][version - 1] = dict(text=document_text(document, current.prompts), document=document,
+                                         **{k: draft[k] for k in ("direction_id", "adopted_direction", "instruction", "song_interpretation")})
+        move_line(p, version)
+        p["stage"] = f"已有剧本 · 第 {version} 稿"
+    return save
+
+
+def picture_action(desk, pid, args):
+    body, version, number = PictureRequest.model_validate(args["body"]), args.get("version"), args["number"]
+
+    def choose(p, folder):
+        owner = requested_slot_version(p, version, body.script)
+        slot = p["slots"][item(slot_indices(p, owner), number)]
+        if body.asset:
+            set_picture(p, slot, desk.selected_asset(body.asset))
+            if body.restore_matched:
+                restore_matched_downstream(p, owner, slot, desk.selected_asset)
+            return
+        if body.upload:
+            if len(body.upload.data) > desk.current_config().app.max_model_file_mb * 1024**2 * 4/3 + 100:
+                raise ValueError("图片超过大小限制")
+            mime, data = uploaded_frame(body.upload.data)
+            width, height, data = prepare_slot_image(data, mime, False)
+            set_picture(p, slot, desk.add_asset(p, body.upload.name, mime, data, dict(
+                width=width, height=height, script=body.script, source="上传", instruction=body.instruction)))
+            return
+        instruction = body.instruction.strip()
+        if not instruction:
+            raise ValueError("请填写生图提示词")
+        current = desk.current_config()
+        if body.aspect_ratio:
+            slot["aspect_ratio"] = body.aspect_ratio
+            sync_bible_shape(p, owner, slot, body.aspect_ratio, current.prompts)
+        else:
+            refs = p["scripts"][owner - 1].get("document", {}).get("references", []) if owner and owner <= len(p["scripts"]) else []
+            ref_num = slot.get("reference")
+            if ref_num and 1 <= ref_num <= len(refs) and refs[ref_num - 1].get("aspect_ratio"):
+                slot["aspect_ratio"] = refs[ref_num - 1]["aspect_ratio"]
+        inputs = slot_reference_inputs(p, owner, number, slot, current.prompts)
+        send_instruction = vary_reference_instruction(current, folder, p, owner, slot, instruction) if body.vary else instruction
+        prompt, data = desk.generate_image(folder, send_instruction, slot.get("aspect_ratio") or "16:9", inputs)
+        white_background = slot.get("layout") in ("人物五视图", "生物多视图", "单件白底图")
+        width, height, data = prepare_slot_image(data, "image/png", white_background)
+        meta = dict(width=width, height=height, script=body.script, source="生成", instruction=prompt)
+        dep_assets = {src["name"]: src["asset_id"] for src in inputs}
+        set_picture(p, slot, desk.add_asset(p, slot["name"], "image/png", data, meta), dep_assets=dep_assets)
+        slot["description"] = instruction
+    return choose
+
+
+def board_action(desk, pid, args):
+    body = BoardRequest.model_validate(args["body"])
+
+    def generate(p, folder):
+        current = desk.current_config()
+        script = item(p["scripts"], body.script)
+        if script.get("draft"):
+            raise ValueError("请先将草稿写成剧本")
+        indices = slot_indices(p, body.script)
+        for i in indices:
+            p["slots"][i].setdefault("slot_id", uuid4().hex)
+        refs = [dict(number=n, **p["slots"][item(indices, n)]) for n in body.slots]
+        if len(set(body.slots)) != len(refs) or any(not ref["asset"] for ref in refs):
+            raise ValueError("请选择已填图的不同槽位")
+        song = p["song"]
+        images = desk.board_images(refs)
+        sections = board_sections(script, song["duration"])
+        fmt = script_format(current.prompts, p, body.script)
+        script_brief = dict(sections=sections, requirements=body.requirements, rules=board_rules(current.prompts, fmt),
+                            film=film_brief(current.prompts, script["document"], refs))
+        if p.get("song_structure"):
+            script_brief["song_structure"] = p["song_structure"]
+        request = MVInput(duration=song["duration"], max_shot=body.max_shot, strategy="planned",
+                          instruction="",
+                          images=images, image_names=[r["asset"]["name"] for r in refs],
+                          pcm=base64.b64encode((folder / "audio.pcm").read_bytes()).decode(),
+                          song_name=song["name"])
+        subjects = picture_subjects(script["document"], refs)
+        bindings = [dict(picture=i, slot=r["name"], subject_type=r.get("subject_type"), selected_asset=r["asset"]["name"],
+                         **({"subject": subjects[i - 1]} if subjects[i - 1] else {})) for i, r in enumerate(refs, 1)]
+        clips = generate_mv_prompt(current, request, call_folder=folder, listening_text=p["listening"],
+                                   reference_bindings=bindings, script_brief=script_brief,
+                                   transcript=([p["lyrics"]], p.get("lyric_ranges", [])) if "lyrics" in p else None)
+        p["boards"].append(dict(script=body.script, refs=refs, clips=clips, sections=sections,
+                                strategy="planned", max_shot=body.max_shot, requirements=body.requirements,
+                                listening=p["listening"], writer_model=request._writer_model))
+        move_line(p, body.script, len(p["boards"]))
+        p["stage"] = "已切分镜"
+    return generate
+
+
+OPERATIONS = {"listen": ("分析歌曲（通常 1–3 分钟）", listen_action), "script": ("写剧本", script_action),
+              "board": ("切分镜", board_action), "picture": ("生成参考图", picture_action)}
+OPERATION_WAIT_SECONDS = 600
+
+
+def run_operation(catalog, request, config, folder, job_id):
+    """Worker handler of an mv2_operation job: wait for the project, then run the change under the
+    operation's label, so every step of the desk shows what is running. Waiting happens before any
+    model call, so a project busy for too long fails the job without a charge."""
+    desk = Desk(config, catalog)
+    pid = UUID(request["project_id"])
+    label, build = OPERATIONS[request["operation"]]
+    action = build(desk, pid, request["args"])
+    deadline = time.monotonic() + OPERATION_WAIT_SECONDS
+    while True:
+        try:
+            desk.files.change(pid, action, label=label)
+            break
+        except ProjectBusy:
+            if time.monotonic() >= deadline:
+                raise ValueError(f"项目长时间被其他操作占用，未开始{label}，请稍后重试")
+            time.sleep(0.25)
+    if request["operation"] == "picture":
+        desk.sync_shot_images(pid)
+    return {"id": request["project_id"]}
 
 
 def filmed_shots(db):
@@ -678,6 +812,16 @@ class Desk:
         path = self.assets / (aid.hex + ".json")
         return load(path) if path.exists() else dict(id=row["id"], name=row["name"], mime=row["mime"], source="资产库")
 
+    def running(self, pid):
+        """The long operation holding the project, or one queued for it (it waits for the worker)."""
+        running = self.files.running(pid)
+        if running:
+            return running
+        with self.catalog.store.connect() as db:
+            row = db.execute("""SELECT json_extract(request,'$.operation') FROM jobs WHERE kind='mv2_operation'
+                AND status IN ('queued','running') AND json_extract(request,'$.project_id')=?""", (pid.hex,)).fetchone()
+        return {"label": OPERATIONS[row[0]][0] + " · 排队中", "elapsed": 0} if row else None
+
     def direction_status(self, pid, job=None):
         store = self.catalog.store
         if job is None:
@@ -708,7 +852,7 @@ class Desk:
     def project_view(self, pid):
         """The project as the desk shows it: latest shot prompts from the workspace and missing assets marked."""
         p = adapt_for_display(self.files.read(pid))
-        p["running"] = self.files.running(pid)
+        p["running"] = self.running(pid)
         owner = workspace_owner(pid)
         checked = {}
         with self.catalog.store.connect() as db:
@@ -1047,7 +1191,31 @@ def register(app, config, catalog):
     def running(pid: UUID):
         if not project_files.path(pid).exists():
             raise KeyError("项目不存在")
-        return {"running": project_files.running(pid)}
+        return {"running": desk.running(pid)}
+
+    def operation_view(job):
+        return {"operation": job["id"], "kind": job["request"]["operation"],
+                "label": OPERATIONS[job["request"]["operation"]][0], "status": job["status"], "error": job["error"]}
+
+    def queue_operation(pid, name, args, expected=None):
+        """Queue a long model operation (see OPERATIONS). The checks run under the project lock, so a
+        stale page or a project another operation holds is refused before anything is queued."""
+        with project_files.locked(pid):
+            if expected is not None and project_files.read(pid)["updated"] != expected:
+                raise ValueError("项目已更新，请刷新后重试")
+            job = catalog.store.enqueue("mv2_operation", {"project_id": pid.hex, "operation": name, "args": args})
+        return JSONResponse(operation_view(job), status_code=202)
+
+    @router.get("/projects/{pid}/operations/{job_id}")
+    def operation_status(pid: UUID, job_id: str):
+        """How a queued operation stands; once it succeeded, the project it changed."""
+        job = catalog.store.job(job_id)
+        if job["kind"] != "mv2_operation" or job["request"]["project_id"] != pid.hex:
+            raise KeyError("找不到这个操作")
+        view = operation_view(job)
+        if job["status"] == "succeeded":
+            view["project"] = desk.project_view(pid)
+        return view
 
     # Song
 
@@ -1079,11 +1247,9 @@ def register(app, config, catalog):
             raise KeyError("尚未上传音频")
         return FileResponse(project_files.path(pid).parent / song["file"])
 
-    @router.post("/projects/{pid}/listen")
+    @router.post("/projects/{pid}/listen", status_code=202)
     def listen(pid: UUID, redo: bool = False):
-        current = desk.current_config()
-        return project_files.change(pid, lambda p, folder: analyze_song(current, project_files, pid, p, folder, redo),
-                                    label="分析歌曲（通常 1–3 分钟）")
+        return queue_operation(pid, "listen", {"redo": redo})
 
     @router.put("/projects/{pid}/lyrics")
     def edit_lyrics(pid: UUID, expected: str, lines: list[str]):
@@ -1175,20 +1341,10 @@ def register(app, config, catalog):
             p["stage"] = f"剧本草稿 · 第 {version or len(p['scripts'])} 稿"
         return project_files.change(pid, save, expected)
 
-    @router.post("/projects/{pid}/scripts")
+    @router.post("/projects/{pid}/scripts", status_code=202)
     def script(pid: UUID, body: ScriptRequest, version: int, expected: str | None = None):
         """Write the draft's script from the direction it adopted."""
-        def save(p, folder):
-            draft = item(p["scripts"], version)
-            if not draft.get("draft") or draft.get("direction_id") != body.direction_id.hex:
-                raise ValueError("请选择当前草稿已采用的方案")
-            current = desk.current_config()
-            document = plan_script(current, folder, p, version)
-            p["scripts"][version - 1] = dict(text=document_text(document, current.prompts), document=document,
-                                             **{k: draft[k] for k in ("direction_id", "adopted_direction", "instruction", "song_interpretation")})
-            move_line(p, version)
-            p["stage"] = f"已有剧本 · 第 {version} 稿"
-        return project_files.change(pid, save, expected, label="写剧本")
+        return queue_operation(pid, "script", {"body": body.model_dump(mode="json"), "version": version}, expected)
 
     # Reference slots and assets
 
@@ -1288,88 +1444,18 @@ def register(app, config, catalog):
 
     @router.post("/projects/{pid}/slots/{number}")
     def picture(pid: UUID, number: int, body: PictureRequest, expected: str | None = None, version: int | None = None):
-        def choose(p, folder):
-            owner = requested_slot_version(p, version, body.script)
-            slot = p["slots"][item(slot_indices(p, owner), number)]
-            if body.asset:
-                set_picture(p, slot, desk.selected_asset(body.asset))
-                if body.restore_matched:
-                    restore_matched_downstream(p, owner, slot, desk.selected_asset)
-                return
-            if body.upload:
-                if len(body.upload.data) > desk.current_config().app.max_model_file_mb * 1024**2 * 4/3 + 100:
-                    raise ValueError("图片超过大小限制")
-                mime, data = uploaded_frame(body.upload.data)
-                width, height, data = prepare_slot_image(data, mime, False)
-                set_picture(p, slot, desk.add_asset(p, body.upload.name, mime, data, dict(
-                    width=width, height=height, script=body.script, source="上传", instruction=body.instruction)))
-                return
-            instruction = body.instruction.strip()
-            if not instruction:
-                raise ValueError("请填写生图提示词")
-            current = desk.current_config()
-            if body.aspect_ratio:
-                slot["aspect_ratio"] = body.aspect_ratio
-                sync_bible_shape(p, owner, slot, body.aspect_ratio, current.prompts)
-            else:
-                refs = p["scripts"][owner - 1].get("document", {}).get("references", []) if owner and owner <= len(p["scripts"]) else []
-                ref_num = slot.get("reference")
-                if ref_num and 1 <= ref_num <= len(refs) and refs[ref_num - 1].get("aspect_ratio"):
-                    slot["aspect_ratio"] = refs[ref_num - 1]["aspect_ratio"]
-            inputs = slot_reference_inputs(p, owner, number, slot, current.prompts)
-            send_instruction = vary_reference_instruction(current, folder, p, owner, slot, instruction) if body.vary else instruction
-            prompt, data = desk.generate_image(folder, send_instruction, slot.get("aspect_ratio") or "16:9", inputs)
-            white_background = slot.get("layout") in ("人物五视图", "生物多视图", "单件白底图")
-            width, height, data = prepare_slot_image(data, "image/png", white_background)
-            meta = dict(width=width, height=height, script=body.script, source="生成", instruction=prompt)
-            dep_assets = {src["name"]: src["asset_id"] for src in inputs}
-            set_picture(p, slot, desk.add_asset(p, slot["name"], "image/png", data, meta), dep_assets=dep_assets)
-            slot["description"] = instruction
-        project_files.change(pid, choose, expected,
-                             label="更新参考图" if body.asset or body.upload else "生成参考图")
+        args = {"body": body.model_dump(mode="json"), "version": version, "number": number}
+        if not (body.asset or body.upload):
+            return queue_operation(pid, "picture", args, expected)  # Generating calls the image model.
+        project_files.change(pid, picture_action(desk, pid, args), expected, label="更新参考图")
         desk.sync_shot_images(pid)
         return adapt_for_display(project_files.read(pid))
 
     # Shot lists
 
-    @router.post("/projects/{pid}/boards")
+    @router.post("/projects/{pid}/boards", status_code=202)
     def board(pid: UUID, body: BoardRequest, expected: str | None = None):
-        def generate(p, folder):
-            script = item(p["scripts"], body.script)
-            if script.get("draft"):
-                raise ValueError("请先将草稿写成剧本")
-            indices = slot_indices(p, body.script)
-            for i in indices:
-                p["slots"][i].setdefault("slot_id", uuid4().hex)
-            refs = [dict(number=n, **p["slots"][item(indices, n)]) for n in body.slots]
-            if len(set(body.slots)) != len(refs) or any(not ref["asset"] for ref in refs):
-                raise ValueError("请选择已填图的不同槽位")
-            song = p["song"]
-            images = desk.board_images(refs)
-            sections = board_sections(script, song["duration"])
-            fmt = script_format(config.prompts, p, body.script)
-            script_brief = dict(sections=sections, requirements=body.requirements, rules=board_rules(config.prompts, fmt),
-                                film=film_brief(config.prompts, script["document"], refs))
-            if p.get("song_structure"):
-                script_brief["song_structure"] = p["song_structure"]
-            request = MVInput(duration=song["duration"], max_shot=body.max_shot, strategy="planned",
-                              instruction="",
-                              images=images, image_names=[r["asset"]["name"] for r in refs],
-                              pcm=base64.b64encode((folder / "audio.pcm").read_bytes()).decode(),
-                              song_name=song["name"])
-            subjects = picture_subjects(script["document"], refs)
-            bindings = [dict(picture=i, slot=r["name"], subject_type=r.get("subject_type"), selected_asset=r["asset"]["name"],
-                             **({"subject": subjects[i - 1]} if subjects[i - 1] else {})) for i, r in enumerate(refs, 1)]
-            current = desk.current_config()
-            clips = generate_mv_prompt(current, request, call_folder=folder, listening_text=p["listening"],
-                                       reference_bindings=bindings, script_brief=script_brief,
-                                       transcript=([p["lyrics"]], p.get("lyric_ranges", [])) if "lyrics" in p else None)
-            p["boards"].append(dict(script=body.script, refs=refs, clips=clips, sections=sections,
-                                    strategy="planned", max_shot=body.max_shot, requirements=body.requirements,
-                                    listening=p["listening"], writer_model=request._writer_model))
-            move_line(p, body.script, len(p["boards"]))
-            p["stage"] = "已切分镜"
-        return project_files.change(pid, generate, expected, label="切分镜")
+        return queue_operation(pid, "board", {"body": body.model_dump(mode="json")}, expected)
 
     @router.post("/projects/{pid}/boards/{version}/workspace")
     def board_workspace(pid: UUID, version: int):
