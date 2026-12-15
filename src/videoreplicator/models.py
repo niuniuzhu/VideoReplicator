@@ -2,13 +2,42 @@ import json
 from pathlib import Path
 import os
 import time
+from threading import Lock
 
 import httpx
 
 from .media import data_uri
 from .schema import parse_json
-from .storage import read_json
+from .storage import read_json, write_json
 from .call_log import log_value, start_call, write_call
+
+
+ATTEMPTS = "call-attempts.index"  # not *.json: folders here are listed as artifacts
+_attempts_lock = Lock()
+
+
+def next_attempt(call_folder, role, tag):
+    """Reserve the next attempt number for role/tag in call_folder.
+
+    The index replaces a scan of every call log per request. A folder from before the index is
+    scanned once to build it; afterwards a missing key means the tag was never called."""
+    index = Path(call_folder) / ATTEMPTS
+    with _attempts_lock:
+        if index.exists():
+            counts = read_json(index)
+        else:
+            counts = {}
+            for path in (Path(call_folder) / "calls").glob("*.json"):
+                try:
+                    previous = read_json(path)
+                except (OSError, ValueError):
+                    continue
+                key = f"{previous.get('role')}/{previous.get('tag')}"
+                counts[key] = max(counts.get(key, 0), previous.get("attempt", 0))
+        key = f"{role}/{tag}"
+        counts[key] = counts.get(key, 0) + 1
+        write_json(index, counts)
+        return counts[key]
 
 
 class ModelClient:
@@ -48,15 +77,11 @@ class ModelClient:
         url = cfg["base_url"].rstrip("/") + "/" + endpoint.lstrip("/")
         headers = {"Authorization": f"Bearer {cfg['api_key']}"} if cfg["api_key"] else {}
         retries = int(cfg.get("retries", 2))
-        previous_attempts = 0
-        for path in (self.call_folder / "calls").glob("*.json"):
-            previous = read_json(path)
-            if previous.get("role") == self.role and previous.get("tag") == tag:
-                previous_attempts = max(previous_attempts, previous.get("attempt", 0))
         with httpx.Client(timeout=float(cfg.get("timeout_seconds", 180))) as client:
             for attempt in range(retries + 1):
+                number = next_attempt(self.call_folder, self.role, tag)
                 self.last_call, entry = start_call(self.call_folder, self.role, cfg["model"], tag,
-                                                   url, kwargs, previous_attempts + attempt + 1)
+                                                   url, kwargs, number)
                 self._write_log(self.last_call, entry)
                 began = time.monotonic()
                 try:
@@ -88,7 +113,7 @@ class ModelClient:
                 if entry["status"] == "failed":
                     entry["error"] = f"HTTP {response.status_code} / 接口未返回成功结果"
                 self._write_log(self.last_call, entry)
-                self._write_log(self.folder / f"{tag}-attempt-{previous_attempts + attempt + 1}.json",
+                self._write_log(self.folder / f"{tag}-attempt-{number}.json",
                                 {"status_code": response.status_code, "body": log_value(raw) if self.role == "image" else raw})
                 if no_words:
                     self.last_response = raw

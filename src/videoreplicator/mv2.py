@@ -6,6 +6,7 @@ import random
 import re
 import shutil
 import time
+from threading import Lock
 from types import SimpleNamespace
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from decimal import Decimal
@@ -919,6 +920,7 @@ def register(app, config, catalog):
     router = APIRouter(prefix="/api/mv2", tags=["MV 制作 v2"])
     desk = Desk(config, catalog)
     project_files = desk.files
+    varying, varying_lock = set(), Lock()
 
     # Projects
 
@@ -1269,9 +1271,19 @@ def register(app, config, catalog):
             "subject_type": body.subject_type.strip(),
             "layout": body.layout.strip(),
         }
-        varied = vary_reference_instruction(
-            desk.current_config(), project_files.path(pid).parent, p, owner, slot_stub, instruction
-        )
+        # A paid rewrite: the same request already in flight is refused, not sent twice.
+        key = (pid, json.dumps([owner, slot_stub, instruction], ensure_ascii=False))
+        with varying_lock:
+            if key in varying:
+                raise ProjectBusy("正在改写这条描述，请稍候")
+            varying.add(key)
+        try:
+            varied = vary_reference_instruction(
+                desk.current_config(), project_files.path(pid).parent, p, owner, slot_stub, instruction
+            )
+        finally:
+            with varying_lock:
+                varying.discard(key)
         return {"instruction": varied}
 
     @router.post("/projects/{pid}/slots/{number}")

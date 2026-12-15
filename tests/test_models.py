@@ -61,6 +61,19 @@ class ModelRetryTest(unittest.TestCase):
         self.assertEqual(self.post(answer), {"ok": True})
         self.assertEqual((self.sent, self.sleeps), (3, 2))
 
+    def test_attempt_numbers_continue_from_an_index_built_once(self):
+        from videoreplicator.models import ATTEMPTS
+        from videoreplicator.storage import write_json
+        # A folder from before the index: its old call logs are scanned once.
+        write_json(self.folder / "calls" / "old.json", {"role": "rewrite", "tag": "t", "attempt": 4})
+        ok = lambda request: httpx.Response(200, json={"ok": True})
+        self.post(ok)
+        self.assertTrue((self.folder / ATTEMPTS).exists())
+        (self.folder / "calls" / "old.json").unlink()
+        self.post(ok)
+        attempts = sorted(int(p.stem.rsplit("-", 1)[1]) for p in self.folder.glob("t-attempt-*.json"))
+        self.assertEqual(attempts, [5, 6])
+
 
 class CurrentConfigTest(unittest.TestCase):
     def test_edits_apply_without_restart_and_new_keys_are_redacted(self):

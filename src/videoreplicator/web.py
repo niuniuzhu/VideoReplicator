@@ -548,7 +548,8 @@ def register_video_routes(app, config, service, submission_lock):
             raise ValueError("请选择 1–200 个要导出的镜头")
         temp = TemporaryDirectory(dir=service.store.root)
         folder = Path(temp.name)
-        try:
+
+        def compose():
             footage = {i: generated_video(item.job) for i, item in enumerate(items) if item.job}
             records = {(request.get("mv_record_id"), request.get("version")) for request, _ in footage.values()}
             if len(records) > 1:
@@ -582,11 +583,14 @@ def register_video_routes(app, config, service, submission_lock):
                     folder, i, item.duration, current_config(config.path).app, image, size))
             with ThreadPoolExecutor(max_workers=max(1, min(4, (os.cpu_count() or 2) // 2))) as pool:
                 sources = list(pool.map(lambda task: task(), tasks))
-            key = json.dumps([item.model_dump() for item in items]).encode()
-            with submission_lock("export", key) as acquired:
+            return media.join_clips(sources, folder, current_config(config.path).app)
+
+        try:
+            # The lock covers the transcoding too: a second identical export would redo all of it.
+            with submission_lock("export", json.dumps([item.model_dump() for item in items]).encode()) as acquired:
                 if not acquired:
                     raise ValueError("这些镜头正在合并导出")
-                path = media.join_clips(sources, folder, current_config(config.path).app)
+                path = compose()
             return FileResponse(path, media_type="video/mp4", filename="board.mp4",
                                 background=BackgroundTask(temp.cleanup))
         except Exception:
