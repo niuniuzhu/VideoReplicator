@@ -1,6 +1,6 @@
-import {$, clock, esc, shotNumber, time} from "./ui.js";
-import {api, apiResponse} from "./http.js";
-import {names, state} from "./app.js";
+import {clock, esc, shotNumber} from "./ui.js";
+import {apiResponse} from "./http.js";
+import {state} from "./app.js";
 import {cutName, holdPage} from "./mv2-forms.js";
 // 成片 delivery column: how much of the song has footage, which shots are still
 // missing (each links back to 拍摄), and the export. It owns the export settings, so

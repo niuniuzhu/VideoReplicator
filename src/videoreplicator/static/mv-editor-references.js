@@ -1,7 +1,5 @@
 import {readFileDataURL} from "./ui.js";
 import {AssetLibrary} from "./catalog.js";
-import {api} from "./http.js";
-import {icon} from "./app.js";
 export function positionPhoto(card,i) {
   card.style.setProperty("--col", i);
   card.style.setProperty("--layer", 10 - i);

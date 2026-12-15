@@ -1,4 +1,4 @@
-import {$, esc, shotNumber, time} from "./ui.js";
+import {esc, shotNumber, time} from "./ui.js";
 import {post} from "./http.js";
 import {badge, confirmDelete, notice, state} from "./app.js";
 import {img, holdPage} from "./mv2-forms.js";

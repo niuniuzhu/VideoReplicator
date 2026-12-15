@@ -1,5 +1,5 @@
-import {$, pad2, shotNumber, time} from "./ui.js";
-import {date, empty, icon, names} from "./app.js";
+import {pad2, shotNumber, time} from "./ui.js";
+import {date, icon} from "./app.js";
 import {asDataURL, storedBlob} from "./mv-editor-references.js";
 import {frameLabels, frameThumbnail, openFrameLibrary} from "./mv-frame-library.js";
 

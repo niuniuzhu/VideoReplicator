@@ -1,6 +1,5 @@
-import {$, esc, replaceMarkup, shotNumber} from "./ui.js";
-import {api} from "./http.js";
-import {empty, source, state, thumbnail} from "./app.js";
+import {esc, replaceMarkup, shotNumber} from "./ui.js";
+import {empty, state} from "./app.js";
 // 拍摄 versions rail: the left column of each shot (a row under the viewer on narrower
 // screens). Every take is a tile with a frame large enough to tell takes apart:
 // clicking one previews it in the viewer, the tile marked 成片用 is the one 成片 and the

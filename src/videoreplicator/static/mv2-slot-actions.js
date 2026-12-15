@@ -1,7 +1,7 @@
-import {$, esc, readFileDataURL} from "./ui.js";
+import {esc, readFileDataURL} from "./ui.js";
 import {AssetLibrary} from "./catalog.js";
 import {post} from "./http.js";
-import {confirmDelete, empty, notice, state} from "./app.js";
+import {confirmDelete, notice, state} from "./app.js";
 import {bind, bindVaryPrompt, refFormatBar, refPromptField, refPromptFooter, submit} from "./mv2-forms.js";
 import {openReferenceCompare} from "./mv2-ref-compare.js";
 import {referenceSlot, scriptSlots} from "./mv2-script.js";

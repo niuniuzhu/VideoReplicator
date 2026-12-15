@@ -1,7 +1,7 @@
 import {$, delegateClicks, esc} from "./ui.js";
 import {AssetLibrary} from "./catalog.js";
 import {api, post} from "./http.js";
-import {action, callsHref, choose, confirmDelete, copyPrompt, date, detailTab, empty, icon, isActiveJob, jobLogRow, names, notice, renderCalls, source, stamp, state, story, syncVideoSteps} from "./app.js";
+import {action, callsHref, confirmDelete, copyPrompt, date, detailTab, empty, icon, isActiveJob, jobLogRow, names, notice, renderCalls, stamp, state, story, syncVideoSteps} from "./app.js";
 import {showClipSequence, showVideoPreview} from "./media-player.js";
 import {assetQuality, renderAssetCards, renderAssetHistory, renderSceneGroup, viewImages, viewKey, viewName} from "./assets.js";
 import {closeCandidateEdit, openCandidateEdit, resetCandidateEdit, syncCandidateEdit} from "./candidate-edit.js";

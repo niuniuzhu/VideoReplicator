@@ -1,4 +1,3 @@
-import {$} from "./ui.js";
 // Keep the moving card attached to the pointer while the grid reserves its new cell.
 export function enableSlotDrag(list, saveMove) {
   let cards;

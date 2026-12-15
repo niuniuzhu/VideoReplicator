@@ -1,4 +1,4 @@
-import {$, shotNumber} from "./ui.js";
+import {shotNumber} from "./ui.js";
 import {api} from "./http.js";
 import {action, confirmDelete, date, source} from "./app.js";
 import {effectivePrompt} from "./mv-editor.js";

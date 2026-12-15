@@ -867,6 +867,13 @@ tr:last-child td {
   font-weight: 500;
   overflow-wrap: anywhere;
 }
+/* One line for what was called and for whom (stage · source · shot), one for model and attempt. */
+.call-table .call-model { display: inline; margin-inline-end: var(--space-2); }
+@media (width > 54rem) { #all-calls .call-table td { padding-block: 10px; } }
+.call-skeleton { display: grid; gap: var(--space-2); }
+.call-skeleton span { height: 64px; border-radius: var(--radius); background: linear-gradient(90deg, var(--surface-subtle) 25%, var(--hover-bg) 50%, var(--surface-subtle) 75%) 0 0 / 200% 100%; animation: call-skeleton 1.4s ease-in-out infinite; }
+@keyframes call-skeleton { to { background-position: -200% 0; } }
+@media (prefers-reduced-motion: reduce) { .call-skeleton span { animation: none; } }
 .call-table td {
   vertical-align: middle;
 }
@@ -2089,7 +2096,7 @@ h1, h2 { text-wrap: balance; }
 #catalog-view .catalog-grid { grid-template-columns: repeat(auto-fill, minmax(min(12rem, 100%), 1fr)); }
 #catalog-view .catalog-grid button { gap: 0; padding: 0; overflow: hidden; }
 #catalog-view .catalog-grid button:hover { border-color: var(--control-line); }
-#catalog-view .catalog-grid :is(img, .catalog-missing) { height: auto; aspect-ratio: 16 / 9; background: var(--media-bg); }
+#catalog-view .catalog-grid :is(img, .catalog-missing) { height: auto; aspect-ratio: 16 / 9; background: var(--surface-subtle); } /* portrait images sit on the card tone, not between black bars */
 #catalog-view .catalog-grid strong { padding: var(--space-2) var(--space-3) 0; font-size: var(--text-label); font-weight: 600; }
 #catalog-view .catalog-grid small { padding: 2px var(--space-3) var(--space-2); font-size: var(--text-small); color: var(--faint); }
 

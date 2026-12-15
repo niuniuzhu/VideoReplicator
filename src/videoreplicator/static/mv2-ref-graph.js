@@ -1,4 +1,3 @@
-import {$} from "./ui.js";
 /**
  * Reference dependency graph analysis, FLIP layout animation,
  * SVG Bezier edge rendering, and interactive pan/zoom canvas controller.

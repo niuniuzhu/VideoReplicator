@@ -1,4 +1,4 @@
-import {$, clock, shotNumber} from "./ui.js";
+import {clock, shotNumber} from "./ui.js";
 import {api} from "./http.js";
 import {badge, confirmDelete} from "./app.js";
 import {readBatchProgress} from "./mv-batch.js";

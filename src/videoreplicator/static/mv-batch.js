@@ -1,6 +1,6 @@
 import {$, shotNumber} from "./ui.js";
 import {api, sendJSON} from "./http.js";
-import {action, polling, source, state} from "./app.js";
+import {source, state} from "./app.js";
 export async function readBatchProgress(board, options) {
   const item=board.run?.items.find(row=>row.state==="running" && row.job);
   if(item){

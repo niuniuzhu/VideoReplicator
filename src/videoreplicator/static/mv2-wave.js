@@ -1,4 +1,4 @@
-import {$, clock, shotNumber, time} from "./ui.js";
+import {clock, shotNumber} from "./ui.js";
 // Song waveform for the director desk: decoded once per audio URL in the
 // browser, drawn as an SVG, clickable to seek and driven by the project transport.
 const peakCache = new Map();

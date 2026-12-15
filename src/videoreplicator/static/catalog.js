@@ -1,6 +1,6 @@
-import {$, delegateClicks, esc, readFileDataURL} from "./ui.js";
+import {delegateClicks, esc, readFileDataURL} from "./ui.js";
 import {api, sendJSON} from "./http.js";
-import {action, icon, names, notice, thumbnail} from "./app.js";
+import {action, notice} from "./app.js";
 export const AssetLibrary = (() => {
   const base = "/api/catalog";
   function refreshDeletedImages(paths) {

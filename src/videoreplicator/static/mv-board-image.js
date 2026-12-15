@@ -1,4 +1,4 @@
-import {$, shotNumber} from "./ui.js";
+import {shotNumber} from "./ui.js";
 import {AssetLibrary} from "./catalog.js";
 import {api, apiResponse} from "./http.js";
 import {icon, notice} from "./app.js";

@@ -1,6 +1,6 @@
-import {$, clock, delegateClicks, esc, pad2, readFileDataURL, shotNumber, time} from "./ui.js";
+import {clock, delegateClicks, esc, pad2, readFileDataURL, shotNumber, time} from "./ui.js";
 import {apiResponse, post} from "./http.js";
-import {action, badge, confirmDelete, empty, icon, names, notice, route, stamp, state} from "./app.js";
+import {action, confirmDelete, icon, notice, route, stamp, state} from "./app.js";
 import {renderDirections} from "./mv2-directions.js";
 import {renderLyrics} from "./mv2-lyrics.js";
 import {bind, emptyStep, holdPage, submit} from "./mv2-forms.js";

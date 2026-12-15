@@ -1,5 +1,5 @@
 import {api, notifyWorkspace, post, workspaceChannel} from "./http.js";
-import {$, clock, delegateClicks, esc, replaceMarkup, shotNumber, time} from "./ui.js";
+import {$, delegateClicks, esc, replaceMarkup, shotNumber, time} from "./ui.js";
 import {AssetLibrary} from "./catalog.js";
 import {showVideoPreview} from "./media-player.js";
 // The video detail's story chain (storyboard.js with assets.js and candidate-edit.js) loads apart
@@ -1059,7 +1059,10 @@ async function refreshCalls(background = false) {
     feedback.classList.remove("is-error");
     feedback.textContent = "正在读取调用记录（首次打开会建立本地索引，请稍候）…";
     feedback.hidden = false;
-    $("all-calls").hidden = true;
+    // Placeholder rows hold the table's place while the first read builds the local index.
+    $("all-calls").dataset.signature = "";
+    $("all-calls").innerHTML = '<div class="call-skeleton" aria-hidden="true">' + "<span></span>".repeat(6) + "</div>";
+    $("all-calls").hidden = false;
     $("clear-call-filter").hidden = true;
     $("call-info").parentElement.hidden = true;
   }
@@ -1075,6 +1078,7 @@ async function refreshCalls(background = false) {
     if (feedback.textContent !== message) feedback.textContent = message;
     feedback.classList.add("is-error");
     feedback.hidden = false;
+    if ($("all-calls").querySelector(".call-skeleton")) $("all-calls").hidden = true;
     return;
   }
   if (sequence === callsSequence) callsInFlight = false;
@@ -1155,7 +1159,9 @@ function dismissConfirm() {
 }
 $("cancel-delete").onclick = () => { dismissConfirm(); $("confirm-dialog").close(); };
 $("confirm-dialog").addEventListener("cancel", dismissConfirm);
-$("confirm-dialog").addEventListener("close", dismissConfirm);
+// close is queued as its own task: when the next confirmation opens before it arrives, it belongs to
+// the earlier one, whose dismissal already ran, and must not dismiss the new question.
+$("confirm-dialog").addEventListener("close", () => { if (!$("confirm-dialog").open) dismissConfirm(); });
 $("confirm-delete").onclick = async () => {
   $("confirm-delete").disabled = true;
   try {

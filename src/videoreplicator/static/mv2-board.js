@@ -1,6 +1,5 @@
-import {$, esc, shotNumber, time} from "./ui.js";
+import {esc, shotNumber, time} from "./ui.js";
 import {api, post} from "./http.js";
-import {action, icon, names, source} from "./app.js";
 import {cutName, img, link, selectedImageCaption} from "./mv2-forms.js";
 
 const maxShot = board => board.max_shot ? " · 单镜 ≤ " + board.max_shot + " 秒" : "";

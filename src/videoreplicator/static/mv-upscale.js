@@ -1,4 +1,4 @@
-import {shotNumber, time} from "./ui.js";
+import {shotNumber} from "./ui.js";
 import {api, post} from "./http.js";
 import {choose, icon, notice, source} from "./app.js";
 import {rememberedSequenceQuality, sequenceMediaChoice} from "./media-player.js";

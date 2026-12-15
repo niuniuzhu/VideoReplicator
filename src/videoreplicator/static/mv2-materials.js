@@ -1,6 +1,6 @@
-import {$, esc, readFileDataURL, shotNumber, time} from "./ui.js";
+import {esc, readFileDataURL, shotNumber, time} from "./ui.js";
 import {api, sendJSON} from "./http.js";
-import {badge, icon, names, notice} from "./app.js";
+import {notice} from "./app.js";
 import {link} from "./mv2-forms.js";
 import {scriptSlots} from "./mv2-script.js";
 

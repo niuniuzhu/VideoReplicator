@@ -1,6 +1,6 @@
-import {$, esc, time} from "./ui.js";
+import {esc, time} from "./ui.js";
 import {api} from "./http.js";
-import {names, route, state} from "./app.js";
+import {route, state} from "./app.js";
 // A project is one MV with one working copy: 歌曲 → 方案 → 剧本 → 参考图 → 分镜 → 拍摄 → 成片.
 // Earlier scripts and shot lists stay in each step's 历史; trying a different
 // idea means copying the project. The working copy is the project's saved line.

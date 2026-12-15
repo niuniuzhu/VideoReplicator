@@ -1,4 +1,4 @@
-import {$, esc, time} from "./ui.js";
+import {esc, time} from "./ui.js";
 import {post} from "./http.js";
 import {stamp} from "./app.js";
 // `place(row, index)` may return the element each lyric line belongs in (for

@@ -1,6 +1,6 @@
 import {$} from "./ui.js";
 import {post} from "./http.js";
-import {isActiveJob, source} from "./app.js";
+import {isActiveJob} from "./app.js";
 import {assetQuality} from "./assets.js";
 import {assetData, candidateDialog, galleryGroup, galleryIndex, originalId, refreshStoryboards, renderCandidates, setGalleryGroup, showOriginal} from "./storyboard.js";
 const editCanvas = $("edit-canvas");

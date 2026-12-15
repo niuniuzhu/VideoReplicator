@@ -1,6 +1,6 @@
-import {$, clock, esc, pad2, replaceMarkup, shotNumber} from "./ui.js";
+import {clock, esc, pad2, replaceMarkup, shotNumber} from "./ui.js";
 import {api} from "./http.js";
-import {action, badge, callsHref, empty, icon, notice, route, shell, state} from "./app.js";
+import {action, callsHref, notice, shell, state} from "./app.js";
 // Sidebar extras shared by every page: the 最近打开 list and the global task
 // queue (a status chip that opens a drawer of running jobs and unresolved
 // failures across all videos and MV projects).

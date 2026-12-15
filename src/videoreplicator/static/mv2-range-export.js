@@ -1,5 +1,4 @@
 import {shotNumber} from "./ui.js";
-import {api} from "./http.js";
 // 拍摄 · export the timeline selection as one video: exactly from..to, each shot cut to its
 // part of the take the 成片 uses (设为成片, else the default), with the 成片 page's last
 // export settings for quality and missing shots.

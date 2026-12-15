@@ -1,5 +1,5 @@
 import {shotNumber} from "./ui.js";
-import {icon, notice} from "./app.js";
+import {notice} from "./app.js";
 import {attachTrackControls, formatClipTime, mediaVolume, saveMediaVolume, showClipSequence} from "./media-player.js";
 import {storedBlob} from "./mv-editor.js";
 

@@ -1,4 +1,4 @@
-import {$, esc, shotNumber} from "./ui.js";
+import {esc, shotNumber} from "./ui.js";
 import {api} from "./http.js";
 import {action, callsHref, confirmDelete, copyPrompt, date, icon, notice, source} from "./app.js";
 import {bindUpscale} from "./mv-upscale.js";

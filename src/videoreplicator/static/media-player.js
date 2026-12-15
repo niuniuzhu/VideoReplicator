@@ -1,6 +1,6 @@
 import {$, narrowerThan, pad2, shotNumber, time} from "./ui.js";
-import {api, apiResponse} from "./http.js";
-import {badge, browserTasks, notice, source, state, syncBrowserTasks, withBrowserTask} from "./app.js";
+import {apiResponse} from "./http.js";
+import {badge, browserTasks, notice, source, syncBrowserTasks, withBrowserTask} from "./app.js";
 export function formatClipTime(value) {
   const centiseconds = Math.max(0, Math.round(Number(value) * 100));
   const minutes = Math.floor(centiseconds / 6000);

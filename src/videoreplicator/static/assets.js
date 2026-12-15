@@ -1,6 +1,5 @@
 import {$, esc} from "./ui.js";
-import {api} from "./http.js";
-import {deletion, icon, isActiveJob, jobLogRow, names} from "./app.js";
+import {icon, isActiveJob, jobLogRow, names} from "./app.js";
 export const assetQuality = $("asset-quality");
 try {
   const saved = sessionStorage.getItem("vr-asset-quality");

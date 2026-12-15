@@ -1,6 +1,6 @@
-import {$, esc} from "./ui.js";
-import {api, post} from "./http.js";
-import {empty, icon, names, route} from "./app.js";
+import {esc} from "./ui.js";
+import {post} from "./http.js";
+import {icon, route} from "./app.js";
 export function img(asset) {
   const name = esc(asset.name);
   if (asset.missing) return `<span class="catalog-missing">缺失资产 · ${name}</span>`;
