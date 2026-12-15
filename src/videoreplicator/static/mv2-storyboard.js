@@ -24,7 +24,7 @@ export function showStoryboard(view, p, tree, n, {url, post, current, reload, bo
     return ref?.asset ? `${img(ref.asset).replace(' loading="lazy"', ' decoding="async" data-ref-stand-in')}<figcaption class="studio-shot-frame is-ref">参考图 · 还没有首帧</figcaption>`
       : '<span class="studio-shot-blank">没有参考图</span>';
   };
-  const frameActions = (clip, i) => `<button type="button" class="text-button" data-frame="${i}">${clip.opening_frame ? "重新生成首帧" : "生成首帧"}</button>
+  const frameActions = (clip, i) => `<button type="button" class="secondary" data-frame="${i}">${clip.opening_frame ? "重新生成首帧" : "生成首帧"}</button>
     ${clip.opening_frame ? `<button type="button" class="text-button" data-frame-remove="${i}">不用首帧</button>` : ""}`;
   view.innerHTML = `<p class="studio-line-note is-running" data-cut-running role="status" ${cuttingNow ? "" : "hidden"}>
       <span class="v2-spinner is-sm" aria-hidden="true"></span>

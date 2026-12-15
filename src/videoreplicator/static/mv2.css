@@ -1707,6 +1707,9 @@ button.studio-ref-chip[data-state=done]:hover { border-color:var(--success); fil
 .studio-shot-frame-actions { display:flex; flex-wrap:wrap; gap:var(--space-2) }
 #mv2-view .studio-shot-card > footer .studio-shot-frame-actions .text-button { flex:none; width:auto; min-width:0; min-height:0; padding:0; color:var(--brand); font-size:var(--text-small) }
 #mv2-view .studio-shot-card > footer .studio-shot-frame-actions [data-frame-remove] { color:var(--muted) }
+/* Making a first frame is a paid action, so it is a (compact) button; 不用首帧 stays a quiet text action. */
+.studio-shot-frame-actions { align-items:center }
+#mv2-view .studio-shot-card > footer .studio-shot-frame-actions .secondary { flex:none; width:auto; min-height:var(--target-mini); padding:0 var(--space-2); font-size:var(--text-small) }
 
 /* 歌曲 · 全曲解读: the shared reading and the song's sections, between the waveform and the listening rows. */
 .studio-song-reading { display:grid; gap:var(--space-2); padding:var(--space-3) var(--main-pad-x); border-bottom:1px solid var(--line); font-size:var(--text-label) }

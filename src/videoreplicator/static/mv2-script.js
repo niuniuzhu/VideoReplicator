@@ -150,9 +150,10 @@ function bindReferenceGeneration(view, p, ver, references, {post, slotRevision, 
       batchButton.textContent = "同步更新（" + staleIndices.length + "）";
     } else if (!pendingOnly && references.length > 0) {
       batchButton.hidden = false;
-      // Nothing is missing: redoing every picture is a costly, rarely needed step, so it reads
-      // as a quiet text action with its size (it still asks before starting).
-      batchButton.className = "text-button";
+      // Nothing is missing: redoing every picture is a costly, rarely needed step, so it is a
+      // secondary button (batch actions are buttons; text links only navigate) that names its
+      // size, and it still asks before starting.
+      batchButton.className = "secondary";
       batchButton.textContent = "重新生成全部（" + references.length + " 张）";
     } else {
       batchButton.hidden = true;
