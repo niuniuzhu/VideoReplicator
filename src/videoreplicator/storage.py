@@ -121,6 +121,10 @@ def write_json(path, value):
             time.sleep(0.05 * (attempt + 1))
 
 
+MEDIA_SUFFIXES = {"audio/mpeg": ".mp3", "audio/flac": ".flac", "audio/wav": ".wav", "audio/x-wav": ".wav",
+                  "audio/mp4": ".m4a", "audio/aac": ".aac", "audio/ogg": ".ogg"}
+
+
 @contextmanager
 def process_lock(path):
     """One cross-process worker for this data directory, on Windows and POSIX."""
@@ -188,6 +192,14 @@ class Store:
                     record_id TEXT NOT NULL REFERENCES mv_records(id) ON DELETE CASCADE,
                     digest TEXT NOT NULL, mime TEXT NOT NULL, content BLOB NOT NULL,
                     PRIMARY KEY(record_id, digest)
+                );
+                -- Songs live in content-named files under media/ (served with Range); their mv_media row
+                -- keeps an empty content. A separate table, so code that inserts mv_media rows by
+                -- position keeps working on a database this version has opened.
+                CREATE TABLE IF NOT EXISTS mv_media_files (
+                    record_id TEXT NOT NULL, digest TEXT NOT NULL, path TEXT NOT NULL,
+                    PRIMARY KEY(record_id, digest),
+                    FOREIGN KEY(record_id, digest) REFERENCES mv_media(record_id, digest) ON DELETE CASCADE
                 );
                 CREATE TABLE IF NOT EXISTS jobs (
                     id TEXT PRIMARY KEY, kind TEXT NOT NULL, status TEXT NOT NULL,
@@ -382,8 +394,43 @@ class Store:
                     self.catalog.bytes(con,prior["id"])
                     break
                 key = hashlib.sha256((key+prior["id"]).encode()).hexdigest()
-        con.execute("INSERT OR IGNORE INTO mv_media VALUES (?,?,?,?)", (owner,key,mime,data))
+        if mime.startswith("image/"):
+            con.execute("INSERT OR IGNORE INTO mv_media VALUES (?,?,?,?)", (owner,key,mime,data))
+            return key
+        # Audio is written as a file named by its content, shared by every record holding the same
+        # song. Callers hold BEGIN IMMEDIATE, so prune_media cannot remove it before the row exists.
+        # A song already stored in its row (before media/ files) keeps that row.
+        name = key + MEDIA_SUFFIXES.get(mime, ".bin")
+        target = self.root / "media" / name
+        if not target.exists():
+            target.parent.mkdir(exist_ok=True)
+            temporary = target.with_name(name + ".tmp")
+            temporary.write_bytes(data)
+            temporary.replace(target)
+        if con.execute("INSERT OR IGNORE INTO mv_media VALUES (?,?,?,?)", (owner,key,mime,b"")).rowcount:
+            con.execute("INSERT INTO mv_media_files VALUES (?,?,?)", (owner,key,name))
         return key
+
+    def media_file(self, name):
+        path = self.root / "media" / name
+        if path.parent != self.root / "media" or not path.is_file():
+            raise KeyError("缺失资产：找不到此版本的素材")
+        return path
+
+    def prune_media(self):
+        """Remove song files no media row refers to any more (after records or versions are deleted)."""
+        folder = self.root / "media"
+        if not folder.is_dir():
+            return
+        with self.connect() as con:
+            con.execute("BEGIN IMMEDIATE")
+            used = {row[0] for row in con.execute("SELECT path FROM mv_media_files")}
+            for path in folder.iterdir():
+                if path.name not in used:
+                    try:
+                        path.unlink()
+                    except OSError:
+                        pass  # Still open by a download; the next deletion tries again.
 
     def enqueue(self, kind, request, retry_of=None, *, frame_images=()):
         with self.connect() as con:

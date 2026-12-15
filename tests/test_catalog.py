@@ -25,6 +25,33 @@ class CatalogTests(unittest.TestCase):
         self.data=stream.getvalue()
         self.body={"name":"测试场景","data":"data:image/png;base64,"+base64.b64encode(self.data).decode()}
 
+    def test_song_is_a_file_served_in_ranges_and_pruned_with_its_record(self):
+        from videoreplicator.mv_records import delete_record
+        song=bytes(range(256))*40
+        with self.store.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("INSERT INTO mv_records VALUES ('mv_song','歌','t',1)")
+            key=self.store.save_mv_media(db,"mv_song","audio/mpeg",song,"歌.mp3")
+            row=db.execute("SELECT content,path FROM mv_media JOIN mv_media_files USING(record_id,digest)").fetchone()
+        self.assertEqual((row["content"],row["path"]),(b"",key+".mp3"))
+        url="/api/mv/records/mv_song/media/"+key
+        whole=self.client.get(url)
+        self.assertEqual(whole.content,song)
+        part=self.client.get(url,headers={"Range":"bytes=100-199"})
+        self.assertEqual((part.status_code,part.content),(206,song[100:200]))
+        self.assertEqual(self.client.get(url,headers={"If-None-Match":f'"{key}"'}).status_code,304)
+        delete_record(self.store,"mv_song")
+        self.assertFalse((self.store.root/"media"/(key+".mp3")).exists())
+
+    def test_song_stored_in_the_database_still_plays_in_ranges(self):
+        song=bytes(range(256))*4
+        with self.store.connect() as db:
+            db.execute("INSERT INTO mv_records VALUES ('mv_old','旧歌','t',1)")
+            db.execute("INSERT INTO mv_media(record_id,digest,mime,content) VALUES ('mv_old','d','audio/mpeg',?)",(song,))
+        part=self.client.get("/api/mv/records/mv_old/media/d",headers={"Range":"bytes=-10"})
+        self.assertEqual((part.status_code,part.content,part.headers["content-range"]),(206,song[-10:],"bytes 1014-1023/1024"))
+        self.assertEqual(self.client.get("/api/mv/records/mv_old/media/d").content,song)
+
     def test_legacy_dedup_delete_and_no_resurrection(self):
         store=self.store
         parent=store.save("analysis",{})
@@ -35,7 +62,7 @@ class CatalogTests(unittest.TestCase):
         digest=hashlib.sha256(self.data).hexdigest()
         with store.connect() as db:
             db.execute("INSERT INTO mv_records VALUES ('mv_test','测试 MV','t',1)")
-            db.execute("INSERT INTO mv_media VALUES ('mv_test',?,'image/png',?)",(digest,self.data))
+            db.execute("INSERT INTO mv_media(record_id,digest,mime,content) VALUES ('mv_test',?,'image/png',?)",(digest,self.data))
             ref={"url":"/api/mv/records/mv_test/media/"+digest,"name":"主角"}
             db.execute("INSERT INTO mv_versions VALUES ('mv_test',1,'t',?)",(json.dumps({"images":[ref]}),))
         page=self.client.get("/api/catalog").json()
@@ -68,7 +95,7 @@ class CatalogTests(unittest.TestCase):
             for owner in ("first", "second"):
                 db.execute("INSERT INTO mv_records VALUES (?,?, 't',1)", (owner, owner))
                 db.execute("INSERT INTO mv_versions VALUES (?,1,'t','{}')", (owner,))
-                db.execute("INSERT INTO mv_media VALUES (?,?,'image/png',?)", (owner, digest, self.data))
+                db.execute("INSERT INTO mv_media(record_id,digest,mime,content) VALUES (?,?,'image/png',?)", (owner, digest, self.data))
             queries = []
             db.set_trace_callback(queries.append)
             problems = []

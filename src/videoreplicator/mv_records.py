@@ -472,6 +472,7 @@ def delete_record(store, record_id, *, version=None, delete_if_last=False):
                     NOT IN (SELECT url FROM used)""", (record_id, record_id, record_id))
         elif not con.execute("DELETE FROM mv_records WHERE id=?", (record_id,)).rowcount:
             raise KeyError("找不到 MV 制作记录")
+    store.prune_media()
     pending = False
     for folder in folders:
         if folder.is_dir():
@@ -493,12 +494,30 @@ def delete_record(store, record_id, *, version=None, delete_if_last=False):
     return {"deleted": True, "next_version": next_version, "cleanup_pending": pending}
 
 
+def media_source(store, record_id, digest, *, load=True):
+    """(mime, file path or None, bytes or None): songs saved since the media/ folder are files.
+    With load=False a stored item is only looked up, so a revalidation costs no read or hash."""
+    with store.connect() as con:
+        row = con.execute("""SELECT m.mime, f.path FROM mv_media m LEFT JOIN mv_media_files f
+            USING(record_id, digest) WHERE m.record_id=? AND m.digest=?""", (record_id, digest)).fetchone()
+    if not row:
+        raise KeyError("缺失资产：找不到此版本的素材")
+    if row["path"]:
+        return row["mime"], store.media_file(row["path"]), None
+    if not load:
+        return row["mime"], None, None
+    mime, content = get_media(store, record_id, digest)
+    return mime, None, content
+
+
 def get_media(store, record_id, digest):
     with store.connect() as con:
-        row = con.execute("SELECT mime, content FROM mv_media WHERE record_id=? AND digest=?",
-                          (record_id, digest)).fetchone()
+        row = con.execute("""SELECT m.mime, m.content, f.path FROM mv_media m LEFT JOIN mv_media_files f
+            USING(record_id, digest) WHERE m.record_id=? AND m.digest=?""", (record_id, digest)).fetchone()
         if not row:
             raise KeyError("缺失资产：找不到此版本的素材")
+        if row["path"]:
+            return row["mime"], store.media_file(row["path"]).read_bytes()
         expected = digest
         if row["mime"].startswith("image/") and hasattr(store,"catalog"):
             key=f"/api/mv/records/{record_id}/media/{digest}"

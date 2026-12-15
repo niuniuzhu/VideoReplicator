@@ -8793,6 +8793,10 @@
       "CREATE TABLE mv_media (\n                    record_id TEXT NOT NULL REFERENCES mv_records(id) ON DELETE CASCADE,\n                    digest TEXT NOT NULL, mime TEXT NOT NULL, content BLOB NOT NULL,\n                    PRIMARY KEY(record_id, digest)\n                )"
     ],
     [
+      "mv_media_files",
+      "CREATE TABLE mv_media_files (\n                    record_id TEXT NOT NULL, digest TEXT NOT NULL, path TEXT NOT NULL,\n                    PRIMARY KEY(record_id, digest),\n                    FOREIGN KEY(record_id, digest) REFERENCES mv_media(record_id, digest) ON DELETE CASCADE\n                )"
+    ],
+    [
       "mv_operations",
       "CREATE TABLE mv_operations (\n                    record_id TEXT NOT NULL REFERENCES mv_records(id) ON DELETE CASCADE,\n                    scope TEXT NOT NULL, trace TEXT NOT NULL, status TEXT NOT NULL,\n                    result TEXT, error TEXT, PRIMARY KEY(record_id, scope)\n                )"
     ],

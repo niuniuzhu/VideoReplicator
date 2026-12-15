@@ -396,9 +396,38 @@ def register_mv_routes(app, config, service, submission_lock):
         return mv_records_store.delete_record(service.store, record_id)
 
     @app.get("/api/mv/records/{record_id}/media/{digest}", tags=["MV 制作"])
-    def mv_media(record_id: str, digest: str):
-        mime, content = mv_records_store.get_media(service.store, record_id, digest)
-        return Response(content, media_type=mime,headers={"Cache-Control":"no-store"})
+    def mv_media(record_id: str, digest: str, request: Request):
+        """A media URL names its content, so the browser keeps it and only asks whether it still exists.
+        Songs are served with Range, so seeking does not download the whole track again."""
+        mime, path, _ = mv_records_store.media_source(service.store, record_id, digest, load=False)
+        headers = {"Cache-Control": "private, no-cache", "ETag": f'"{digest}"'}
+        if request.headers.get("if-none-match") == headers["ETag"]:
+            return Response(status_code=304, headers=headers)
+        if path:
+            return FileResponse(path, media_type=mime, headers=headers)
+        _, _, content = mv_records_store.media_source(service.store, record_id, digest)
+        return byte_range(content, mime, headers, request.headers.get("range"))
+
+
+def byte_range(content, mime, headers, header):
+    """One "bytes=a-b" range of in-memory content (songs stored before media/ files); else all of it."""
+    headers = {**headers, "Accept-Ranges": "bytes"}
+    size = len(content)
+    unit, _, spec = (header or "").partition("=")
+    if unit.strip() != "bytes" or "," in spec or "-" not in spec:
+        return Response(content, media_type=mime, headers=headers)
+    first, _, last = (part.strip() for part in spec.partition("-"))
+    try:
+        if first:
+            start, end = int(first), min(int(last) if last else size - 1, size - 1)
+        else:
+            start, end = max(size - int(last), 0), size - 1
+    except ValueError:
+        return Response(content, media_type=mime, headers=headers)
+    if start > end or start >= size:
+        return Response(status_code=416, headers={**headers, "Content-Range": f"bytes */{size}"})
+    return Response(content[start:end + 1], status_code=206, media_type=mime,
+                    headers={**headers, "Content-Range": f"bytes {start}-{end}/{size}"})
 
 
 def register_docs(app):
