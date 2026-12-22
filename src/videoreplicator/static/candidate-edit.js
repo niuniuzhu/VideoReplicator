@@ -72,7 +72,8 @@ function drawEditPreview() {
     ctx.fillStyle = "rgba(0,0,0,0.38)";
     ctx.beginPath(); ctx.rect(0, 0, w, h); ctx.rect(...box); ctx.fill("evenodd");
     ctx.strokeStyle = "white"; ctx.strokeRect(...box);
-    ctx.strokeStyle = "#253340"; ctx.setLineDash([6, 6]); ctx.strokeRect(...box);
+    const accent = getComputedStyle(document.documentElement).getPropertyValue("--brand-fill").trim() || "#f2a23a";
+    ctx.strokeStyle = accent; ctx.setLineDash([6, 6]); ctx.strokeRect(...box);
   }
   const [cx, cy] = editing.cursor;
   ctx.setLineDash([]); ctx.strokeStyle = "white"; ctx.shadowColor = "black"; ctx.shadowBlur = 3;

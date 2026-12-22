@@ -141,8 +141,15 @@
       <section id="library-view">
         <div class="page-head library-heading">
           <h1>视频库</h1>
-          <span class="page-count"><span id="video-count">0</span> 个视频</span>
+          <span class="page-count"><span id="video-count">0</span> 个视频 · 按添加时间排序</span>
           <div class="page-actions">
+            <div class="tab-strip segmented" role="group" aria-label="视频展示方式">
+              <button id="view-list" aria-label="行列表模式" title="行列表模式" aria-pressed="true">
+                <svg aria-hidden="true"><use href="#i-list" /></svg></button
+              ><button id="view-grid" aria-label="卡片模式" title="卡片模式" aria-pressed="false">
+                <svg aria-hidden="true"><use href="#i-grid" /></svg>
+              </button>
+            </div>
             <button id="refresh" class="icon-button" aria-label="刷新视频库" title="刷新视频库">
               <svg aria-hidden="true"><use href="#i-refresh" /></svg>
             </button>
@@ -195,22 +202,7 @@
           </form>
           <div id="import-progress" class="progress-box" role="status" hidden></div>
         </section>
-        <section class="library-section" aria-labelledby="library-title">
-          <div class="section-heading">
-            <div>
-              <h2 id="library-title">我的视频</h2>
-              <p class="muted">按添加时间排序</p>
-            </div>
-            <div class="toolbar">
-              <div class="tab-strip segmented" role="group" aria-label="视频展示方式">
-                <button id="view-list" aria-label="行列表模式" title="行列表模式" aria-pressed="true">
-                  <svg aria-hidden="true"><use href="#i-list" /></svg></button
-                ><button id="view-grid" aria-label="卡片模式" title="卡片模式" aria-pressed="false">
-                  <svg aria-hidden="true"><use href="#i-grid" /></svg>
-                </button>
-              </div>
-            </div>
-          </div>
+        <section class="library-section" aria-label="视频列表">
           <form id="library-filter" class="library-filters filter-bar">
             <label>视频名称<input type="search" id="library-query" placeholder="搜索文件名" /></label>
             <label>分析状态<select id="library-status"><option value="">全部</option><option value="not_started">待分析</option><option value="queued">排队中</option><option value="running">进行中</option><option value="failed">失败</option><option value="interrupted">已中断</option><option value="succeeded">已完成</option></select></label>
@@ -218,7 +210,7 @@
           </form>
           <div id="library-error" class="state-message is-error" hidden><span role="status"></span> <button type="button" class="secondary" id="retry-library">重试</button></div>
           <div id="videos">
-            <div class="empty"><h3>正在读取视频库…</h3></div>
+            <div class="call-skeleton" aria-hidden="true"><span></span><span></span><span></span></div>
           </div>
           <div class="pagination">
             <span id="page-info" class="muted"></span>
@@ -307,7 +299,8 @@
         </section>
         <section id="storyboard-panel" hidden aria-label="改写故事">
           <div id="rewrite-unavailable" class="empty">
-            <h2>先选择已完成的分析轮次</h2>
+            <svg aria-hidden="true"><use href="#i-doc" /></svg>
+            <h3>先选择已完成的分析轮次</h3>
             <p>点上方「展开预览与轮次」，切换到分析成功的一轮，即可改写故事。</p>
           </div>
           <div id="rewrite-workspace" hidden>
@@ -511,7 +504,7 @@
           <label class="call-polls-toggle"><input type="checkbox" id="call-expand-polls" /> 展开重复轮询</label>
           <details id="call-advanced"><summary>按 ID 筛选</summary><div>          <label>关联范围 <select id="call-scope"><option value="job_id">任务或跟踪</option><option value="round_id">分析轮次</option><option value="mv_record_id">MV 制作记录</option></select></label>
           <label>关联 ID <input id="call-owner" aria-describedby="call-owner-error" name="owner" autocomplete="off" spellcheck="false" placeholder="留空查看全部" /></label>
-          <span id="call-owner-error" hidden>请检查关联 ID。<button class="text-button" type="button" id="clear-owner">清除 ID</button></span>
+          <span id="call-owner-error" class="error" role="alert" hidden>请检查关联 ID。<button class="text-button" type="button" id="clear-owner">清除 ID</button></span>
 </div></details>
         </form>
         <div id="calls-feedback" class="state-message" role="status" hidden></div>
@@ -577,17 +570,17 @@
       <section id="sequence-controls" hidden aria-label="连看范围">
         <div class="sequence-nav">
           <div class="sequence-position">
-            <button id="sequence-prev" class="secondary" aria-label="上一镜">‹</button>
+            <button id="sequence-prev" class="secondary" aria-label="上一镜"><svg aria-hidden="true"><use href="#i-prev" /></svg></button>
             <span id="sequence-status" role="status"></span>
-            <button id="sequence-next" class="secondary" aria-label="下一镜">›</button>
+            <button id="sequence-next" class="secondary" aria-label="下一镜"><svg aria-hidden="true"><use href="#i-next" /></svg></button>
           </div>
           <span id="sequence-range-slot"><label>播至 <select id="sequence-end"></select></label></span>
           <button id="sequence-options" class="secondary" aria-haspopup="dialog">预览接点…</button>
         </div>
         <div class="sequence-filmstrip">
-          <button id="sequence-page-prev" class="icon-button" aria-label="向前翻页">‹</button>
+          <button id="sequence-page-prev" class="icon-button" aria-label="向前翻页"><svg aria-hidden="true"><use href="#i-prev" /></svg></button>
           <div id="sequence-strip" role="group" aria-label="跳到分镜播放"></div>
-          <button id="sequence-page-next" class="icon-button" aria-label="向后翻页">›</button>
+          <button id="sequence-page-next" class="icon-button" aria-label="向后翻页"><svg aria-hidden="true"><use href="#i-next" /></svg></button>
         </div>
         <span class="muted" id="sequence-limit"></span>
         <button id="sequence-replay" class="secondary" hidden>重播</button>

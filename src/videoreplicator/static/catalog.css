@@ -1,19 +1,43 @@
 .catalog-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(11rem, 100%), 1fr));
-  gap: var(--space-3);
+  grid-template-columns: repeat(auto-fill, minmax(min(12rem, 100%), 1fr));
+  gap: var(--card-gap);
+}
+.catalog-grid[aria-busy="true"] {
+  opacity: 0.6;
+  transition: opacity var(--motion) var(--ease-out);
+}
+.catalog-grid > .empty {
+  grid-column: 1 / -1;
+}
+.catalog-skeleton {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(12rem, 100%), 1fr));
+  gap: var(--card-gap);
+}
+.catalog-skeleton span {
+  aspect-ratio: 16 / 11;
+  border-radius: var(--radius);
+  background: linear-gradient(90deg, var(--surface-subtle) 25%, var(--hover-bg) 50%, var(--surface-subtle) 75%) 0 0 / 200% 100%;
+  animation: call-skeleton 1.4s ease-in-out infinite;
 }
 .catalog-grid button {
   min-width: 0;
   display: grid;
+  align-content: start;
   text-align: start;
-  gap: var(--space-2);
-  padding: var(--space-2);
+  gap: 0;
+  padding: 0;
+  overflow: hidden;
   background: var(--card);
   color: var(--ink);
   border: 1px solid var(--line);
   border-radius: var(--radius);
   overflow-wrap: anywhere;
+}
+.catalog-grid button:hover:not(:disabled) {
+  border-color: var(--control-line);
 }
 .catalog-grid button[aria-pressed="true"] {
   outline: 2px solid var(--brand);
@@ -22,11 +46,31 @@
 .catalog-grid img,
 .catalog-grid .catalog-missing {
   width: 100%;
-  height: 8rem;
+  height: auto;
+  aspect-ratio: 16 / 9;
   object-fit: contain;
-  background: var(--surface-subtle);
+  background: var(--media-bg);
 }
-.catalog-grid small,
+.catalog-grid .catalog-missing {
+  background: var(--surface-subtle);
+  display: grid;
+  place-items: center;
+  font-size: var(--text-small);
+}
+.catalog-grid strong {
+  padding: var(--space-2) var(--space-3) 0;
+  font-size: var(--text-label);
+  font-weight: 600;
+}
+.catalog-grid small {
+  padding: 2px var(--space-3) var(--space-2);
+  font-size: var(--text-small);
+  color: var(--faint);
+}
+.catalog-grid small span {
+  display: block;
+  font-variant-numeric: tabular-nums;
+}
 .catalog-missing {
   color: var(--muted);
 }
@@ -58,8 +102,11 @@
   color: var(--muted);
 }
 .catalog-filters .catalog-shooting input {
-  width: auto;
+  width: 1rem;
+  height: 1rem;
+  min-height: 0;
   margin: 0;
+  accent-color: var(--brand);
 }
 .catalog-pages,
 .catalog-submit {
@@ -79,13 +126,44 @@
   max-width: 100%;
   max-height: 48vh;
   margin: auto;
+  border-radius: var(--radius-control);
+  background: var(--media-bg);
+}
+.catalog-meta {
+  color: var(--muted);
+  font-size: var(--text-small);
+  font-variant-numeric: tabular-nums;
+}
+.catalog-prompt {
+  max-inline-size: 65ch;
+  margin: var(--space-2) 0 0;
+  padding: var(--space-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: var(--bg);
+  font: var(--text-label)/var(--line-prose) var(--font-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.catalog-locations {
+  margin: var(--space-2) 0 0;
+  padding-inline-start: 1.25rem;
+  max-inline-size: 65ch;
+  display: grid;
+  gap: var(--space-1);
+  font-size: var(--text-label);
+  line-height: var(--line-ui);
 }
 .catalog-submit {
   position: sticky;
-  bottom: 0;
+  bottom: calc(-1 * var(--space-4));
   justify-content: space-between;
-  background: var(--card);
-  border-top: 1px solid var(--line);
+  margin: var(--space-3) calc(-1 * var(--space-4)) calc(-1 * var(--space-4));
+  padding: var(--space-3) var(--space-4);
+  background: var(--glass-elevated-bg);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
+  border-top: 1px solid var(--glass-border);
 }
 .catalog-content form,
 .catalog-actions {
@@ -128,7 +206,7 @@
     display: flex;
     flex-direction: row;
     align-items: center;
-    margin: 0;
+    margin: var(--space-3) calc(-1 * var(--space-4)) calc(-1 * var(--space-4));
     min-height: var(--target);
   }
 }
@@ -154,3 +232,13 @@
 [data-thumb-size="s"] .catalog-grid small,
 #catalog-view [data-thumb-size="s"] .catalog-grid small { display:none }
 @media (width <= 54rem) { .catalog-size { display:none } }
+/* Outlined beside ordinary actions; the confirm dialog keeps the solid red button. */
+.catalog-actions .destructive {
+  margin-inline-start: auto;
+  border-color: color-mix(in srgb, var(--danger) 50%, var(--control-line));
+  background: transparent;
+  color: var(--danger);
+}
+.catalog-actions .destructive:hover:not(:disabled) {
+  background: var(--danger-bg);
+}

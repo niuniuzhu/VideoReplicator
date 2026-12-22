@@ -48,6 +48,8 @@ function bindPromptEditing(card, board, index, {review, select, clipPath, tasks,
   const prompt = review.querySelector("[data-run-prompt]");
   const promptEditor = review.querySelector("[data-prompt-editor]");
   const rewrite = review.querySelector("[data-rewrite]");
+  const rewriteLabel = review.querySelector("[data-rewrite-label]");
+  const waitNote = review.querySelector("[data-rewrite-wait]");
   const draft = review.querySelector("[data-draft]");
   const editorStatus = review.querySelector("[data-editor-status]");
   const requirements = review.querySelector("[data-requirements]");
@@ -56,13 +58,18 @@ function bindPromptEditing(card, board, index, {review, select, clipPath, tasks,
     review, select, clipPath, tasks, promptDraft, picker, references, versions, history, syncEditor
   });
   function syncEditor() {
-    const {task, busy} = session.sync();
+    const {task, busy, mode} = session.sync();
     const locked = busy || references.reading;
     const stale = versions.expectedEdit !== (clip.edit_number || 0);
     review.querySelector("[data-frames]").inert = busy;
     rewrite.disabled = locked || stale || picker.reading;
-    rewrite.textContent = busy ? "正在改写…" : "改写";
-    review.querySelector("[data-rewrite-wait]").hidden = !busy;
+    rewrite.toggleAttribute("aria-busy", busy);
+    const labelText = busy ? (mode === "regenerate" ? "正在生成…" : "正在改写…")
+      : (mode === "regenerate" ? "重新生成提示词" : "按要求改写");
+    if (rewriteLabel) rewriteLabel.textContent = labelText;
+    else rewrite.textContent = labelText;
+    waitNote.textContent = mode === "regenerate" ? "正在重新生成提示词，完成后可查看草稿。" : "正在改写提示词，完成后可查看草稿。";
+    waitNote.hidden = !busy;
     editorStatus.hidden = busy;
     prompt.readOnly = requirements.readOnly = busy;
     source.disabled = draft.disabled = locked;
@@ -72,8 +79,12 @@ function bindPromptEditing(card, board, index, {review, select, clipPath, tasks,
     dismiss.textContent = busy ? "关闭" : review.dataset.discardArmed ? "放弃修改" : "取消";
     draft.hidden = !task?.result?.prompt;
     if (stale) {
+      editorStatus.dataset.tone = "warn";
       editorStatus.textContent = "本镜内容已在其他位置更新，请重新打开后再编辑。";
-    } else if (task?.error) editorStatus.textContent = task.error;
+    } else if (task?.error) {
+      editorStatus.dataset.tone = "error";
+      editorStatus.textContent = task.error;
+    }
     return busy;
   }
   review.addEventListener("close",() => { if (!review.open && tasks.refreshEditor === syncEditor) tasks.refreshEditor = null; });
@@ -82,6 +93,7 @@ function bindPromptEditing(card, board, index, {review, select, clipPath, tasks,
     requirements.value = "";
     history.reset();
     promptEditor.open = true;
+    editorStatus.dataset.tone = "";
     editorStatus.textContent = "";
     syncEditor();
   }
@@ -164,6 +176,7 @@ function bindGenerationSubmit(card, review, clip, {clipPath, references, picker,
       status.setAttribute("role", "status");
       const modalStatus = review.querySelector("[data-editor-status]");
       modalStatus.hidden = false;
+      modalStatus.dataset.tone = submitted ? "warn" : "error";
       const message = submitted ? "任务已提交，刷新状态失败。" : savedDefaults ? "本镜修改已保存，生成提交未确认。请检查任务状态后重试。" : "提交失败：";
       modalStatus.textContent = message + error.message;
       status.textContent = submitted || savedDefaults ? modalStatus.textContent : error.message;
@@ -191,6 +204,7 @@ export function bindClipEditor(card, board, index, {path, refresh, updatePrompt}
     edited = true;
     if (!review.dataset.discardArmed) return;
     delete review.dataset.discardArmed;
+    editorStatus.dataset.tone = "";
     editorStatus.textContent = "";
     editing.syncEditor();
   };
@@ -204,11 +218,14 @@ export function bindClipEditor(card, board, index, {path, refresh, updatePrompt}
     if (!edited || busy || review.dataset.discardArmed || card.dataset.submitting === "true") { review.close(); return; }
     review.dataset.discardArmed = "true";
     editorStatus.hidden = false;
+    editorStatus.dataset.tone = "warn";
     editorStatus.textContent = "本次修改尚未提交。关闭后提示词会存为草稿，模型、画面比例、首尾帧等设置不会保留。再点一次「放弃修改」或按 Esc 关闭。";
     editing.syncEditor();
     dismiss.focus();
   }
   dismiss.onclick = requestClose;
+  const closeButton = review.querySelector("[data-close-dialog]");
+  if (closeButton) closeButton.onclick = requestClose;
   review.addEventListener("cancel", event => {
     if (!edited || review.dataset.discardArmed || editing.syncEditor()) return;
     event.preventDefault();
@@ -236,7 +253,15 @@ export function bindClipEditor(card, board, index, {path, refresh, updatePrompt}
   function openEditor(trigger) {
     if (review.open || trigger.disabled || card.inert) return;
     const hasVideo = select.options.length > 0;
-    review.querySelector("h3").textContent = hasVideo ? "生成" + heading + " 的新版本" : "生成" + heading + " 的视频";
+    const dialogTitle = review.querySelector("h3");
+    dialogTitle.textContent = hasVideo ? "生成" + heading + " 的新版本" : "生成" + heading + " 的视频";
+    if (clip.plan?.entry) {
+      const badge = document.createElement("span");
+      badge.className = "mv-entry-badge";
+      badge.dataset.entry = clip.plan.entry;
+      badge.textContent = clip.plan.entry;
+      dialogTitle.append(" ", badge);
+    }
     confirmVersion.textContent = hasVideo ? "生成新版本" : "确认生成";
     editing.prepare(trigger === openDraft);
     edited = trigger === openDraft && edited;

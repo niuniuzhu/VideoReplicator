@@ -73,24 +73,17 @@ export function bindEditorReferences(review, board, clip, {onChange, syncEditor}
   const addPhoto = photos.querySelector(".mv-add-photo");
   const addMore = photos.querySelector(".mv-add-photo-more");
   const addFile = photos.querySelector("[data-add-reference-file]");
-  function showReviewPhotos(open) {
+  function showReviewPhotos() {
     const remaining = gallery.querySelectorAll(".mv-photo:not([hidden])").length;
-    open = open && remaining > 0;
-    photoGroup.classList.toggle("expanded", open);
+    photoGroup.classList.add("expanded");
     photoGroup.classList.toggle("populated", remaining > 0);
-    photoStack.hidden = open || !remaining;
-    photoStack.setAttribute("aria-expanded", String(open));
-    gallery.inert = !open;
+    photoStack.hidden = true;
+    gallery.inert = false;
     const canAdd = !fixedImages && remaining < 9;
     addPhoto.hidden = !canAdd;
-    addPhoto.inert = !open && remaining > 0;
-    addMore.hidden = open || !remaining || !canAdd;
-    photoGroup.style.setProperty("--cols", remaining + Number(canAdd));
-    addPhoto.style.setProperty("--col", remaining);
-    const available = Math.max(0, photos.clientWidth - photoGroup.parentElement.offsetWidth);
-    photoGroup.style.setProperty("--available-step", available / Math.max(1, remaining + Number(canAdd) - 1) + "px");
+    addPhoto.inert = !canAdd;
+    addMore.hidden = true;
   }
-  bindPhotoStack(photoGroup,gallery,photoStack,photos.querySelector(".mv-close-images"),showReviewPhotos);
   function updateReferenceSelection(locked) {
     if (!referencePhotos) return;
     for (const control of gallery.querySelectorAll(".mv-photo-change, .mv-photo-remove, input")) control.disabled = locked;
@@ -109,7 +102,7 @@ export function bindEditorReferences(review, board, clip, {onChange, syncEditor}
         remove.title = remaining <= 1 ? "至少保留一张普通参考图" : remove.ariaLabel;
       }
     }
-    showReviewPhotos(photoGroup.classList.contains("expanded"));
+    showReviewPhotos();
   }
   async function readPhotos(files, apply) {
     if (!files.length || readingPhotos) return;
@@ -121,9 +114,13 @@ export function bindEditorReferences(review, board, clip, {onChange, syncEditor}
       if (referencePhotos !== active || !review.open || !review.isConnected) return;
       apply(selected);
       onChange();
+      editorStatus.dataset.tone = "";
       editorStatus.textContent = "";
     } catch (error) {
-      if (referencePhotos === active && review.open) editorStatus.textContent = error.message;
+      if (referencePhotos === active && review.open) {
+        editorStatus.dataset.tone = "error";
+        editorStatus.textContent = error.message;
+      }
     } finally {
       readingPhotos = false;
       syncEditor();
@@ -134,6 +131,7 @@ export function bindEditorReferences(review, board, clip, {onChange, syncEditor}
     const files = [...addFile.files];
     addFile.value = "";
     if (files.length > 9 - referencePhotos.length + excluded.size) {
+      editorStatus.dataset.tone = "error";
       editorStatus.textContent = "最多可添加 9 张参考图。";
       return;
     }
@@ -141,12 +139,13 @@ export function bindEditorReferences(review, board, clip, {onChange, syncEditor}
   };
   const libraryButton = document.createElement("button");
   libraryButton.type = "button";
-  libraryButton.className = "secondary";
+  libraryButton.className = "text-button mv-library-pick";
   libraryButton.textContent = "从资产库选";
-  if (!fixedImages) photos.after(libraryButton);
+  const toolsSlot = photos.querySelector("[data-reference-tools]");
+  if (!fixedImages) (toolsSlot || photos).append(libraryButton);
   libraryButton.onclick = () => {
     const remaining = 9 - referencePhotos.length + excluded.size;
-    if (!remaining) { editorStatus.textContent = "最多可使用 9 张参考图"; return; }
+    if (!remaining) { editorStatus.dataset.tone = "error"; editorStatus.textContent = "最多可使用 9 张参考图"; return; }
     void AssetLibrary.pick("选择本镜参考图",items => {
       appendSelected(items.map(a=>({name:a.name,url:"/api/catalog/"+a.id+"/image"})));
       onChange();
@@ -165,7 +164,7 @@ export function bindEditorReferences(review, board, clip, {onChange, syncEditor}
       if (existing) existing.replaceWith(added);
       else gallery.append(added);
     }
-    showReviewPhotos(true);
+    showReviewPhotos();
     added.querySelector(".mv-image-zoom").focus();
   }
   function defaultPhotos() {
@@ -188,7 +187,8 @@ export function bindEditorReferences(review, board, clip, {onChange, syncEditor}
       event.preventDefault();
       const large = document.createElement("dialog");
       large.className = "mv-frame-dialog";
-      large.innerHTML = '<form method="dialog" class="dialog-heading"><span></span><button class="icon-button" title="关闭" aria-label="关闭"><svg aria-hidden="true"><use href="#i-close"/></svg></button></form>';
+      large.innerHTML = '<form method="dialog" class="dialog-heading"><h2></h2><button class="icon-button" title="关闭" aria-label="关闭"><svg aria-hidden="true"><use href="#i-close"/></svg></button></form>';
+      large.querySelector("h2").textContent = "图 " + slot + (thumb.alt ? " · " + thumb.alt : "");
       const img = thumb.cloneNode(); img.className = "mv-picture-preview";
       large.append(img); document.body.append(large);
       large.onclose = () => large.remove();
@@ -257,10 +257,11 @@ export function bindEditorReferences(review, board, clip, {onChange, syncEditor}
     const missing = slots.filter(slot => slot < 1 || slot > referencePhotos.length);
     if (!removed.length && !missing.length) return true;
     const labels = (removed.length ? removed : missing).map(slot => "<Picture " + slot + ">").join("、");
+    editorStatus.dataset.tone = "error";
     editorStatus.textContent = removed.length ? "提示词仍引用已移除的参考图：" + labels + "。请重新添加图片，或修改提示词中的图号。" :
       "提示词引用了尚未添加的参考图：" + labels + "。请添加参考图或修改提示词。";
     editorStatus.dataset.referenceError = "true";
-    showReviewPhotos(false);
+    showReviewPhotos();
     review.querySelector("[data-prompt-editor]").open = true;
     prompt.focus();
     return false;
@@ -270,7 +271,7 @@ export function bindEditorReferences(review, board, clip, {onChange, syncEditor}
     excluded = new Set(inputs.excluded_images || []);
     replacements = {};
     gallery.replaceChildren(...referencePhotos.map((image,i) => createReviewPhoto(image, i+1)));
-    showReviewPhotos(false);
+    showReviewPhotos();
   }
   return {reset, defaultPhotos, checkReferences, updateReferenceSelection, requestInputs,
     get reading() { return readingPhotos; },

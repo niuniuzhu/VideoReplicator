@@ -98,7 +98,7 @@ import {action, callsHref, notice, shell, state} from "./app.js";
   drawer.innerHTML = `<header><h2 id="activity-title">任务队列</h2><span class="activity-badges"></span>
       <button type="button" class="icon-button" data-close aria-label="关闭任务队列" title="关闭"><svg aria-hidden="true"><use href="#i-close"/></svg></button></header>
     <div class="activity-body"></div>
-    <footer><span class="muted">显示进行中的任务和最近 24 小时未解决的失败</span><a href="#calls">全部调用记录 ›</a></footer>`;
+    <footer><span class="muted">显示进行中的任务和最近 24 小时未解决的失败</span><a href="#calls">全部调用记录<svg aria-hidden="true"><use href="#i-next"/></svg></a></footer>`;
   document.body.append(drawer);
 
   const KINDS = {video_generation: "视频生成", analyze: "视频分析", import: "导入视频", asset: "资产生图",
@@ -177,7 +177,7 @@ import {action, callsHref, notice, shell, state} from "./app.js";
     replaceMarkup(drawer.querySelector(".activity-body"),
       (active.length ? `<section><h3>进行中</h3>${active.map(row).join("")}</section>` : "") +
       (failed.length ? `<section><h3>需要处理</h3>${failed.map(row).join("")}</section>` : "") +
-      (!active.length && !failed.length ? '<p class="activity-empty">没有进行中或失败的任务。</p>' : ""));
+      (!active.length && !failed.length ? '<div class="activity-empty"><svg aria-hidden="true"><use href="#i-check"/></svg><span>没有进行中或失败的任务</span></div>' : ""));
   }
   async function refresh() {
     clearTimeout(timer);

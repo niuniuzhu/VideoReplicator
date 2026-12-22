@@ -1026,6 +1026,45 @@ class ProjectListeningTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "硬切时点"):
                     generate_from_brief(config, request, brief, Path(tmp), listening_text="听感")
 
+    def test_regenerate_one_clip_uses_initial_writer_prompt(self):
+        from videoreplicator.config import Config
+        from videoreplicator.mv import WrittenShot, rewrite_one_clip
+        from videoreplicator.web import ClipRewrite
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Config(initialize(Path(tmp) / "config.toml"))
+            board = {
+                "strategy": "planned",
+                "script_version": 1,
+                "instruction": "旧指令",
+                "requirements": "保持自然光",
+                "listening": "听感记录",
+                "sections": [{"start": 0, "end": 6, "title": "主歌", "narrative": "窗边弹唱"}],
+                "song": {"url": "/api/mv/records/mv2_test/media/song"},
+                "images": [{"name": "歌手", "url": "/api/mv/records/mv2_test/media/img1"}],
+                "clips": [{
+                    "start": 0, "end": 6, "picture": 1, "edit_number": 0,
+                    "prompt": "<Picture 1> 旧提示词",
+                    "plan": {"entry": "开场", "opening": "窗边中景", "ending": "近景", "action": "弹唱",
+                             "continuity": "自然光", "cues": [], "singing": [{"singer": "主唱", "start": 1, "end": 5}]},
+                }],
+            }
+            body = ClipRewrite(expected=0, regenerate=True)
+            with patch.object(config, "model", return_value={"model": "fixture"}), patch(
+                    "videoreplicator.mv.get_media", return_value=("image/png", b"png")), patch(
+                    "videoreplicator.mv.model_image_uri", return_value="data:image/png;base64,abc"), patch(
+                    "videoreplicator.mv.ModelClient") as model:
+                model.return_value.chat_result.return_value = WrittenShot(number=1, prompt="### 1\n<Picture 1> 窗边重新构图弹唱")
+                result = rewrite_one_clip(config, None, "mv2_missing", board, 0, body, Path(tmp))
+                self.assertEqual(model.call_args.kwargs["settings"]["system_prompt"], config.prompts["mv-h3-prompt"])
+                call = model.return_value.chat_result.call_args
+                self.assertEqual(call.args[0], "mv-h3-prompt")
+                brief = json.loads(call.args[1][0]["text"])
+                self.assertEqual(brief["number"], 1)
+                self.assertNotIn("current_prompt", brief)
+                self.assertEqual(brief["music_listening"], "听感记录")
+                self.assertEqual(brief["script"]["sections"], board["sections"])
+                self.assertEqual(result, "<Picture 1> 窗边重新构图弹唱\n画内演唱（镜内时间）：1–5 秒由主唱演唱。只在指定时段由对应人物同步口型。")
+
     def test_vocal_revision_updates_only_the_saved_schedule(self):
         from videoreplicator.mv import SingingInterval
         from videoreplicator.mv_clip import vocal_footer, sync_vocal_revision

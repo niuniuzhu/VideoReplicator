@@ -15,7 +15,7 @@
   --control-line: #3a3a42;
   --ink: #ececef;
   --muted: #b1b1b9;
-  --faint: #8c8c96;
+  --faint: #9696a1;
 
   /* Accent: amber for primary actions, selection and playheads */
   --brand: #f6b357;          /* accent as text / outline */
@@ -31,8 +31,10 @@
   /* Status — always paired with text */
   --success: #4cc38a;
   --success-bg: rgba(76, 195, 138, .14);
+  --on-success: #062014;
   --pending: #62a9ff;
   --pending-bg: rgba(98, 169, 255, .14);
+  --on-pending: #081c36;
   --warning: #b8a1f2;        /* interrupted; kept off amber so it never reads as the accent */
   --warning-bg: rgba(184, 161, 242, .14);
   --danger: #f06b6b;
@@ -50,6 +52,7 @@
   --media-panel: #1b1b1f;               /* clip blocks on the dark timeline */
   --media-control-bg: #18181cd1;        /* buttons over a picture */
   --media-control-hover: #24242af2;
+  --media-accent: #f6b357;              /* accent text and icons on media */
   --media-scrim: #0e0e10c2;             /* busy overlay over a picture */
   --media-line: #ffffff26;
   --media-line-faint: #ffffff14;
@@ -63,7 +66,16 @@
   --code-bg-dark: #0e0e10;
   --wave: #63636f;
   --wave-played: #c08a3e;
-  --shadow: 0 12px 40px #0000008c, 0 0 0 1px var(--control-line);
+  --shadow: 0 16px 44px #0000008c, 0 0 0 1px var(--glass-border), var(--glass-shine);
+
+  /* Floating glass elevation (dialogs, drawers, popovers, HUDs and toasts) */
+  --glass-bg: rgba(27, 27, 31, .8);
+  --glass-elevated-bg: rgba(35, 35, 40, .86);
+  --glass-border: rgba(255, 255, 255, .12);
+  --glass-shine: inset 0 1px 0 rgba(255, 255, 255, .08);
+  --glass-blur: blur(20px);
+  --glass-blur-heavy: blur(36px);
+  --ease-out: cubic-bezier(.22, 1, .36, 1);
 
   --feedback-info-bg: var(--pending-bg);
   --feedback-error-bg: var(--danger-bg);
@@ -137,8 +149,10 @@
 
   --success: #146c43;
   --success-bg: rgba(20, 108, 67, .12);
+  --on-success: #fff;
   --pending: #1455b0;
   --pending-bg: rgba(20, 85, 176, .12);
+  --on-pending: #fff;
   --warning: #5f3dc4;
   --warning-bg: rgba(95, 61, 196, .12);
   --danger: #b42323;
@@ -151,9 +165,14 @@
   --code-bg-dark: #18181c;
   --wave: #b9b9c3;
   --wave-played: #c99a5a;
-  --shadow: 0 12px 40px #14141e2e, 0 0 0 1px var(--control-line);
+  --shadow: 0 16px 44px #14141e2e, 0 0 0 1px var(--glass-border), var(--glass-shine);
   --shadow-raise: 0 12px 32px #14141e24;
   --shadow-up: 0 -10px 24px #14141e14;
+
+  --glass-bg: rgba(255, 255, 255, .82);
+  --glass-elevated-bg: rgba(255, 255, 255, .9);
+  --glass-border: rgba(24, 24, 28, .12);
+  --glass-shine: inset 0 1px 0 rgba(255, 255, 255, .85);
 }
 
 /* Breakpoints. Custom properties can't be used inside @media, so this is the list every

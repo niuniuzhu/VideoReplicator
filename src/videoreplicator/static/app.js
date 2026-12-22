@@ -355,7 +355,7 @@ $("videos").addEventListener("error", event => {
   if (event.target.matches(".thumbnail img")) event.target.hidden = true;
 }, true);
 export function thumbnail(v) {
-  return `<button class="thumbnail" data-preview="${esc(v.id)}" aria-label="预览 ${esc(v.name)}"><img src="/api/videos/${esc(v.id)}/cover" alt="" loading="lazy"><span class="play">${icon("eye")}</span></button>`;
+  return `<button class="thumbnail" data-preview="${esc(v.id)}" aria-label="预览 ${esc(v.name)}"><img src="/api/videos/${esc(v.id)}/cover" alt="" loading="lazy"><span class="play">${icon("play")}</span></button>`;
 }
 function analysisAction(v) {
   return ({succeeded:"查看分析", failed:"查看原因", interrupted:"继续分析", queued:"查看进度", running:"查看进度"})[v.analysis_status] || "开始分析";
@@ -367,8 +367,10 @@ function videoActions(v) {
   return `<div class="row-actions"><a class="secondary" href="${analysisHref(v)}">${analysisAction(v)}${icon("arrow")}</a><button class="icon-button danger" data-delete-video="${esc(v.id)}" aria-label="删除 ${esc(v.name)}" title="删除视频" ${v.busy ? "disabled" : ""}>${icon("trash")}</button></div>`;
 }
 function setImportExpanded(open) {
-  $("toggle-import").setAttribute("aria-expanded", String(open));
-  $("toggle-import").querySelector("span").textContent = open ? "收起导入" : "添加视频";
+  const toggle = $("toggle-import");
+  toggle.setAttribute("aria-expanded", String(open));
+  toggle.className = open ? "secondary" : "primary";
+  toggle.querySelector("span").textContent = open ? "收起导入" : "添加视频";
 }
 $("toggle-import").onclick = () => setImportExpanded($("toggle-import").getAttribute("aria-expanded") !== "true");
 function renderLibrary() {
@@ -411,7 +413,7 @@ function renderLibrary() {
   delegateClicks($("videos"), {
     "[data-preview]": (b) => {
       const v = items.find((x) => x.id === b.dataset.preview);
-      showVideoPreview(v.name, "/api/videos/" + v.id + "/preview");
+      showVideoPreview(v.name, "/api/videos/" + v.id + "/preview", "/api/videos/" + v.id + "/cover");
     },
     "[data-delete-video]": (b) => deleteVideo(items.find((x) => x.id === b.dataset.deleteVideo)),
   });
@@ -439,15 +441,15 @@ function renderLibraryInspector() {
   if (!v) return;
   state.librarySelected = v.id;
   const next = analysisAction(v);
-  panel.innerHTML = `<button class="library-cover" type="button" data-inspector-preview aria-label="预览 ${esc(v.name)}"><img src="/api/videos/${esc(v.id)}/cover" alt=""><span class="play">${icon("eye")}</span></button>
+  panel.innerHTML = `<button class="library-cover" type="button" data-inspector-preview aria-label="预览 ${esc(v.name)}"><img src="/api/videos/${esc(v.id)}/cover" alt=""><span class="play">${icon("play")}</span></button>
     <h2>${esc(v.name)}</h2>
     <dl class="library-facts"><dt>时长</dt><dd>${time(v.duration)}</dd><dt>大小</dt><dd>${formatFileSize(v.size)}</dd>
       <dt>来源</dt><dd>${v.source === "local" ? "本地上传" : "链接导入"}</dd><dt>添加</dt><dd>${date(v.created_at)}</dd>
       <dt>分析</dt><dd>${v.round_count} 轮 ${badge(v.analysis_status)}</dd></dl>
-    <div class="library-inspector-actions"><a class="primary" href="${analysisHref(v)}">${next}${icon("arrow")}</a>
+    <div class="library-inspector-actions"><a class="secondary" href="${analysisHref(v)}">${next}${icon("arrow")}</a>
       <button type="button" class="icon-button danger" data-inspector-delete aria-label="删除 ${esc(v.name)}" title="删除视频" ${v.busy ? "disabled" : ""}>${icon("trash")}</button></div>`;
   panel.querySelector("img").onerror = event => { event.target.hidden = true; };
-  panel.querySelector("[data-inspector-preview]").onclick = () => showVideoPreview(v.name, "/api/videos/" + v.id + "/preview");
+  panel.querySelector("[data-inspector-preview]").onclick = () => showVideoPreview(v.name, "/api/videos/" + v.id + "/preview", "/api/videos/" + v.id + "/cover");
   panel.querySelector("[data-inspector-delete]").onclick = () => deleteVideo(v);
 }
 $("videos").addEventListener("click", event => {
@@ -464,6 +466,9 @@ $("retry-library").onclick = () => action($("retry-library"), refreshLibrary);
 async function refreshLibrary() {
   const request = state.libraryRequest = (state.libraryRequest || 0) + 1;
   const version = state.version;
+  if (!state.library && !$("videos").innerHTML) {
+    $("videos").innerHTML = '<div class="call-skeleton" aria-hidden="true"><span></span><span></span><span></span></div>';
+  }
   let data;
   try {
     const params = new URLSearchParams({page: state.page});
@@ -671,6 +676,7 @@ export async function route() {
       $("detail-title").title = video.name;
       $("detail-meta").textContent =
         `${time(video.duration)} · ${video.width} × ${video.height} · ${date(video.created_at)}`;
+      $("detail-preview").poster = "/api/videos/" + video.id + "/cover";
       $("detail-preview").src = "/api/videos/" + video.id + "/preview";
       const params = new URLSearchParams(hash.split("?")[1]);
       await refreshRounds(params.get("round"));

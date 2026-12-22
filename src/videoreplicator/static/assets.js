@@ -85,8 +85,8 @@ function renderAssetCard(asset, index, data, attempts) {
     const cover = (selected || groups.find(group => group.images.some(Boolean)))?.images.find(Boolean);
     return `<article class="asset-card scene-asset"><div class="asset-description"><h4>${esc(asset.name)}</h4>
       <details class="scene-description"><summary title="展开或收起场景描述"><span>${esc(asset.design)}</span></summary></details></div>
-      <div class="asset-actions"><button class="secondary" data-asset-index="${index}" ${disabled}>${active ? "生成中…" : groups.length ? "生成新候选组" : "规划并生成场景图"}</button>
-      ${groups.length ? `<button class="candidate-entry" data-scene-groups="${index}">${cover ? `<img loading="lazy" src="/api/assets/${esc(cover)}/image" alt="">` : ""}<span>查看候选组（${groups.length}）${selected ? "<small>✓ 已选用一组</small>" : ""}</span></button>` : ""}</div></article>`;
+      <div class="asset-actions">${groups.length ? `<button class="candidate-entry" data-scene-groups="${index}">${cover ? `<img loading="lazy" src="/api/assets/${esc(cover)}/image" alt="">` : ""}<span>查看候选组（${groups.length}）${selected ? "<small>✓ 已选用一组</small>" : ""}</span></button>` : ""}
+      <div class="asset-buttons"><button class="secondary" data-asset-index="${index}" ${disabled}>${active ? "生成中…" : groups.length ? "生成新候选组" : "规划并生成场景图"}</button></div></div></article>`;
   }
   const images = viewImages(data,index,0);
   const cover = images.find(image => image.id === data.selected_images[index]) || images[0];
@@ -96,9 +96,9 @@ function renderAssetCard(asset, index, data, attempts) {
     ${failed ? `<div data-failed-attempt><span role="status">候选图生成${names[latest.status]}</span>
       <button class="secondary" data-retry="${esc(latest.id)}" data-asset-index="${index}" ${disabled}>重试</button>
       <button class="icon-button" data-asset-detail="${esc(latest.id)}" aria-label="查看失败详情">${icon("eye")}</button></div>` : ""}
-    <button class="secondary" data-asset-index="${index}" ${failed ? "hidden" : ""} ${disabled}>${active ? "生成中…" : "生成候选图"}</button>
     ${cover ? `<button class="candidate-entry" data-gallery="${index}" data-view="0"><img src="/api/assets/${esc(cover.id)}/image" loading="lazy" alt="">
-      <span>查看候选图（${images.length}）${cover.id === data.selected_images[index] ? "<small>✓ 已选用</small>" : ""}</span></button>` : ""}</div></article>`;
+      <span>查看候选图（${images.length}）${cover.id === data.selected_images[index] ? "<small>✓ 已选用</small>" : ""}</span></button>` : ""}
+    <div class="asset-buttons"><button class="secondary" data-asset-index="${index}" ${failed ? "hidden" : ""} ${disabled}>${active ? "生成中…" : "生成候选图"}</button></div></div></article>`;
 }
 
 export function renderAssetCards(story, data, attempts) {
@@ -107,8 +107,8 @@ export function renderAssetCards(story, data, attempts) {
   const sections = Object.entries(types).map(([kind, label]) => {
     const group = cards.filter(item => item.asset.kind === kind);
     if (!group.length) return "";
-    const markup = group.map(({asset,index})=>renderAssetCard(asset,index,data,attempts).replace("</div></article>",
-      `<button class="secondary" data-library-index="${index}">从资产库选</button></div></article>`));
+    const markup = group.map(({asset,index})=>renderAssetCard(asset,index,data,attempts).replace("</div></div></article>",
+      `<button class="secondary" data-library-index="${index}">从资产库选</button></div></div></article>`));
     return `<section class="asset-group"><h3>${label}</h3><div class="asset-cards">${markup.join("")}</div></section>`;
   });
   const hint = data.image_configured ? "" : '<p class="muted">生图模型尚未就绪。请检查配置文件中的 [models.image]，配置完成后刷新页面即可生成候选图。</p>';

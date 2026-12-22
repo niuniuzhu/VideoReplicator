@@ -30,7 +30,7 @@ export async function renderDirections(view,p,{post,go,url,reload,current,line,w
   if(format!==AUTO && !formats.some(f=>f.key===format))format=AUTO;
   const formatChoice=(key,label,summary)=>`<label><input type="radio" name="format" value="${key}"${key===format?" checked":""}><span><b>${esc(label)}</b><small>${esc(summary)}</small></span></label>`;
   view.innerHTML=`<section class="direction-library"><nav class="direction-index" aria-label="方案目录">
-    <header><h2>方案</h2><span data-total></span>
+    <header><h2>候选方案</h2><span data-total></span>
       <button type="button" class="text-button" data-select-mode aria-pressed="false" hidden>选择</button>
       ${ready?`<button type="button" class="icon-button" data-generate aria-label="生成方案" title="生成方案"><svg aria-hidden="true"><use href="#i-plus"/></svg></button>`:""}</header>
     ${!ready && entries.length?`<p class="direction-blocked muted" role="note">歌曲分析未完成，暂不能生成新方案。${link(url("audio"),"去歌曲")}</p>`:""}
@@ -41,7 +41,7 @@ export async function renderDirections(view,p,{post,go,url,reload,current,line,w
     <label class="direction-picker" hidden>选择方案<select></select></label>
     <div class="direction-choices"></div></nav>
     <article class="direction-reading"></article>
-    <dialog class="studio-draft-dialog direction-dialog" aria-labelledby="direction-title"><h2 id="direction-title">生成方案</h2><form>
+    <dialog class="studio-draft-dialog direction-dialog" aria-labelledby="direction-title"><header class="dialog-heading"><h2 id="direction-title">生成方案</h2><button type="button" class="icon-button" data-close title="关闭" aria-label="关闭"><svg aria-hidden="true"><use href="#i-close"/></svg></button></header><form>
     ${formats.length?`<fieldset class="direction-formats"><legend>MV 类型</legend>
       ${formatChoice(AUTO,"让导演推荐","根据歌曲判断适合的类型，再按这个类型出方案")}
       ${formats.map(f=>formatChoice(f.key,f.label,f.summary)).join("")}</fieldset>`:""}
@@ -50,11 +50,12 @@ export async function renderDirections(view,p,{post,go,url,reload,current,line,w
     <fieldset class="direction-count"><legend>方案数量</legend><div class="studio-seg">${COUNTS.map(n=>
       `<label><input type="radio" name="count" value="${n}"${n===count?" checked":""}><span>${n}</span></label>`).join("")}</div></fieldset>
     <label>创作要求（可选）<textarea name="instruction" maxlength="20000" placeholder="留空，根据歌曲构思。"></textarea></label>
-    <div class="v2-tools">${submit("生成 "+count+" 个方案")}<button type="button" class="secondary" data-cancel>取消</button></div><p role="status"></p></form></dialog></section>`;
+    <div class="dialog-actions"><button type="button" class="secondary" data-cancel>取消</button>${submit("生成 "+count+" 个方案")}</div><p role="status"></p></form></dialog></section>`;
   const reader=view.querySelector(".direction-reading"),picker=view.querySelector(".direction-picker select");
   const list=view.querySelector(".direction-choices"),bulk=view.querySelector(".direction-bulk");
   const modeButton=view.querySelector("[data-select-mode]");
   const dialog=view.querySelector("dialog"),cancel=dialog.querySelector("[data-cancel]");
+  dialog.querySelector("[data-close]").onclick=()=>cancel.click();
   const form=dialog.querySelector("form"),submitButton=form.querySelector("[type=submit]");
   const key="mv2-direction-reader-"+p.id, rev=()=>encodeURIComponent(p.updated);
   const taskBox=view.querySelector(".direction-task"),action=taskBox.querySelector("button");

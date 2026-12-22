@@ -1,9 +1,9 @@
 dialog.batch {width:min(52rem,calc(100% - var(--space-6)));max-height:90dvh;padding:var(--space-4);overflow:hidden}
 dialog.batch[open] {display:flex;flex-direction:column}
-.batch .batch-body {overflow-y:auto;overscroll-behavior:contain;min-height:0}
+.batch .batch-body {overflow-y:auto;overscroll-behavior:contain;min-height:0;border-top:1px solid var(--line)}
 .batch header, .batch .toolbar, .batch .shot {display:flex;gap:var(--space-3)}
 .batch header, .batch .toolbar {align-items:center;justify-content:space-between}
-.batch header {margin-bottom:var(--space-5)}
+.batch header {margin-bottom:var(--space-3)}
 .batch header > div {min-width:0;overflow-wrap:anywhere}
 .batch header p,.batch [data-summary] {text-wrap:balance}
 .batch [data-summary] {word-break:keep-all}
@@ -16,7 +16,8 @@ dialog.batch[open] {display:flex;flex-direction:column}
 .batch .batch-bulk-bar {display:flex;flex-wrap:wrap;gap:var(--space-2);padding-bottom:var(--space-2)}
 .batch [data-motion-hint],.batch [data-error] {padding-bottom:var(--space-3);overflow-wrap:anywhere}
 .batch .shot {align-items:flex-start;border-top:1px solid var(--line);padding-block:var(--space-3)}
-.batch img {width:4.5rem;height:auto;aspect-ratio:16/10;object-fit:cover;border-radius:var(--radius-control)}
+.batch .shot:first-child {border-top:0}
+.batch img {width:4.5rem;height:auto;aspect-ratio:16/10;object-fit:cover;border-radius:var(--radius-control);background:var(--media-bg)}
 .batch .caption {display:grid;gap:var(--space-1);flex:1}
 .batch .choices {display:grid;align-items:center;gap:var(--space-3);grid-template-columns:minmax(5.5rem,1fr) auto auto;width:22rem;max-width:100%;flex-shrink:0}
 .batch label {display:inline-flex;align-items:center;gap:var(--space-1);margin:0;min-height:var(--control-height);white-space:nowrap}

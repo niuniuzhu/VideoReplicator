@@ -51,7 +51,14 @@ function renderGroups(groups, feedback, sources, version, {base, board, role, ne
   }
   const adjacent = version === board.number ? neighbor : -1;
   const order = [...byShot.keys()].sort((a,b) => Number(b===adjacent)-Number(a===adjacent) || a-b);
-  feedback.textContent = order.length ? "" : "此版本暂无成片";
+  feedback.textContent = "";
+  if (!order.length) {
+    const emptyNote = document.createElement("p");
+    emptyNote.className = "mv-picker-empty";
+    emptyNote.textContent = "此版本暂无成片";
+    groups.append(emptyNote);
+    return;
+  }
   for (const shot of order) {
     const group = document.createElement("details");
     const summary = document.createElement("summary");
@@ -122,7 +129,7 @@ export async function openFrameLibrary(library, {board, base, index, role, neigh
       if (!page.isConnected) return;
       feedback.textContent = error.message;
       const retry = document.createElement("button");
-      retry.type = "button"; retry.textContent = "重试"; retry.onclick = load; feedback.append(retry);
+      retry.type = "button"; retry.className = "secondary"; retry.textContent = "重试"; retry.onclick = load; feedback.append(retry);
     }
   }
   await load();

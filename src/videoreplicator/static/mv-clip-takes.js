@@ -115,10 +115,15 @@ function showTakeDetails(card, tray, request, board, index, cards, panels) {
     detail.querySelector("[data-seed-value]").append(copy);
   }
   const inputs = request.clip_inputs || {images:[]};
+  const inlinePrompt = !!card.querySelector(".studio-inline-prompt");
   const provenance = document.createElement("div");
-  provenance.innerHTML = "<pre class='h3-prompt'></pre>";
-  inputsToggle.textContent = inputs.revision == null ? "生成输入" : "生成输入 R" + inputs.revision;
-  provenance.querySelector("pre").textContent = inputs.prompt ?? "此成片未保存提示词。";
+  if (inlinePrompt) {
+    inputsToggle.textContent = "输入素材";
+  } else {
+    provenance.innerHTML = "<pre class='h3-prompt'></pre>";
+    inputsToggle.textContent = inputs.revision == null ? "生成输入" : "生成输入 R" + inputs.revision;
+    provenance.querySelector("pre").textContent = inputs.prompt ?? "此成片未保存提示词。";
+  }
   (inputs.images || []).forEach((pic, i) => {
     if (inputs.excluded_images?.includes(i + 1)) return;
     const img = new Image();
@@ -126,7 +131,6 @@ function showTakeDetails(card, tray, request, board, index, cards, panels) {
     img.alt = img.title = "图 " + (i + 1) + " · " + pic.name;
     provenance.append(img);
   });
-  history.append(provenance);
   const source = request.first_frame?.job_id;
   if (source && index && board.clips[index-1].selected_video &&
       cards[index-1]?.querySelector("[data-history]").videoRequests?.has(source) &&
@@ -138,6 +142,12 @@ function showTakeDetails(card, tray, request, board, index, cards, panels) {
     img.src = request[role].url;
     img.alt = img.title = label + " · " + request[role].name;
     provenance.append(label, img);
+  }
+  if (inlinePrompt && !provenance.childNodes.length) {
+    if (panels.isOpen(inputsToggle)) inputsToggle.click();
+    inputsToggle.hidden = true;
+  } else {
+    history.append(provenance);
   }
 }
 

@@ -7751,6 +7751,11 @@
             ],
             "title": "Image Count"
           },
+          "regenerate": {
+            "type": "boolean",
+            "title": "Regenerate",
+            "default": false
+          },
           "update_description": {
             "type": "boolean",
             "title": "Update Description",

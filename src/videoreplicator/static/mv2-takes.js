@@ -4,9 +4,10 @@ import {empty, state} from "./app.js";
 // screens). Every take is a tile with a frame large enough to tell takes apart:
 // clicking one previews it in the viewer, the tile marked 成片用 is the one 成片 and the
 // export use (the adopted take, or the latest while none is adopted), and a take being
-// generated shows as a pending tile. 设为成片, upscale and the take's details sit under
-// the tiles. The shot's [data-history] select stays the source of truth; the rail only
-// draws it and writes the preview choice back to it.
+// generated shows as a pending tile. 设为成片 and upscale sit under the tiles, while
+// the take's prompt, details and input materials live in the right inspector. The shot's
+// [data-history] select stays the source of truth; the rail only draws it and writes the
+// preview choice back to it.
 function upscaleLabel(take) {
   const jobs = take?.upscales || (take?.upscale ? [take.upscale] : []);
   if (jobs.some(job => job.status === "succeeded")) return "超分";
@@ -29,7 +30,7 @@ export function mountTakeStrips(desk, {recordId, clips, images}, signal) {
     const actions = strip.querySelector(".studio-takes-actions");
     const old = card.querySelector("[data-old-images]");
     if (old) strip.querySelector(".studio-takes-head").append(old);
-    for (const part of [card.querySelector("[data-adopt]"), card.querySelector(".mv-history-actions"), card.querySelector(".mv-result-info")])
+    for (const part of [card.querySelector("[data-adopt]"), card.querySelector(".mv-history-actions")])
       if (part) actions.append(part);
     // The rail is the shot's first column, beside the stage rather than inside it.
     card.prepend(strip);

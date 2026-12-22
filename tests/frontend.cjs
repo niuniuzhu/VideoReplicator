@@ -1743,8 +1743,9 @@ async function main() {
       await evaluate(`${inCard('[data-history]')}.value='mvvideo0'; ${inCard('[data-history]')}.dispatchEvent(new Event('change'))`);
       assert.ok(await evaluate(`${inCard('.mv-desk-player video')}.src.includes('/mvvideo0/video')`));
       assert.match(await evaluate(`${inCard('[data-adopt]')}.textContent`), adoptLabel('mvvideo0'));
-      await evaluate(`${inCard('[data-inputs]')}.click()`);
-      assert.equal(await evaluate(`${inCard('.mv-frame-history pre')}.textContent`), '成片快照 mvvideo0');
+      assert.equal(await evaluate(`${inCard('.studio-inline-prompt strong')}.textContent`), 'V1 镜头提示词');
+      assert.equal(await evaluate(`${inCard('.studio-inline-prompt pre')}.textContent`), '成片快照 mvvideo0');
+      assert.ok(await evaluate(`!!${inCard('.studio-shot-main > .mv-result-info')} && !${inCard('.studio-takes-actions .mv-result-info')}`));
       const beforeSubmit = submitted(generatePath);
       const openRetry = () => evaluate(`if (${inCard('[data-recovery-toggle]')}.getAttribute('aria-expanded') !== 'true')
         ${inCard('[data-recovery-toggle]')}.click(); ${inCard('[data-recovery-retry]')}.click()`);
@@ -1785,6 +1786,23 @@ async function main() {
         }
       }
       delete mvOperations['rewrite/1/1'];
+      if (step === 'board') {
+        let release;
+        heldOperation = {path:'/versions/1/clips/1/rewrite', scope:'rewrite/1/1',
+          response:{prompt:'AI 重新生成提示词'}, error:'',
+          wait:new Promise(resolve => { release = resolve; })};
+        await evaluate(`${inCard('[data-requirements]')}.value=''; ${inCard('[data-requirements]')}.dispatchEvent(new Event('input')); ${inCard('[data-rewrite]')}.click()`);
+        await until(`${inCard('[data-rewrite-wait]')}.checkVisibility() && ${inCard('[data-rewrite]')}.disabled`);
+        release();
+        await until(`${prompt}.value === 'AI 重新生成提示词'`);
+        const regenBody = heldOperation.body;
+        heldOperation = null;
+        assert.equal(regenBody?.regenerate, true);
+        assert.equal(regenBody?.prompt, undefined);
+        await evaluate(`${inCard('[data-undo-rewrite]')}.click()`);
+        assert.equal(await evaluate(prompt + '.value'), originalPrompt);
+        delete mvOperations['rewrite/1/1'];
+      }
       failFrameList = true;
       await evaluate(`${inCard(firstSlot + '[data-library]')}.click()`);
       const reload = inCard(pickerPage + '[role=status] button');

@@ -664,7 +664,7 @@ export function renderScript(view, p, ver, page) {
     const adopted=record.adopted_direction;
     const listed=(p.direction_batches || []).some(b=>b.directions.some(d=>d.id===record.direction_id && !d.deleted));
     const directionLink=`<span class="studio-script-direction">方案 ${listed
-      ? `<a href="${esc(url("directions"))}" data-direction-link="${esc(record.direction_id)}">「${esc(adopted.title)}」 ›</a>`
+      ? `<a href="${esc(url("directions"))}" data-direction-link="${esc(record.direction_id)}">「${esc(adopted.title)}」<svg aria-hidden="true"><use href="#i-next"/></svg></a>`
       : `「${esc(adopted.title)}」<small>（已从方案列表删除）</small>`}</span>`;
     const viewKey=key+"-view-"+ver;
     const shown=sessionStorage.getItem(viewKey)==="bible"?"bible":"sections";
@@ -682,7 +682,7 @@ export function renderScript(view, p, ver, page) {
     const chapter=view.querySelector("[data-chapter]");
     if(chapter)chapter.onchange=()=>view.querySelectorAll(".v2-story-reader>section:not(.v2-script-concept)")[chapter.selectedIndex]?.focus();
     // Wide screens show the sections and the 设定 side by side (mv2.css hides the switch there).
-    const wide=matchMedia("(width >= 88rem)");
+    const wide=matchMedia("(width >= 80rem)");
     const showPanels=()=>{
       const chosen=sessionStorage.getItem(viewKey)==="bible"?"bible":"sections";
       view.querySelectorAll("[role=tabpanel]").forEach(panel=>panel.hidden=!wide.matches && panel.id!=="doc-panel-"+chosen);
@@ -701,7 +701,7 @@ export function renderScript(view, p, ver, page) {
       const dialog=document.createElement("dialog");
       dialog.dataset.needDialog="";
       dialog.setAttribute("aria-label","剧本参考图要求");
-      dialog.innerHTML='<button type="button" class="icon-button" title="关闭" aria-label="关闭"><svg aria-hidden="true"><use href="#i-close"/></svg></button>';
+      dialog.innerHTML='<header class="dialog-heading"><h2>剧本参考图要求</h2><button type="button" class="icon-button" title="关闭" aria-label="关闭"><svg aria-hidden="true"><use href="#i-close"/></svg></button></header>';
       view.querySelector(".v2-script-text").append(dialog);
       dialog.querySelector("button").onclick=()=>dialog.close();
       const listView=view.parentElement;

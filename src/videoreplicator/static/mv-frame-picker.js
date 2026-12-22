@@ -27,6 +27,7 @@ function bindFrameUpload(slot, select, onReadChange) {
   function cancel() {
     if (!pending) return;
     pending = null;
+    status.dataset.tone = "";
     status.textContent = "";
     onReadChange();
   }
@@ -37,6 +38,7 @@ function bindFrameUpload(slot, select, onReadChange) {
     input.value = "";
     const read = {};
     pending = read;
+    status.dataset.tone = "";
     status.textContent = "正在读取图片…";
     onReadChange();
     try {
@@ -49,7 +51,10 @@ function bindFrameUpload(slot, select, onReadChange) {
       if (img.naturalWidth * img.naturalHeight > 32000000) throw new Error("图片超过 3200 万像素");
       if (pending === read && dialog.open && slot.isConnected) select({name:file.name, data}, img, file.name);
     } catch (error) {
-      if (pending === read && dialog.open && slot.isConnected) status.textContent = error.message;
+      if (pending === read && dialog.open && slot.isConnected) {
+        status.dataset.tone = "error";
+        status.textContent = error.message;
+      }
     } finally {
       if (pending === read) {
         pending = null;
@@ -69,7 +74,10 @@ function mountFrameSlot(panel, board, index, role, {base, updateSummary, onReadC
   const preferred = first ? "last_frame" : "first_frame";
   const neighbor = index + (first ? -1 : 1);
   const slot = document.createElement("div");
-  slot.innerHTML = `<strong>${label}</strong><span class="muted" data-frame-empty>未设置</span>
+  const entry = first ? board.clips[index].plan?.entry : "";
+  const entryHint = entry === "同镜续段" ? "同镜续段 · 建议接上一镜尾帧"
+    : entry === "新镜硬切" ? "新镜硬切 · 通常不接上一镜尾帧" : "";
+  slot.innerHTML = `<div class="mv-frame-head"><strong>${label}</strong>${entryHint ? `<small class="mv-frame-hint muted">${entryHint}</small>` : ""}</div><span class="muted" data-frame-empty>未设置</span>
     <div data-choice></div><div class="mv-frame-actions">
     <button type="button" class="secondary" data-library>从成片取帧</button>
     <button type="button" class="secondary" data-upload>上传图片</button>
@@ -95,6 +103,7 @@ function mountFrameSlot(panel, board, index, role, {base, updateSummary, onReadC
     upload.cancel();
     value = frame;
     recommendation = null;
+    status.dataset.tone = "";
     status.textContent = "";
     remove.hidden = !frame;
     slot.querySelector("[data-frame-empty]").hidden = Boolean(frame);
@@ -129,12 +138,15 @@ function mountFrameSlot(panel, board, index, role, {base, updateSummary, onReadC
     if (recommendation === job.id) return;
     recommendation = job.id;
     const button = document.createElement("button");
-    button.type = "button"; button.className = "secondary";
+    button.type = "button"; button.className = "mv-frame-recommend";
     const img = frameThumbnail(base, job.id, preferred);
     button.disabled = true;
     img.onload = () => { button.disabled = false; };
     img.onerror = () => {
-      if (choice.contains(button)) status.textContent = "推荐画面读取失败，可从成片重新选取或上传图片。";
+      if (choice.contains(button)) {
+        status.dataset.tone = "error";
+        status.textContent = "推荐画面读取失败，可从成片重新选取或上传图片。";
+      }
     };
     const description = `镜 ${shotNumber(neighbor)} 的${frameLabels[preferred]}`;
     button.append(img, "使用" + description);

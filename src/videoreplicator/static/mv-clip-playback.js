@@ -95,7 +95,7 @@ export function bindClipPlayback(card, tray, board, index, {cards, active, proje
   const panels = [
     [recoveryToggle, recoveryPanel, "中断任务"],
     [preview, previewPanel, "成片预览"],
-    [detailToggle, detailPanel, "成片详情"], [inputsToggle, inputsPanel, "生成输入"],
+    [detailToggle, detailPanel, "成片详情"], [inputsToggle, inputsPanel, inlinePrompt ? "输入素材" : "生成输入"],
     [sequence, sequencePanel, "连看"]
   ];
   if (!inlinePrompt) panels.push([promptToggle, promptPanel, "完整镜头提示词"]);

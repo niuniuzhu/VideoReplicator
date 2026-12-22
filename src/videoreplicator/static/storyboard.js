@@ -537,6 +537,10 @@ export async function refreshStoryboards(fromPoll = false) {
   }
   $("open-assets").textContent = story.result.assets.length ? "查看资产" : "制作资产";
   $("open-boards").textContent = workspace.boards.length ? "查看分镜" : "规划分镜";
+  const hasChosenAssets = (workspace.chosen || []).some(Boolean);
+  $("open-assets").className = !hasChosenAssets && !workspace.boards.length ? "primary" : "secondary";
+  $("open-boards").className = hasChosenAssets && !workspace.boards.length ? "primary" : "secondary";
+  $("generate-storyboard").className = workspace.boards.length ? "secondary" : "primary";
   assetData = workspace;
   if (sceneDialog.open) renderSceneViewer();
   if (candidateDialog.open) renderCandidates();
@@ -632,7 +636,7 @@ function renderVideoJobs(boardId) {
     list.previousElementSibling.textContent = `视频生成记录（${history.length}）`;
     const markup = history.map(job => {
       const actions = job.status === "succeeded"
-        ? `<button class="icon-button" data-video-preview="${esc(job.id)}" aria-label="预览视频" title="预览视频">${icon("eye")}</button>
+        ? `<button class="icon-button" data-video-preview="${esc(job.id)}" aria-label="预览视频" title="预览视频">${icon("play")}</button>
            <a class="secondary" href="/api/jobs/${encodeURIComponent(job.id)}/video" download>下载 MP4</a>` : "";
       return jobLogRow(job, job.progress || names[job.status] || job.status, actions);
     }).join("");
@@ -690,7 +694,7 @@ function renderStoryboard(record, story) {
           <p class="clip-meta muted">目标时间 ${stamp(start)}–${stamp(elapsed)} · ${clip.shots.length} 个镜头 · ${references ? references + " 张参考图" : "纯文本生成"}${output !== clip.duration ? " · 输出 " + output + " 秒" : ""}</p>
           <div class="clip-actions">
             <span class="muted" role="status" data-video-status></span>
-            <button class="icon-button" data-video-preview aria-label="预览视频" title="预览视频" hidden>${icon("eye")}</button>
+            <button class="icon-button" data-video-preview aria-label="预览视频" title="预览视频" hidden>${icon("play")}</button>
             <button class="secondary" data-sequence="${i}" hidden>连看</button>
             <a class="secondary" data-video-download download hidden>下载 MP4</a>
             <button class="${i === 0 ? "primary" : "secondary"}" data-generate-video="${i}">生成视频</button>

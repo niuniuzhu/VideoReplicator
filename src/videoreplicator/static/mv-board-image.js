@@ -11,7 +11,8 @@ export function openBoardImage(board, path, applySnapshot, returnFocus, {index, 
   const dialog = document.createElement("dialog");
   dialog.id = "mv-board-image";
   dialog.setAttribute("aria-labelledby", "mv-board-image-title");
-  dialog.innerHTML = `<div class="dialog-heading"><h2 id="mv-board-image-title">替换参考图</h2></div>
+  dialog.innerHTML = `<div class="dialog-heading"><h2 id="mv-board-image-title">替换参考图</h2>
+      <button type="button" class="icon-button" data-close aria-label="关闭" title="关闭"><svg aria-hidden="true"><use href="#i-close"/></svg></button></div>
     <select aria-label="要替换的参考图"></select>
     <div class="mv-image-comparison">
       <figure><img alt="当前参考图"><figcaption>当前图片</figcaption></figure>
@@ -38,6 +39,7 @@ export function openBoardImage(board, path, applySnapshot, returnFocus, {index, 
   const preview = pick.querySelector("img");
   const save = dialog.querySelector("[data-save]");
   const cancel = dialog.querySelector("[data-cancel]");
+  const closeBtn = dialog.querySelector("[data-close]");
   const error = dialog.querySelector("[data-error]");
   const only = document.createElement("button");
   only.className="secondary";
@@ -106,7 +108,7 @@ export function openBoardImage(board, path, applySnapshot, returnFocus, {index, 
     saving = true;
     const rewrite=single && event.currentTarget===save;
     const catalog=dialog.querySelector("[data-catalog]");
-    only.disabled=catalog.disabled=save.disabled = pick.disabled = slot.disabled = cancel.disabled = true;
+    only.disabled=catalog.disabled=save.disabled = pick.disabled = slot.disabled = cancel.disabled = closeBtn.disabled = true;
     save.textContent = "正在替换…";
     error.hidden = true;
     try {
@@ -136,11 +138,11 @@ export function openBoardImage(board, path, applySnapshot, returnFocus, {index, 
       error.hidden = false;
     } finally {
       saving = false;
-      only.disabled=catalog.disabled=save.disabled = pick.disabled = slot.disabled = cancel.disabled = false;
+      only.disabled=catalog.disabled=save.disabled = pick.disabled = slot.disabled = cancel.disabled = closeBtn.disabled = false;
       save.textContent = saveLabel();
     }
   };
-  cancel.onclick = () => dialog.close();
+  cancel.onclick = closeBtn.onclick = () => dialog.close();
   dialog.oncancel = event => { if (saving) event.preventDefault(); };
   const leave = () => dialog.close();
   window.addEventListener("hashchange", leave, {once:true});

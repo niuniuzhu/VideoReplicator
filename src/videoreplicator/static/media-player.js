@@ -135,8 +135,9 @@ export function attachTrackControls(media, start = 0, stop = Infinity) {
 attachTrackControls($("modal-video"));
 attachTrackControls($("detail-preview"));
 $("close-preview").onclick = () => $("preview-dialog").close();
-export function showVideoPreview(title, url) {
+export function showVideoPreview(title, url, poster = "") {
   $("preview-title").textContent = title;
+  $("modal-video").poster = poster;
   $("modal-video").src = url;
   $("preview-dialog").showModal();
 }
@@ -588,6 +589,7 @@ export function showClipSequence(ids, initial, title = "分镜", histories = [],
       frame.playsInline = true;
       frame.preload = "metadata";
       frame.setAttribute("aria-hidden", "true");
+      frame.poster = "/api/frame-sources/" + encodeURIComponent(ids[i]) + "/first_frame?thumbnail=true";
       frame.src = url(i) + "#t=0.01";
       button.prepend(frame);
       button.setAttribute("aria-label", "播放分镜 " + (i + 1));

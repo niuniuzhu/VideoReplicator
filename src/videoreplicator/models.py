@@ -71,11 +71,17 @@ class ModelClient:
 
     def request(self, tag, **kwargs):
         cfg = self.settings
-        endpoint = cfg.get("endpoint", "chat/completions")
+        is_gemini = cfg.get("protocol") == "generateContent"
+        endpoint = cfg.get("endpoint") or (f"models/{cfg['model']}:generateContent" if is_gemini else "chat/completions")
+        if is_gemini and endpoint == "chat/completions":
+            endpoint = f"models/{cfg['model']}:generateContent"
         if "://" in endpoint or "?" in endpoint or "#" in endpoint:
             raise ValueError("endpoint 应为相对 API 路径")
         url = cfg["base_url"].rstrip("/") + "/" + endpoint.lstrip("/")
-        headers = {"Authorization": f"Bearer {cfg['api_key']}"} if cfg["api_key"] else {}
+        if cfg["api_key"]:
+            headers = {"x-goog-api-key": cfg["api_key"]} if is_gemini else {"Authorization": f"Bearer {cfg['api_key']}"}
+        else:
+            headers = {}
         retries = int(cfg.get("retries", 2))
         with httpx.Client(timeout=float(cfg.get("timeout_seconds", 180))) as client:
             for attempt in range(retries + 1):
@@ -109,7 +115,7 @@ class ModelClient:
                 entry.update(status="failed" if (response.is_error and not no_words) or not isinstance(raw, dict) or raw.get("error") or "non_json_response" in raw else "succeeded",
                              http_status=response.status_code, response=log_value(raw),
                              elapsed_seconds=round(time.monotonic() - began, 3),
-                             usage=raw.get("usage") if isinstance(raw, dict) else None)
+                             usage=(raw.get("usage") or raw.get("usageMetadata")) if isinstance(raw, dict) else None)
                 if entry["status"] == "failed":
                     entry["error"] = f"HTTP {response.status_code} / 接口未返回成功结果"
                 self._write_log(self.last_call, entry)
@@ -133,6 +139,47 @@ class ModelClient:
                 self.last_response = raw
                 return raw
 
+    def _gemini_chat(self, tag, content, cfg, parameters):
+        parts = []
+        for item in content:
+            kind = item.get("type") if isinstance(item, dict) else None
+            if kind == "text":
+                parts.append({"text": item["text"]})
+            elif kind == "image_url":
+                url = item["image_url"]["url"]
+                if url.startswith("data:") and ";base64," in url:
+                    header, b64 = url.split(";base64,", 1)
+                    parts.append({"inline_data": {"mime_type": header[5:], "data": b64}})
+                else:
+                    parts.append({"file_data": {"file_uri": url}})
+            elif kind == "input_audio":
+                audio = item["input_audio"]
+                parts.append({"inline_data": {"mime_type": f"audio/{audio.get('format', 'wav')}", "data": audio["data"]}})
+        body = {"contents": [{"role": "user", "parts": parts}]}
+        if cfg.get("system_prompt"):
+            body["system_instruction"] = {"parts": [{"text": cfg["system_prompt"]}]}
+        gen = {}
+        key_map = {"max_tokens": "maxOutputTokens", "max_completion_tokens": "maxOutputTokens",
+                   "top_p": "topP", "top_k": "topK"}
+        for key, value in parameters.items():
+            gen[key_map.get(key, key)] = value
+        if cfg.get("json_mode"):
+            gen.setdefault("responseMimeType", "application/json")
+        if gen:
+            body["generationConfig"] = gen
+        raw = self.request(tag, json=body)
+        try:
+            candidate = raw["candidates"][0]
+            if candidate.get("finishReason") == "MAX_TOKENS":
+                raise ValueError("模型响应因 token 上限被截断，请增大 max_tokens 后新建一轮分析")
+            out_parts = candidate["content"]["parts"]
+            text = "\n".join(p["text"] for p in out_parts if isinstance(p, dict) and p.get("text") and not p.get("thought"))
+            if not text:
+                raise TypeError("content is not text")
+            return text
+        except (KeyError, IndexError, TypeError) as exc:
+            raise ValueError(f"{self.role} 响应缺少 candidates[0].content.parts，原始响应已保存") from exc
+
     def chat(self, tag, content, schema=None, schema_template=None):
         cfg = self.settings
         parameters = dict(cfg.get("parameters", {}))
@@ -141,6 +188,8 @@ class ModelClient:
             raise ValueError(f"parameters 不允许覆盖 {sorted(forbidden)}")
         if schema:
             content = [{"type": "text", "text": (schema_template or self.config.prompts["json_schema"]).format(schema=json.dumps(schema))}, *content]
+        if cfg.get("protocol") == "generateContent":
+            return self._gemini_chat(tag, content, cfg, parameters)
         body = {**parameters, "model": cfg["model"], "stream": False,
                 "messages": [{"role": "system", "content": cfg["system_prompt"]},
                              {"role": "user", "content": content}]}

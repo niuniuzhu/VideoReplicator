@@ -89,5 +89,60 @@ class CurrentConfigTest(unittest.TestCase):
             self.assertIsNot(current(path), loaded)
 
 
+class GeminiGenerateContentTest(unittest.TestCase):
+    def test_chat_uses_native_generate_content_protocol(self):
+        import json
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = initialize(root / "config.toml")
+            config = Config(path)
+            config.models["rewrite"].update(
+                base_url="https://generativelanguage.googleapis.com/v1beta",
+                model="gemini-4-neon",
+                endpoint="models/gemini-4-neon:generateContent",
+                protocol="generateContent",
+                api_key="test-gemini-key",
+                json_mode=True,
+                parameters={"max_completion_tokens": 8000, "temperature": 0.4},
+            )
+            seen = {}
+            def route(request):
+                seen["url"] = str(request.url)
+                seen["headers"] = dict(request.headers)
+                seen["body"] = json.loads(request.content)
+                return httpx.Response(200, json={
+                    "candidates": [{
+                        "finishReason": "STOP",
+                        "content": {"parts": [
+                            {"text": "thinking...", "thought": True},
+                            {"text": '{"ok": true}'},
+                        ]},
+                    }],
+                    "usageMetadata": {"totalTokenCount": 42},
+                })
+            real = httpx.Client
+            with patch("videoreplicator.models.httpx.Client",
+                       side_effect=lambda **kw: real(**kw, transport=httpx.MockTransport(route))):
+                client = ModelClient(config, "rewrite", root / "calls")
+                out = client.chat("tag", [
+                    {"type": "text", "text": "hello"},
+                    {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}},
+                ])
+            self.assertEqual(out, '{"ok": true}')
+            self.assertEqual(seen["url"], "https://generativelanguage.googleapis.com/v1beta/models/gemini-4-neon:generateContent")
+            self.assertEqual(seen["headers"].get("x-goog-api-key"), "test-gemini-key")
+            self.assertNotIn("authorization", seen["headers"])
+            self.assertEqual(seen["body"]["contents"], [{"role": "user", "parts": [
+                {"text": "hello"},
+                {"inline_data": {"mime_type": "image/png", "data": "AAAA"}},
+            ]}])
+            self.assertEqual(seen["body"]["generationConfig"], {
+                "maxOutputTokens": 8000,
+                "temperature": 0.4,
+                "responseMimeType": "application/json",
+            })
+            self.assertIn("system_instruction", seen["body"])
+
+
 if __name__ == "__main__":
     unittest.main()

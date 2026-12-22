@@ -1,6 +1,6 @@
 import {clock, delegateClicks, esc, pad2, readFileDataURL, shotNumber, time} from "./ui.js";
 import {apiResponse, post} from "./http.js";
-import {action, confirmDelete, icon, notice, route, stamp, state} from "./app.js";
+import {action, confirmDelete, empty, icon, notice, route, stamp, state} from "./app.js";
 import {renderDirections} from "./mv2-directions.js";
 import {renderLyrics} from "./mv2-lyrics.js";
 import {bind, emptyStep, holdPage, submit} from "./mv2-forms.js";
@@ -166,17 +166,26 @@ async function showProjectList(current) {
   if (!current()) return;
   const createForm = `<form id="create"><label>项目名称<input required name="name" maxlength="255"></label>${submit("创建项目")}</form>`;
   const labels = STEPS.map(([,name]) => name);
-  root.innerHTML=`<header class="page-head"><h1>MV 导演台</h1><span class="page-count">${rows.length} 个项目</span>${rows.length?`<div class="page-actions"><button class="primary" id="new-project" aria-expanded="false"><svg aria-hidden="true"><use href="#i-plus"/></svg>新建项目</button></div>`:""}</header><div id="project-form" class="studio-create" ${rows.length?"hidden":""}>${createForm}</div>
-  ${rows.length?`<div class="studio-list-head" aria-hidden="true"><span>项目</span><span>进度</span><span>更新</span><span></span></div>`:""}<div class="v2-list">${rows.map(p=>{
+  const renderRows = (list) => list.map(p=>{
     const resume=localStorage.getItem("mv2-step-"+p.id)||"";
     const [last,version,shot]=resume.split("?")[0].split("/");
     const position=[steps[last],Number(shot) && "镜 "+shot].filter(Boolean).join(" · ");
     // progress is worked out by the server from the current line, so it matches the step bar inside.
     const progress=p.progress.done;
-    return `<article><a href="#mv-studio/${esc(p.id)}"><span class="studio-list-name"><strong>${esc(p.name)}</strong><span>${esc(p.progress.label)}</span></span><span class="studio-progress" title="${esc(labels.slice(0,progress).join(" · ")||"尚未开始")}">${labels.map((label,i)=>`<i class="${i<progress?"done":i===progress?"current":""}"></i>`).join("")}</span><time>${esc(new Date(p.updated).toLocaleString("zh-CN",{hour12:false}))}</time><span class="studio-resume">${position?"上次 · "+esc(position):"打开"} ›</span></a><button type="button" class="icon-button danger" data-delete-project="${esc(p.id)}" aria-label="删除项目 ${esc(p.name)}" title="删除项目"><svg aria-hidden="true"><use href="#i-trash"/></svg></button></article>`;
-  }).join("")||'<p class="muted studio-empty">还没有 MV 项目。先创建一个项目，再上传歌曲开始。</p>'}</div>`;
+    return `<article><a href="#mv-studio/${esc(p.id)}"><span class="studio-list-name"><svg aria-hidden="true"><use href="#i-music"/></svg><strong>${esc(p.name)}</strong><span>${esc(p.progress.label)}</span></span><span class="studio-progress" title="${esc(labels.slice(0,progress).join(" · ")||"尚未开始")}">${labels.map((label,i)=>`<i class="${i<progress?"done":i===progress?"current":""}"></i>`).join("")}</span><time>${esc(new Date(p.updated).toLocaleString("zh-CN",{hour12:false}))}</time><span class="studio-resume">${position?"上次 · "+esc(position):"打开"}<svg aria-hidden="true"><use href="#i-next"/></svg></span></a><button type="button" class="icon-button danger" data-delete-project="${esc(p.id)}" aria-label="删除项目 ${esc(p.name)}" title="删除项目"><svg aria-hidden="true"><use href="#i-trash"/></svg></button></article>`;
+  }).join("");
+  root.innerHTML=`<header class="page-head"><h1>MV 导演台</h1><span class="page-count">${rows.length} 个项目</span>${rows.length?`<div class="page-actions"><button class="primary" id="new-project" aria-expanded="false"><svg aria-hidden="true"><use href="#i-plus"/></svg>新建项目</button></div>`:""}</header><div id="project-form" class="studio-create" ${rows.length?"hidden":""}>${createForm}</div>
+  ${rows.length?`<div class="filter-bar studio-list-filter"><label>项目名称<input type="search" id="mv2-project-search" placeholder="搜索项目名称" autocomplete="off"></label></div><div class="studio-list-head" aria-hidden="true"><span>项目</span><span>进度</span><span>更新</span><span></span></div>`:""}<div class="v2-list">${renderRows(rows)||empty("还没有 MV 项目","先创建一个项目，再上传歌曲开始。","film")}</div>`;
   const toggle=root.querySelector("#new-project");
-  if(toggle)toggle.onclick=()=>{const panel=root.querySelector("#project-form");panel.hidden=!panel.hidden;toggle.setAttribute("aria-expanded",String(!panel.hidden));if(!panel.hidden)panel.querySelector("input").focus();};
+  if(toggle)toggle.onclick=()=>{const panel=root.querySelector("#project-form");panel.hidden=!panel.hidden;toggle.setAttribute("aria-expanded",String(!panel.hidden));toggle.className=panel.hidden?"primary":"secondary";if(!panel.hidden)panel.querySelector("input").focus();};
+  const search=root.querySelector("#mv2-project-search");
+  if(search)search.oninput=()=>{
+    const q=search.value.trim().toLowerCase();
+    const matched=q?rows.filter(p=>p.name.toLowerCase().includes(q)):rows;
+    const head=root.querySelector(".studio-list-head");
+    if(head)head.hidden=!matched.length;
+    root.querySelector(".v2-list").innerHTML=renderRows(matched)||empty("没有符合条件的项目","调整搜索关键词，或清空搜索查看全部项目。","film");
+  };
   bind("create",async f=>{const p=await api("projects",{name:f.get("name")});if(current())location.hash="mv-studio/"+p.id+"/audio";});
   root.querySelector(".v2-list").onclick=event=>{
     const button=event.target.closest("[data-delete-project]");

@@ -83,7 +83,7 @@ export function openReferenceCompare(slot, number, {slots = [], references = [],
         <span class="v2-compare-pill is-left" data-left-label></span>
         <span class="v2-compare-pill is-right">当前使用</span>
         <div class="v2-curtain-divider" data-curtain-divider aria-hidden="true">
-          <span class="v2-curtain-knob">◀ ▶</span>
+          <span class="v2-curtain-knob"><svg aria-hidden="true"><use href="#i-prev"/></svg><svg aria-hidden="true"><use href="#i-next"/></svg></span>
         </div>
       </div>
       <div class="v2-side-stage" data-side-stage ${mode === "side" ? "" : "hidden"}>

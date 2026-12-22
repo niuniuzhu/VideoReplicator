@@ -245,10 +245,16 @@ export function mountMaterials(desk, p, board, v, snapshot, {url}, signal) {
   function paintLegend(legend, text) {
     const numbers = [...new Set([...text.matchAll(/<Picture (\d+)>/g)].map(m => Number(m[1])))].sort((a, b) => a - b);
     legend.hidden = !numbers.length;
-    legend.replaceChildren("图号对照：", ...numbers.flatMap((n, i) => {
+    const prefix = document.createElement("span");
+    prefix.className = "studio-picture-legend-title";
+    prefix.textContent = "图号对照";
+    legend.replaceChildren(prefix, ...numbers.map(n => {
       const item = document.createElement("span");
-      item.textContent = "<Picture " + n + "> " + (refs[n - 1] ? refs[n - 1].name : "本镜专用图 " + n);
-      return i ? ["；", item] : [item];
+      item.className = "studio-picture-legend-item";
+      const code = document.createElement("code");
+      code.textContent = "#" + n;
+      item.append(code, " " + (refs[n - 1] ? refs[n - 1].name : "本镜专用图 " + n));
+      return item;
     }));
   }
   function bindLegends() {

@@ -300,6 +300,34 @@ def _rewritten_prompt(result, index, locked, clip, image_count, excluded):
     return f"0–{locked:f}s: {prose}"
 
 
+def _mv2_writer_context(config, owner, board):
+    script_brief = {"sections": board.get("sections", []), "requirements": board.get("requirements", "")}
+    selected_references = None
+    if owner.startswith("mv2_"):
+        try:
+            from .mv2_projects import Projects, item
+            from .mv2_script import film_brief, picture_subjects
+            project = Projects(config.data).read(owner[4:])
+            script = item(project["scripts"], board["script_version"])
+            boards = [b for b in project.get("boards", []) if b.get("script") == board["script_version"]]
+            mv2_board = next((b for b in reversed(boards) if len(b.get("clips", [])) == len(board["clips"])),
+                             boards[-1] if boards else None)
+            refs = (mv2_board or {}).get("refs") or []
+            if script.get("document") and refs:
+                script_brief["film"] = film_brief(config.prompts, script["document"], refs)
+                subjects = picture_subjects(script["document"], refs)
+                bindings = [dict(picture=i, slot=r["name"], subject_type=r.get("subject_type"),
+                                 selected_asset=r["asset"]["name"],
+                                 **({"subject": subjects[i - 1]} if subjects[i - 1] else {}))
+                            for i, r in enumerate(refs, 1)]
+                selected_references = {"usage": config.prompts["mv2-board-references"], "pictures": bindings}
+            if project.get("song_structure"):
+                script_brief["song_structure"] = project["song_structure"]
+        except Exception:
+            pass
+    return script_brief, selected_references
+
+
 def rewrite_one_clip(config, store, owner, board, index, body, folder):
     current = clip_inputs(board, index)
     clips = board["clips"]
@@ -312,15 +340,31 @@ def rewrite_one_clip(config, store, owner, board, index, body, folder):
     excluded = current.get("excluded_images", []) if body.excluded_images is None else body.excluded_images
     count = reference_count(len(current["images"]), body.images, body.image_count, len(board["images"]))
     validate_excluded_images(excluded, count)
-    brief = {"direction": board["instruction"], "planned_shots": plan, "number": index + 1,
-             "duration_seconds": float(locked), "audio_duration_seconds": float(audio_duration),
-             "primary_picture": clips[index]["picture"],
-             "current_prompt": body.prompt if body.prompt is not None else current["prompt"],
-             "rewrite_requirements": body.requirements, "music_listening": (board.get("music_listening") or {}).get("text")}
-    if "script_version" in board:
-        brief["script_rules"] = config.prompts["mv2-shot-rewrite"]
-        brief["board_requirements"] = board.get("requirements", "")
-        brief["source_sections"] = source_sections(board, clips[index])
+    regenerate = bool(getattr(body, "regenerate", False))
+    if regenerate:
+        # Regenerate this shot from scratch with the same mv-h3-prompt rules and writer context as initial generation.
+        listening = board.get("listening") or (board.get("music_listening") or {}).get("text", "")
+        brief = {"planned_shots": plan, "music_listening": listening, "number": index + 1}
+        if body.ending_seconds:
+            brief["duration_seconds"] = float(locked)
+            brief["audio_duration_seconds"] = float(audio_duration)
+        if "script_version" in board:
+            script_brief, selected_references = _mv2_writer_context(config, owner, board)
+            brief["script"] = script_brief
+            if selected_references:
+                brief["selected_references"] = selected_references
+        elif (board.get("instruction") or "").strip():
+            brief["direction"] = board["instruction"]
+    else:
+        brief = {"direction": board["instruction"], "planned_shots": plan, "number": index + 1,
+                 "duration_seconds": float(locked), "audio_duration_seconds": float(audio_duration),
+                 "primary_picture": clips[index]["picture"],
+                 "current_prompt": body.prompt if body.prompt is not None else current["prompt"],
+                 "rewrite_requirements": body.requirements, "music_listening": (board.get("music_listening") or {}).get("text")}
+        if "script_version" in board:
+            brief["script_rules"] = config.prompts["mv2-shot-rewrite"]
+            brief["board_requirements"] = board.get("requirements", "")
+            brief["source_sections"] = source_sections(board, clips[index])
     if excluded:
         brief["removed_pictures"] = excluded
         brief["available_pictures"] = [i for i in range(1, count+1) if i not in excluded]
@@ -363,8 +407,34 @@ def rewrite_one_clip(config, store, owner, board, index, body, folder):
         else:
             mime, data = uploaded_frame(frame.data)
         add_image(label, getattr(frame, "name", label), mime, data)
+    if regenerate:
+        return regenerate_clip_content(config, board, index, count, excluded, content, folder)
     return rewrite_clip_content(config, board, index, locked, count, excluded, content, folder,
                                 update_description=getattr(body, "update_description", False))
+
+
+def regenerate_clip_content(config, board, index, count, excluded, content, folder):
+    role = "vision" if board["strategy"] == "vision_planned" else "rewrite"
+    settings = {**config.model(role), "retries": 0}
+    if board.get("writer_model"):
+        settings["model"] = board["writer_model"]
+    settings["system_prompt"] = config.prompts["mv-h3-prompt"]
+    with tempfile.TemporaryDirectory() as tmp:
+        client = ModelClient(config, role, tmp, settings=settings, call_folder=folder)
+        try:
+            result = client.chat_result("mv-h3-prompt", content, WrittenShot)
+            if result.number != index + 1:
+                raise ValueError(f"提示词返回了分镜 {result.number}，当前是分镜 {index + 1}")
+            clip = board["clips"][index]
+            prose = SHOT_HEADING.sub("", result.prompt.strip()).lstrip()
+            validate_prompt(prose, clip, count, excluded)
+            if "script_version" in board or "script" in board:
+                singing = [SingingInterval.model_validate(s) for s in (clip.get("plan") or {}).get("singing", [])]
+                prose += "\n" + vocal_footer(singing)
+            return prose
+        except ValueError as error:
+            client.validation_failed(error)
+            raise
 
 
 def rewrite_clip_content(config, board, index, locked, count, excluded, content, folder, *, update_description=False):

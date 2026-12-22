@@ -122,7 +122,7 @@ export function mountDelivery(desk, p, v, snapshot, {url}, signal, onChange = ()
           const [state, label] = stateOf(i);
           return `<li data-state="${state}"><button type="button" class="studio-gap-row" data-seek="${clips[i].start}" title="从镜 ${shotNumber(i)} 播放 · ${span(clips[i]).toFixed(1)} 秒">
             <img alt="" src="${esc(imageOf(clips[i]))}"><b>${shotNumber(i)}</b><span>${esc(title(i))}</span><small>${label}</small></button>
-            <a href="${esc(url("board/" + v + "/" + (i + 1)))}" aria-label="去拍摄镜 ${shotNumber(i)}">去拍摄 ›</a></li>`;
+            <a href="${esc(url("board/" + v + "/" + (i + 1)))}" aria-label="去拍摄镜 ${shotNumber(i)}">去拍摄<svg aria-hidden="true"><use href="#i-next"/></svg></a></li>`;
         }).join("")}</ul>`
       : `<p class="studio-allgood"><svg aria-hidden="true"><use href="#i-check"/></svg>${n} 镜都有成片，导出的全片不含代替画面。</p>`));
 

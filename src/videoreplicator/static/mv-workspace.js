@@ -90,7 +90,8 @@ export function createWorkspace(board, cards, studio) {
   const step = total > 120 ? 15 : total > 60 ? 10 : 5;
   for (let t = 0; t <= total; t += step / 2) {
     const tick = document.createElement("span");
-    if (t % step === 0) tick.textContent = clock(t);
+    // A label needs half a step of room; at the very end it would be cut off.
+    if (t % step === 0 && total - t >= step / 2) tick.textContent = clock(t);
     else tick.className = "minor";
     tick.style.left = percent(t);
     ruler.append(tick);
@@ -276,7 +277,7 @@ export function createWorkspace(board, cards, studio) {
     select(event.detail.index);
   };
   document.addEventListener("studio-select-shot", steer);
-  // On a phone the timeline folds to its header so it does not cover the picture.
+  // Where the page is one column the timeline folds to its header so it does not cover the shot.
   const fold = rail.querySelector("[data-tl-fold]");
   const folded = open => {
     rail.toggleAttribute("data-folded", !open);
@@ -284,14 +285,14 @@ export function createWorkspace(board, cards, studio) {
     fold.setAttribute("aria-label", open ? "收起轨道" : "展开轨道");
     fold.title = open ? "收起轨道" : "展开轨道";
   };
-  // Follows the window across the compact breakpoint (rotating a tablet, resizing) until the desk is replaced.
-  const phone = narrowerThan("compact");
-  folded(!phone.matches);
+  // Follows the window across the shell breakpoint (rotating a tablet, resizing) until the desk is replaced.
+  const stacked = narrowerThan("shell");
+  folded(!stacked.matches);
   const followWidth = () => {
-    if (!rail.isConnected) { phone.removeEventListener("change", followWidth); return; }
-    folded(!phone.matches);
+    if (!rail.isConnected) { stacked.removeEventListener("change", followWidth); return; }
+    folded(!stacked.matches);
   };
-  phone.addEventListener("change", followWidth);
+  stacked.addEventListener("change", followWidth);
   fold.onclick = () => folded(rail.hasAttribute("data-folded"));
   const zoom = rail.querySelector(".studio-tl-zoom");
   zoom.onclick = event => {
@@ -581,9 +582,12 @@ export function createWorkspace(board, cards, studio) {
         const stage=document.createElement("div");
         stage.className="studio-stage";
         if(still){still.dataset.stageImage="";stage.append(still);}
-        stage.append(main.querySelector(".clip-output-row"));
+        const outputRow=main.querySelector(".clip-output-row");
+        const resultInfo=outputRow.querySelector(".mv-result-info");
         const shotTray=main.querySelector(".mv-shot-tray");
-        if(shotTray)stage.append(shotTray);
+        stage.append(outputRow);
+        if(resultInfo)main.append(resultInfo);
+        if(shotTray)main.append(shotTray);
         const panel=document.createElement("div");
         panel.className="studio-shot-panel";
         panel.append(heading,main,notes);

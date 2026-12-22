@@ -45,13 +45,14 @@ export function showStoryboard(view, p, tree, n, {url, post, current, reload, bo
       const title = opening.trim().split(/[，。；;\n]/u, 1)[0] || "参考图 " + clip.picture;
       return `<li><article class="studio-shot-card" aria-labelledby="shot-card-${i}" data-shot-card="${i}">
         <figure>${picture(clip, i)}</figure>
-        <header><b>${shotNumber(i)}</b><span id="shot-card-${i}">${esc(title)}</span><span class="studio-shot-state" data-shot-state="${i}" hidden></span></header>
+        <header><b>${shotNumber(i)}</b><span id="shot-card-${i}" title="${esc(title)}">${esc(title)}</span></header>
+        <span class="studio-shot-state" data-shot-state="${i}" hidden></span>
         <small><button type="button" class="text-button v2-cue-time" data-time="${clip.start}" title="从此处试听原曲">${time(clip.start)}–${time(clip.end)}</button> · ${span.toFixed(1)} 秒${clip.plan?.entry ? " · " + esc(clip.plan.entry) : ""}${ref ? " · 主参考 图 " + clip.picture + " " + esc(ref.name) : ""}</small>
         <p id="shot-prompt-${i}">${esc(prompt(clip.prompt))}</p>
         <span role="status" class="studio-shot-note" data-frame-status="${i}"></span>
         <footer><button type="button" class="text-button" data-expand aria-expanded="false" aria-controls="shot-prompt-${i}" hidden>展开全文</button>
           <span class="studio-shot-frame-actions" data-frame-actions="${i}">${frameActions(clip, i)}</span>
-          <a href="${esc(url("board/" + n + "/" + (i + 1)))}" aria-label="去拍摄镜 ${i + 1}">去拍摄 ›</a></footer></article></li>`;
+          <a href="${esc(url("board/" + n + "/" + (i + 1)))}" aria-label="去拍摄镜 ${i + 1}">去拍摄<svg aria-hidden="true"><use href="#i-next"/></svg></a></footer></article></li>`;
     }).join("")}</ol>`;
   const all = view.querySelector("[data-frames-all]"), allStatus = view.querySelector("[data-frames-status]");
   const cutBanner = view.querySelector("[data-cut-running]");

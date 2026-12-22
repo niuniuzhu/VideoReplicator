@@ -75,6 +75,7 @@ class ClipInputs(BaseModel, extra="forbid"):
 
 
 class ClipRewrite(ClipInputs):
+    regenerate: bool = False
     update_description: bool = False
     ending_seconds: float = Field(default=0, ge=0, le=30, allow_inf_nan=False)
     requirements: str = Field(default="", max_length=4000)

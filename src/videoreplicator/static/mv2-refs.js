@@ -638,9 +638,9 @@ export async function renderReferences(view, p, page) {
           </div>
         </div>
         <div class="v2-canvas-hud" role="toolbar" aria-label="画布缩放控制">
-          <button type="button" class="icon-button" data-zoom-out title="缩小" aria-label="缩小">−</button>
+          <button type="button" class="icon-button" data-zoom-out title="缩小" aria-label="缩小"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 12h14"/></svg></button>
           <span class="v2-canvas-zoom" data-zoom-label>100%</span>
-          <button type="button" class="icon-button" data-zoom-in title="放大" aria-label="放大">+</button>
+          <button type="button" class="icon-button" data-zoom-in title="放大" aria-label="放大"><svg aria-hidden="true"><use href="#i-plus"/></svg></button>
           <button type="button" class="v2-canvas-fit" data-zoom-fit title="适应画面（双击空白处也可复位）">适应画面</button>
         </div>
       </div>

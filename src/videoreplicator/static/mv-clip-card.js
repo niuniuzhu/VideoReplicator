@@ -40,7 +40,7 @@ function createClipCard(clip, index, heading) {
           <span data-old-images class="muted" hidden></span>
         </div>
         <div class="mv-history-actions">
-          <button type="button" class="primary" data-video-preview aria-expanded="false" aria-controls="mv-player-${index}">预览</button>
+          <button type="button" class="secondary" data-video-preview aria-expanded="false" aria-controls="mv-player-${index}">预览</button>
           <button type="button" class="primary" data-generate aria-haspopup="dialog">生成视频</button>
           <button type="button" class="secondary" data-upscale aria-haspopup="dialog" hidden>生成超分</button>
           <button type="button" class="icon-button" popovertarget="mv-files-${index}" title="更多成片操作" aria-label="更多成片操作">${icon("more")}</button>
@@ -60,42 +60,70 @@ function createClipCard(clip, index, heading) {
       </div>
     </div>
       <dialog id="mv-review-${index}" class="mv-regenerate-dialog" aria-labelledby="mv-review-title-${index}">
-        <h3 tabindex="-1" id="mv-review-title-${index}"></h3>
-        <div class="mv-regenerate-body"><div class="mv-output-fields">
-        <div data-source-field><span data-source-caption></span><label>参数来源<select data-source></select></label><details data-source-change><summary>切换来源</summary></details></div>
-        <div class="mv-review-materials">
-          <div class="mv-media-field mv-reference-field" data-review-photos>
-            <span class="mv-field-label">参考画面 <span class="mv-image-count" aria-live="polite"></span></span>
-            <div class="mv-anchor"><div class="mv-images">
-              <input data-add-reference-file type="file" accept="image/png,image/jpeg,image/webp" multiple hidden>
-              <button type="button" class="mv-stack" aria-expanded="false" aria-controls="mv-run-images-${index}"></button>
-              <div class="mv-gallery" data-run-images id="mv-run-images-${index}" inert></div>
-              <button type="button" class="secondary mv-close-images">收起参考图</button>
-              <button type="button" class="mv-slot mv-add-photo" aria-label="添加参考图"><span aria-hidden="true">＋</span>参考图</button>
-              <button type="button" class="mv-add-photo-more" aria-label="添加参考图" hidden>＋</button>
-            </div></div>
+        <header class="mv-regenerate-header">
+          <div class="mv-regenerate-title-group">
+            <h3 tabindex="-1" id="mv-review-title-${index}"></h3>
           </div>
-        <section data-content>
-          <div class="mv-clip-prompt-actions">
-            <button type="button" class="text-button" data-discard-draft hidden aria-label="撤销草稿并恢复来源提示词">撤销</button>
+          <div class="mv-regenerate-header-tools">
+            <div data-source-field><span data-source-caption></span><label>参数来源<select data-source></select></label><details data-source-change><summary>切换来源</summary></details></div>
+            <button type="button" class="icon-button mv-dialog-close" data-close-dialog aria-label="关闭" title="关闭">${icon("close")}</button>
           </div>
-          <details data-prompt-editor open><summary data-prompt-label>镜头提示词</summary>
-          <textarea id="mv-run-prompt-${index}" data-run-prompt aria-label="镜头提示词" rows="5" maxlength="20000"></textarea>
-          <label>改写要求<textarea data-requirements rows="2" maxlength="4000" placeholder="例如：保留舞台和人物，改为固定近景"></textarea></label>
-          <button type="button" data-rewrite class="secondary">改写</button>
-          <small class="muted" data-rewrite-frames role="status" hidden></small>
-          <button type="button" data-undo-rewrite class="text-button" hidden>撤销本次改写</button>
-          <button type="button" data-draft class="text-button" hidden>载入上次重写草稿</button>
-        </details></section>
-        </div>${document.getElementById("mv-output-options").innerHTML}
-        <label data-seed-choice>种子策略<select data-reuse-seed><option value="">随机种子</option><option>沿用来源种子</option></select></label>
-        <label data-ending-field hidden>片尾延长（秒）<input data-ending name="ending_seconds" type="number" min="0" step="0.1" value="0" autocomplete="off" inputmode="decimal" aria-describedby="mv-ending-hint-${index}"><small class="muted" data-ending-hint id="mv-ending-hint-${index}"></small></label>
-        <div class="mv-frame-slots" data-frames id="mv-frames-${index}"></div>
-        </div></div>
+        </header>
+        <div class="mv-regenerate-body">
+          <div class="mv-regenerate-col-main">
+            <section data-content>
+              <div class="mv-clip-prompt-actions">
+                <button type="button" class="text-button" data-discard-draft hidden aria-label="撤销草稿并恢复来源提示词">撤销草稿</button>
+              </div>
+              <details data-prompt-editor open><summary data-prompt-label>镜头提示词</summary>
+              <textarea id="mv-run-prompt-${index}" data-run-prompt aria-label="镜头提示词" rows="6" maxlength="20000"></textarea>
+              <div class="mv-prompt-ai-box">
+                <div class="mv-prompt-ai-header">
+                  <span class="mv-prompt-ai-title">AI 改写提示词</span>
+                  <small class="muted" data-rewrite-frames role="status" hidden></small>
+                  <div class="mv-prompt-ai-actions">
+                    <button type="button" data-undo-rewrite class="text-button" hidden>撤销本次改写</button>
+                    <button type="button" data-draft class="text-button" hidden>载入上次重写草稿</button>
+                  </div>
+                </div>
+                <div class="mv-rewrite-row">
+                  <textarea data-requirements aria-label="改写要求" rows="2" maxlength="4000" placeholder="输入改写要求（留空则按原计划重新生成），例如：保留舞台和人物，改为固定近景"></textarea>
+                  <button type="button" data-rewrite class="v2-vary-btn"><svg aria-hidden="true"><use href="#i-wand"/></svg><span data-rewrite-label>重新生成提示词</span></button>
+                </div>
+              </div>
+            </details></section>
+          </div>
+          <div class="mv-regenerate-col-side">
+            <div class="mv-review-materials">
+              <div class="mv-media-field mv-reference-field" data-review-photos>
+                <div class="mv-section-bar">
+                  <span class="mv-field-label">参考画面 <span class="mv-image-count" aria-live="polite"></span></span>
+                  <div class="mv-reference-tools" data-reference-tools></div>
+                </div>
+                <div class="mv-anchor"><div class="mv-images">
+                  <input data-add-reference-file type="file" accept="image/png,image/jpeg,image/webp" multiple hidden>
+                  <button type="button" class="mv-stack" aria-expanded="true" aria-controls="mv-run-images-${index}" hidden></button>
+                  <div class="mv-gallery" data-run-images id="mv-run-images-${index}"></div>
+                  <button type="button" class="secondary mv-close-images" hidden>收起参考图</button>
+                  <button type="button" class="mv-slot mv-add-photo" aria-label="添加参考图"><svg aria-hidden="true"><use href="#i-plus"/></svg><span>添加</span></button>
+                  <button type="button" class="mv-add-photo-more" aria-label="添加参考图" hidden><svg aria-hidden="true"><use href="#i-plus"/></svg></button>
+                </div></div>
+              </div>
+            </div>
+            <div class="mv-output-fields">${document.getElementById("mv-output-options").innerHTML}
+              <label data-seed-choice>种子策略<select data-reuse-seed><option value="">随机种子</option><option>沿用来源种子</option></select></label>
+              <label data-ending-field hidden>片尾延长（秒）<input data-ending name="ending_seconds" type="number" min="0" step="0.1" value="0" autocomplete="off" inputmode="decimal" aria-describedby="mv-ending-hint-${index}"><small class="muted" data-ending-hint id="mv-ending-hint-${index}"></small></label>
+            </div>
+            <div class="mv-frame-slots" data-frames id="mv-frames-${index}"></div>
+          </div>
+        </div>
         <p data-rewrite-wait role="status" hidden>正在改写提示词，完成后可查看草稿。</p>
-        <p class="muted">生成时会先将修改的提示词和参考图保存为本镜默认内容。</p><p data-editor-status role="status"></p>
-        <div class="mv-review-actions"><button type="button" class="secondary" data-dismiss>取消</button>
-          <button type="button" class="primary" data-confirm-version>生成新版本</button></div>
+        <p data-editor-status role="status"></p>
+        <div class="mv-review-actions">
+          <p class="muted mv-review-note">生成时会先将修改的提示词和参考图保存为本镜默认内容。</p>
+          <button type="button" class="secondary" data-dismiss>取消</button>
+          <button type="button" class="primary" data-confirm-version>生成新版本</button>
+        </div>
       </dialog>`;
   return card;
 }
@@ -106,7 +134,7 @@ function createClipTray(index, heading) {
   tray.dataset.clipIndex = index;
   tray.hidden = true;
   tray.innerHTML = `<header><h4 id="mv-tray-title-${index}"></h4><button type="button" class="secondary">收起</button></header>
-    <div id="mv-player-${index}" hidden><div class="video-player"><video playsinline preload="none" aria-label="${heading}成片"></video></div></div>
+    <div id="mv-player-${index}" hidden><div class="video-player"><video playsinline preload="metadata" aria-label="${heading}成片"></video></div></div>
     <div id="mv-read-${index}" hidden><pre class="h3-prompt"></pre><button type="button" class="secondary" data-edit-default>编辑本镜默认提示词</button>
       <form data-default-form hidden><label>本镜默认提示词<textarea required maxlength="20000"></textarea></label>
       <button class="primary">保存默认提示词</button> <button type="button" class="secondary" data-dismiss>取消</button></form>
@@ -174,10 +202,13 @@ function bindClipPrompt(card, promptPanel, clip, clipPath, {inlinePrompt, prompt
     } catch (error) { feedback.textContent = error.message; }
     finally { form.inert = false; }
   };
-  const displayedPrompt = () => select.value && !inlinePrompt ? select.videoRequests?.get(select.value)?.clip_inputs?.prompt : effectivePrompt(clip);
+  const displayedPrompt = () => select.value ? select.videoRequests?.get(select.value)?.clip_inputs?.prompt : effectivePrompt(clip);
   const updatePrompt = () => {
     const text = displayedPrompt();
-    if (promptLabel) promptLabel.textContent = "镜头提示词";
+    if (promptLabel) {
+      const version = select.value && select.selectedIndex >= 0 ? "V" + (select.length - select.selectedIndex) : "";
+      promptLabel.textContent = version ? version + " 镜头提示词" : "镜头提示词";
+    }
     promptPanel.querySelector("pre").textContent = text ?? "此成片未保存提示词。";
     copy.disabled = !text;
     panels.updateTitle();

@@ -1,5 +1,21 @@
 @import url("tokens.css");
 
+/* Swagger UI and ReDoc render on a light page without data-theme="light"; map high-contrast light tokens. */
+:root {
+  color-scheme: light;
+  --ink: #18181c;
+  --muted: #484851;
+  --faint: #63636d;
+  --brand: #985700;
+  --success: #146c43;
+  --on-success: #fff;
+  --pending: #1455b0;
+  --on-pending: #fff;
+  --danger: #b42323;
+  --on-danger: #fff;
+  --code-bg-dark: #18181c;
+}
+
 .swagger-ui .btn, .swagger-ui select {
   box-sizing: border-box;
   min-height: var(--control-height);
@@ -16,16 +32,20 @@
 }
 .swagger-ui .info .title small {
   background: var(--muted);
+  color: #fff;
 }
 .swagger-ui .info .title small.version-stamp,
 .swagger-ui .opblock.opblock-post .opblock-summary-method {
   background: var(--success);
+  color: var(--on-success);
 }
 .swagger-ui .opblock.opblock-get .opblock-summary-method {
   background: var(--pending);
+  color: var(--on-pending);
 }
 .swagger-ui .opblock.opblock-delete .opblock-summary-method {
   background: var(--danger);
+  color: var(--on-danger);
 }
 .swagger-ui .json-schema-2020-12-expand-deep-button,
 .swagger-ui .parameter__in {
@@ -47,8 +67,9 @@
   font-size: var(--text-small);
 }
 .swagger-ui .execute-wrapper .btn.execute {
-  color: var(--on-brand);
+  color: var(--on-pending);
   background: var(--pending);
+  border-color: var(--pending);
 }
 redoc .menu-content .operation-type {
   font: 600 var(--text-small)/1.6 var(--font-ui);

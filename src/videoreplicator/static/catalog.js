@@ -1,6 +1,6 @@
 import {delegateClicks, esc, readFileDataURL} from "./ui.js";
 import {api, sendJSON} from "./http.js";
-import {action, notice} from "./app.js";
+import {action, date, empty, notice} from "./app.js";
 export const AssetLibrary = (() => {
   const base = "/api/catalog";
   function refreshDeletedImages(paths) {
@@ -166,6 +166,9 @@ export const AssetLibrary = (() => {
       el("[data-retry]").hidden = true;
       grid.inert = true;
       grid.setAttribute("aria-busy","true");
+      if (!items.length && !grid.children.length) {
+        grid.innerHTML = '<div class="catalog-skeleton" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span><span></span></div>';
+      }
       info.textContent = "正在读取图片…";
       if (select) el("footer button").disabled = true;
       el(".catalog-pages").hidden = true;
@@ -194,9 +197,13 @@ export const AssetLibrary = (() => {
           items
             .map(
               (a) =>
-                `<button type="button" data-image="${a.id}" ${select && a.missing ? "disabled" : ""}>${a.missing ? '<span class="catalog-missing">缺失资产</span>' : `<img loading="lazy" src="${base}/${a.id}/thumbnail" alt="">`}<strong>${esc(a.name)}</strong><small title="${esc(a.origins.join("、"))}">${esc(a.origins.map(shortName).join("、"))}</small></button>`,
+                `<button type="button" data-image="${a.id}" ${select && a.missing ? "disabled" : ""}>${a.missing ? '<span class="catalog-missing">缺失资产</span>' : `<img loading="lazy" src="${base}/${a.id}/thumbnail" alt="">`}<strong>${esc(a.name)}</strong><small title="${esc(a.origins.join("、"))}">${esc(a.origins.map(shortName).join("、"))}<span>${esc(date(a.created))}</span></small></button>`,
             )
-            .join("") || (filtered ? "<p>没有符合条件的图片。请调整或清除筛选。</p>" : "<p>资产库还没有图片。上传图片，或在制作中生成参考图后，就能在这里选用。</p>");
+            .join("") || empty(
+              filtered ? "没有符合条件的图片" : "资产库还没有图片",
+              filtered ? "调整或清除筛选条件查看全部图片。" : "上传图片，或在制作中生成参考图后，就能在这里选用。",
+              "image",
+            );
         el(".catalog-pages span").textContent = page + " / " + data.pages;
         el("[data-prev]").disabled = page === 1;
         el("[data-next]").disabled = page === data.pages;
@@ -262,15 +269,15 @@ export const AssetLibrary = (() => {
     try {
       const a = await request("/" + asset.id);
       panel.innerHTML = `${a.missing ? "<p>缺失资产</p>" : `<a href="${base}/${a.id}/image" target="_blank" rel="noopener"><img class="catalog-preview" src="${base}/${a.id}/image" alt="${esc(a.name)}"></a>`}
-      <p>${a.width} × ${a.height} · ${esc(a.mime)} · ${esc(asset.origins.join("、"))}</p>
+      <p class="catalog-meta">${a.width} × ${a.height} · ${esc(a.mime)} · ${esc(asset.origins.join("、"))}</p>
       ${a.sources
         .filter((s) => s.instruction)
         .map(
           (s) =>
-            `<details><summary>生图提示词${s.script ? " · 剧本第 " + esc(s.script) + " 稿" : ""}</summary><p>${esc(s.instruction)}</p></details>`,
+            `<details><summary>生图提示词${s.script ? " · 剧本第 " + esc(s.script) + " 稿" : ""}</summary><p class="catalog-prompt">${esc(s.instruction)}</p></details>`,
         )
         .join("")}
-      <details><summary>引用位置（${a.locations.length}）</summary>${a.locations.map((x) => "<p>" + esc(x) + "</p>").join("") || "<p>暂无引用</p>"}</details>
+      <details><summary>引用位置（${a.locations.length}）</summary>${a.locations.length ? `<ul class="catalog-locations">${a.locations.map((x) => "<li>" + esc(x) + "</li>").join("")}</ul>` : "<p class=\"muted\">暂无引用</p>"}</details>
       <form><label>资产名称<input maxlength="255" required value="${esc(a.name)}" ${a.missing ? "readonly" : ""}></label><button class="secondary" ${a.missing ? 'disabled title="缺失资产无法重命名"' : ""}>保存名称</button></form>
       <div class="catalog-actions">${a.missing ? "" : `<a class="secondary" href="${base}/${a.id}/image?download=true">下载原图</a>`}<button class="destructive" data-delete>永久删除</button></div><p role="status"></p>`;
       const renameForm = panel.querySelector("form");

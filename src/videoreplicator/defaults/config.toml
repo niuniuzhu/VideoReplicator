@@ -1,4 +1,7 @@
-# Relative paths are resolved against this config file, not the current directory.
+# 相对路径均相对于本配置文件所在目录解析，而非当前工作目录。
+
+# ── 全局应用参数 ──────────────────────────────────────────────────────────
+# 用于视频库上传、抽帧、音视频切片以及本地数据存储。
 [app]
 data_dir = "data"
 max_upload_mb = 500
@@ -11,6 +14,8 @@ clip_seconds = 15
 ffmpeg = "ffmpeg"
 ffprobe = "ffprobe"
 
+# ── 视觉分析模型 ──────────────────────────────────────────────────────────
+# 使用位置：视频库「视频分析」（拆解原视频镜头/画面/动作），以及 vision_planned 策略分镜。
 [models.vision]
 base_url = ""
 model = "qwen3.7-plus"
@@ -28,6 +33,8 @@ temperature = 0.2
 max_tokens = 6000
 # enable_thinking = false
 
+# ── 语音 / 歌词识别模型（ASR）─────────────────────────────────────────────
+# 使用位置：视频库分析提取人声对白；MV 导演台「音乐」步骤识别歌曲歌词与时间轴。
 [models.asr]
 max_duration_seconds = 300
 base_url = ""
@@ -44,6 +51,12 @@ retries = 2
 audio_data_uri = false
 [models.asr.parameters]
 
+# ── 编剧 / 策划 / 提示词改写模型 ──────────────────────────────────────────
+# 使用位置：
+#   1. MV 导演台：生成导演方案、撰写剧本、参考图「换一版描述」、切分镜规划、连戏复核、
+#      首次生成镜头提示词、拍摄页单镜「改写 / 重新生成提示词」。
+#   2. 视频库：视频二创改写、故事分镜生成。
+# protocol 可选：省略/chat_completions（OpenAI 兼容）或 generateContent（Google Gemini 原生）。
 [models.rewrite]
 base_url = ""
 model = ""
@@ -60,7 +73,8 @@ include_keyframes = true
 temperature = 0.6
 max_tokens = 6000
 
-# Optional PNG image service; configure to enable shared asset images.
+# ── 生图 / 修图模型（OpenAI Images 同步协议）──────────────────────────────
+# 使用位置：MV 导演台「参考图」生图与多图参考重绘、镜头首帧生图；资产库共享素材生图。
 [models.image]
 base_url = ""
 model = ""
@@ -70,6 +84,8 @@ endpoint = "images/generations"
 timeout_seconds = 180
 retries = 0
 
+# ── 视频生成模型 ──────────────────────────────────────────────────────────
+# 使用位置：MV 导演台「拍摄」页单镜生成视频、批量生成视频与超分（支持参考图/首尾帧/延续运镜）。
 [models.video]
 base_url = "https://8rd-2ayrgdeyy5whwnyjt-adfwyd0w-custom.service.onethingrobot.com"
 model = "Pika_Flex_Ref2VA_FirstLast"
@@ -77,6 +93,8 @@ api_key = ""
 api_key_env = "VIDEOREPLICATOR_VIDEO_KEY"
 timeout_seconds = 180
 
+# ── 整曲音乐听感分析模型（Gemini 原生音频协议）────────────────────────────
+# 使用位置：MV 导演台「音乐」步骤分析全曲结构、配器、情绪起伏与节拍落点。
 [models.gemini]
 base_url = "https://generativelanguage.googleapis.com/v1beta"
 model = "gemini-4-carbon"
