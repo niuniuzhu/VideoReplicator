@@ -7407,7 +7407,8 @@
             "type": "string",
             "enum": [
               "h3",
-              "pi-H3"
+              "pi-H3",
+              "V3"
             ],
             "title": "Model",
             "default": "h3"
@@ -8219,7 +8220,8 @@
             "type": "string",
             "enum": [
               "h3",
-              "pi-H3"
+              "pi-H3",
+              "V3"
             ],
             "title": "Model",
             "default": "h3"
@@ -8385,6 +8387,11 @@
               }
             ],
             "title": "Last Frame"
+          },
+          "skip_planned_first_frame": {
+            "type": "boolean",
+            "title": "Skip Planned First Frame",
+            "default": false
           }
         },
         "type": "object",
@@ -8571,6 +8578,11 @@
           "motion": {
             "type": "boolean",
             "title": "Motion",
+            "default": false
+          },
+          "next_opening": {
+            "type": "boolean",
+            "title": "Next Opening",
             "default": false
           },
           "source_job": {

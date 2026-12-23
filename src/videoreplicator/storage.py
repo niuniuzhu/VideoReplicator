@@ -465,7 +465,8 @@ class Store:
                             return existing
                 else:
                     self._require_available_clip(con, request, {role: True for role, *_ in frame_images if isinstance(role, int)})
-                    if "first_frame" not in request and all(role != "first_frame" for role, *_ in frame_images):
+                    if (not request.get("skip_planned_first_frame") and "first_frame" not in request
+                            and all(role != "first_frame" for role, *_ in frame_images)):
                         planned = self._planned_first_frame(con, request)
                         if planned:
                             request["first_frame"] = planned

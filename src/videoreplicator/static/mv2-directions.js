@@ -30,7 +30,7 @@ export async function renderDirections(view,p,{post,go,url,reload,current,line,w
   if(format!==AUTO && !formats.some(f=>f.key===format))format=AUTO;
   const formatChoice=(key,label,summary)=>`<label><input type="radio" name="format" value="${key}"${key===format?" checked":""}><span><b>${esc(label)}</b><small>${esc(summary)}</small></span></label>`;
   view.innerHTML=`<section class="direction-library"><nav class="direction-index" aria-label="方案目录">
-    <header><h2>候选方案</h2><span data-total></span>
+    <header><h2>候选方案</h2><span data-total></span><span class="direction-unread-count" data-unread-count hidden></span>
       <button type="button" class="text-button" data-select-mode aria-pressed="false" hidden>选择</button>
       ${ready?`<button type="button" class="icon-button" data-generate aria-label="生成方案" title="生成方案"><svg aria-hidden="true"><use href="#i-plus"/></svg></button>`:""}</header>
     ${!ready && entries.length?`<p class="direction-blocked muted" role="note">歌曲分析未完成，暂不能生成新方案。${link(url("audio"),"去歌曲")}</p>`:""}
@@ -60,6 +60,28 @@ export async function renderDirections(view,p,{post,go,url,reload,current,line,w
   const key="mv2-direction-reader-"+p.id, rev=()=>encodeURIComponent(p.updated);
   const taskBox=view.querySelector(".direction-task"),action=taskBox.querySelector("button");
   const seenKey="mv2-direction-task-seen-"+p.id;
+  const readKey="mv2-direction-read-"+p.id;
+  const readIds=new Set();
+  try{
+    const saved=JSON.parse(localStorage.getItem(readKey) || "[]");
+    if(Array.isArray(saved))saved.forEach(id=>readIds.add(id));
+  }catch{}
+  if(line?.direction)readIds.add(line.direction);
+  for(const s of p.scripts || [])if(s.direction_id)readIds.add(s.direction_id);
+  const isUnread=id=>!readIds.has(id);
+  function saveRead(){
+    try{
+      const valid=new Set(entries.map(e=>e.direction.id));
+      const kept=[...readIds].filter(id=>valid.has(id));
+      localStorage.setItem(readKey,JSON.stringify(kept));
+    }catch{}
+  }
+  function paintUnreadSummary(){
+    const count=entries.filter(e=>isUnread(e.direction.id)).length;
+    const badge=view.querySelector("[data-unread-count]");
+    badge.hidden=!count;
+    badge.textContent=count?count+" 未读":"";
+  }
   const picked=new Set();
   let timer, epoch=0, selecting=false, shown="";
 
@@ -67,14 +89,17 @@ export async function renderDirections(view,p,{post,go,url,reload,current,line,w
     view.querySelector("[data-total]").textContent=entries.length;
     list.innerHTML=entries.map(({run,direction:d})=>{
       const brief=run.instruction?.trim();
+      const unread=isUnread(d.id);
+      const tag=line?.direction===d.id?"<small>当前</small>":unread?'<small class="direction-unread-tag">未读</small>':"";
       return `<div class="direction-row">
       <input type="checkbox" value="${esc(d.id)}" aria-label="选中 ${esc(d.title)}"${picked.has(d.id)?" checked":""}${selecting?"":" hidden"}>
-      <button type="button" data-choice="${esc(d.id)}" aria-current="${d.id===shown}"><span class="direction-row-text"><strong>${esc(d.title)}</strong>${formatName(d.format)?`<span>${esc(formatName(d.format))}</span>`:""}${brief?`<span class="direction-row-brief" title="${esc(brief)}">${esc(brief)}</span>`:""}</span>${line?.direction===d.id?"<small>当前</small>":""}</button></div>`;
+      <button type="button" data-choice="${esc(d.id)}" aria-current="${d.id===shown}" data-unread="${unread}"><span class="direction-row-text"><strong class="direction-row-title">${unread?'<span class="direction-unread-dot" aria-hidden="true"></span>':""}<span>${esc(d.title)}</span></strong>${formatName(d.format)?`<span>${esc(formatName(d.format))}</span>`:""}${brief?`<span class="direction-row-brief" title="${esc(brief)}">${esc(brief)}</span>`:""}</span>${tag}</button></div>`;
     }).join("");
-    picker.innerHTML=entries.map(({direction:d})=>`<option value="${esc(d.id)}">${esc(d.title)}</option>`).join("");
+    picker.innerHTML=entries.map(({direction:d})=>`<option value="${esc(d.id)}">${isUnread(d.id)?"● ":""}${esc(d.title)}</option>`).join("");
     picker.value=shown;
     picker.closest("label").hidden=!entries.length;
     modeButton.hidden=!entries.length;
+    paintUnreadSummary();
     paintBulk();
   }
   function paintBulk(){
@@ -261,6 +286,19 @@ export async function renderDirections(view,p,{post,go,url,reload,current,line,w
     const {run,direction:d}=entries.find(e=>e.direction.id===id) || entries[0];
     shown=d.id;
     sessionStorage.setItem(key,d.id);
+    if(isUnread(d.id)){
+      readIds.add(d.id);
+      saveRead();
+      const btn=list.querySelector(`[data-choice="${CSS.escape(d.id)}"]`);
+      if(btn){
+        btn.dataset.unread="false";
+        btn.querySelector(".direction-unread-dot")?.remove();
+        btn.querySelector(".direction-unread-tag")?.remove();
+      }
+      const opt=picker.querySelector(`option[value="${CSS.escape(d.id)}"]`);
+      if(opt)opt.textContent=d.title;
+      paintUnreadSummary();
+    }
     picker.value=d.id;
     list.querySelectorAll("[data-choice]").forEach(b=>b.setAttribute("aria-current",String(b.dataset.choice===d.id)));
     show(run,d);

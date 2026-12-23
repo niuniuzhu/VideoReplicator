@@ -42,7 +42,25 @@ function takeRow(base, board, job, number, choose) {
   return row;
 }
 
-function renderGroups(groups, feedback, sources, version, {base, board, role, neighbor, choose}) {
+function plannedFrameButton(shot, frame, tag, choose) {
+  const pick = document.createElement("button");
+  pick.type = "button";
+  pick.className = "secondary";
+  const img = new Image();
+  img.alt = "";
+  img.loading = "lazy";
+  img.src = frame.url;
+  const caption = document.createElement("span");
+  caption.textContent = `镜 ${shotNumber(shot)}${tag}`;
+  pick.append(img, caption);
+  pick.onclick = () => {
+    const name = `镜 ${shotNumber(shot)} · 分镜首帧`;
+    choose({name, url:frame.url, planned:true}, img, name);
+  };
+  return pick;
+}
+
+function renderGroups(groups, feedback, sources, version, {base, board, index, role, neighbor, choose}) {
   groups.replaceChildren();
   const byShot = new Map();
   for (const job of sources.filter(j => j.version === version)) {
@@ -50,12 +68,34 @@ function renderGroups(groups, feedback, sources, version, {base, board, role, ne
     byShot.get(job.clip_index).push(job);
   }
   const adjacent = version === board.number ? neighbor : -1;
+  const plannedShots = version === board.number
+    ? board.clips
+        .map((clip, i) => (clip.first_frame?.planned && clip.first_frame?.url ? [i, clip.first_frame] : null))
+        .filter(Boolean)
+        .sort(([a], [b]) => Number(b === adjacent) - Number(a === adjacent) || Number(b === index) - Number(a === index) || a - b)
+    : [];
   const order = [...byShot.keys()].sort((a,b) => Number(b===adjacent)-Number(a===adjacent) || a-b);
   feedback.textContent = "";
+  if (plannedShots.length) {
+    const group = document.createElement("details");
+    group.className = "mv-planned-group";
+    group.open = true;
+    const summary = document.createElement("summary");
+    summary.textContent = `分镜首帧（${plannedShots.length} 张）`;
+    const grid = document.createElement("div");
+    grid.className = "mv-planned-grid";
+    for (const [shot, frame] of plannedShots) {
+      const tag = shot === adjacent ? (role === "first_frame" ? " · 上一镜" : " · 下一镜")
+        : shot === index ? " · 本镜" : "";
+      grid.append(plannedFrameButton(shot, frame, tag, choose));
+    }
+    group.append(summary, grid);
+    groups.append(group);
+  }
   if (!order.length) {
     const emptyNote = document.createElement("p");
     emptyNote.className = "mv-picker-empty";
-    emptyNote.textContent = "此版本暂无成片";
+    emptyNote.textContent = plannedShots.length ? "此版本暂无成片，可先选用上方分镜首帧" : "此版本暂无成片";
     groups.append(emptyNote);
     return;
   }
@@ -65,7 +105,7 @@ function renderGroups(groups, feedback, sources, version, {base, board, role, ne
     const takes = byShot.get(shot);
     summary.textContent = "镜 " + shotNumber(shot) + (shot===adjacent ? (role === "first_frame" ? " · 上一镜" : " · 下一镜") : "");
     group.append(summary);
-    group.open = shot === order[0];
+    group.open = !plannedShots.length && shot === order[0];
     takes.forEach((job,i) => group.append(takeRow(base, board, job, takes.length-i, choose)));
     groups.append(group);
   }
@@ -112,7 +152,7 @@ export async function openFrameLibrary(library, {board, base, index, role, neigh
     leave();
   }
   function render() {
-    renderGroups(groups, feedback, sources, Number(versions.value), {base, board, role, neighbor, choose});
+    renderGroups(groups, feedback, sources, Number(versions.value), {base, board, index, role, neighbor, choose});
   }
   versions.onchange = render;
   async function load() {

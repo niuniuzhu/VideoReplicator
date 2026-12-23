@@ -69,8 +69,11 @@ function mountFrameSlot(panel, board, index, role, {base, updateSummary, onReadC
   const label = frameLabels[role];
   let motion;
   let value;
+  let skipPlanned = false;
   let jobs = [];
   const first = role === "first_frame";
+  const plannedFirst = first && board.clips[index]?.first_frame?.planned && board.clips[index].first_frame.url
+    ? board.clips[index].first_frame : null;
   const preferred = first ? "last_frame" : "first_frame";
   const neighbor = index + (first ? -1 : 1);
   const slot = document.createElement("div");
@@ -79,12 +82,13 @@ function mountFrameSlot(panel, board, index, role, {base, updateSummary, onReadC
     : entry === "新镜硬切" ? "新镜硬切 · 通常不接上一镜尾帧" : "";
   slot.innerHTML = `<div class="mv-frame-head"><strong>${label}</strong>${entryHint ? `<small class="mv-frame-hint muted">${entryHint}</small>` : ""}</div><span class="muted" data-frame-empty>未设置</span>
     <div data-choice></div><div class="mv-frame-actions">
-    <button type="button" class="secondary" data-library>从成片取帧</button>
+    <button type="button" class="secondary" data-library>取分镜/成片帧</button>
     <button type="button" class="secondary" data-upload>上传图片</button>
     <button type="button" class="icon-button" data-remove hidden aria-label="移除${label}" title="移除${label}">${icon("close")}</button>
     <input type="file" accept="image/png,image/jpeg,image/webp" hidden></div>
     <span role="status"></span>`;
   panel.append(slot);
+  const emptyBox = slot.querySelector("[data-frame-empty]");
   const choice = slot.querySelector("[data-choice]");
   const library = slot.querySelector("[data-library]");
   const remove = slot.querySelector("[data-remove]");
@@ -99,25 +103,67 @@ function mountFrameSlot(panel, board, index, role, {base, updateSummary, onReadC
     choice.after(label);
   }
   const upload = bindFrameUpload(slot, select, onReadChange);
+  function showPlannedDefault() {
+    const img = new Image();
+    img.alt = "";
+    img.src = plannedFirst.url;
+    const preview = document.createElement("span");
+    preview.className = "mv-frame-thumb";
+    preview.append(img);
+    const caption = document.createElement("span");
+    caption.dataset.frameCaption = "";
+    caption.textContent = "分镜首帧";
+    const sub = document.createElement("small");
+    sub.textContent = "默认沿用 · 来自当前分镜";
+    caption.append(sub);
+    remove.hidden = false;
+    remove.setAttribute("aria-label", "本版不用分镜首帧");
+    remove.title = "本版不用分镜首帧";
+    emptyBox.hidden = true;
+    choice.replaceChildren(preview, caption, remove);
+  }
+  function showSkippedStatus() {
+    status.dataset.tone = "";
+    status.textContent = "已跳过分镜首帧 ";
+    const restoreBtn = document.createElement("button");
+    restoreBtn.type = "button";
+    restoreBtn.className = "text-button";
+    restoreBtn.dataset.restorePlanned = "";
+    restoreBtn.textContent = "恢复沿用";
+    restoreBtn.onclick = () => {
+      skipPlanned = false;
+      showFrame(null);
+      panel.dispatchEvent(new Event("framechange"));
+    };
+    status.append(restoreBtn);
+  }
   function showFrame(frame, img, description, continueMotion) {
     upload.cancel();
     value = frame;
+    if (frame) skipPlanned = false;
     recommendation = null;
     status.dataset.tone = "";
     status.textContent = "";
+    remove.setAttribute("aria-label", `移除${label}`);
+    remove.title = `移除${label}`;
     remove.hidden = !frame;
-    slot.querySelector("[data-frame-empty]").hidden = Boolean(frame);
     if (first) {
       motion.checked = Boolean(continueMotion);
       motion.parentElement.hidden = frame?.edge !== "last_frame";
     }
     if (frame) {
+      emptyBox.hidden = true;
       const preview = document.createElement("span");
       preview.className = "mv-frame-thumb";
       preview.append(img);
       choice.replaceChildren(preview, frameCaption(frame, description), remove);
+    } else if (plannedFirst && !skipPlanned) {
+      showPlannedDefault();
     } else {
+      emptyBox.textContent = plannedFirst && skipPlanned ? "本版不使用分镜首帧" : "未设置";
+      emptyBox.hidden = false;
       choice.replaceChildren();
+      if (plannedFirst && skipPlanned) showSkippedStatus();
       recommend();
     }
     updateSummary();
@@ -128,44 +174,79 @@ function mountFrameSlot(panel, board, index, role, {base, updateSummary, onReadC
     panel.dispatchEvent(new Event("framechange"));
   }
   function recommend() {
-    if (value || panel.hidden) return;
+    if (value || panel.hidden || (plannedFirst && !skipPlanned)) return;
     const incoming = board.clips[first ? index : index + 1]?.plan;
-    if (incoming && incoming.entry !== "同镜续段") return;
+    const allowClipRec = !incoming || incoming.entry === "同镜续段";
     const choiceId = board.clips[neighbor]?.selected_video;
-    const job = jobs.find(j => j.id === choiceId && j.status === "succeeded")
-      || jobs.find(j => j.request.clip_index === neighbor && j.status === "succeeded");
-    if (!job) { choice.replaceChildren(); recommendation = null; return; }
-    if (recommendation === job.id) return;
-    recommendation = job.id;
-    const button = document.createElement("button");
-    button.type = "button"; button.className = "mv-frame-recommend";
-    const img = frameThumbnail(base, job.id, preferred);
-    button.disabled = true;
-    img.onload = () => { button.disabled = false; };
-    img.onerror = () => {
-      if (choice.contains(button)) {
-        status.dataset.tone = "error";
-        status.textContent = "推荐画面读取失败，可从成片重新选取或上传图片。";
-      }
-    };
-    const description = `镜 ${shotNumber(neighbor)} 的${frameLabels[preferred]}`;
-    button.append(img, "使用" + description);
-    button.onclick = () => select({job_id:job.id, edge:preferred}, img,
-      `镜 ${shotNumber(neighbor)} · ${date(job.created_at)} · ${frameLabels[preferred]}`);
-    choice.replaceChildren(button);
+    const job = allowClipRec
+      ? (jobs.find(j => j.id === choiceId && j.status === "succeeded")
+        || jobs.find(j => j.request.clip_index === neighbor && j.status === "succeeded"))
+      : null;
+    if (job) {
+      if (recommendation === job.id) return;
+      recommendation = job.id;
+      const button = document.createElement("button");
+      button.type = "button"; button.className = "mv-frame-recommend";
+      const img = frameThumbnail(base, job.id, preferred);
+      button.disabled = true;
+      img.onload = () => { button.disabled = false; };
+      img.onerror = () => {
+        if (choice.contains(button)) {
+          status.dataset.tone = "error";
+          status.textContent = "推荐画面读取失败，可从分镜/成片重新选取或上传图片。";
+        }
+      };
+      const description = `镜 ${shotNumber(neighbor)} 的${frameLabels[preferred]}`;
+      button.append(img, "使用" + description);
+      button.onclick = () => select({job_id:job.id, edge:preferred}, img,
+        `镜 ${shotNumber(neighbor)} · ${date(job.created_at)} · ${frameLabels[preferred]}`);
+      choice.replaceChildren(button);
+      return;
+    }
+    const nextPlanned = !first && board.clips[neighbor]?.first_frame?.planned && board.clips[neighbor].first_frame.url
+      ? board.clips[neighbor].first_frame : null;
+    if (nextPlanned) {
+      const recKey = "planned:" + neighbor + ":" + nextPlanned.url;
+      if (recommendation === recKey) return;
+      recommendation = recKey;
+      const button = document.createElement("button");
+      button.type = "button"; button.className = "mv-frame-recommend";
+      const img = new Image();
+      img.alt = "";
+      img.loading = "lazy";
+      img.src = nextPlanned.url;
+      const description = `镜 ${shotNumber(neighbor)} 的分镜首帧`;
+      button.append(img, "使用" + description);
+      button.onclick = () => select(
+        {name:`镜 ${shotNumber(neighbor)} · 分镜首帧`, url:nextPlanned.url, planned:true},
+        img, `镜 ${shotNumber(neighbor)} · 分镜首帧`);
+      choice.replaceChildren(button);
+      return;
+    }
+    choice.replaceChildren();
+    recommendation = null;
   }
   remove.onclick = () => {
-    showFrame(null);
+    if (!value && plannedFirst && !skipPlanned) {
+      skipPlanned = true;
+      showFrame(null);
+    } else {
+      skipPlanned = false;
+      showFrame(null);
+    }
     panel.dispatchEvent(new Event("framechange"));
   };
   library.onclick = () => openFrameLibrary(library, {board, base, index, role, neighbor, select});
   function restore(request) {
     const frame = request[role];
     if (!frame) {
+      skipPlanned = Boolean(plannedFirst && request.skip_planned_first_frame);
       showFrame(null);
-      if (role === "first_frame" && board.clips[index]?.first_frame?.planned) {
-        status.textContent = "未另选时将沿用分镜页已生成的首帧";
-      }
+      return;
+    }
+    if (plannedFirst && frame.planned && frame.url === plannedFirst.url) {
+      skipPlanned = false;
+      showFrame(null);
       return;
     }
     const img = new Image();
@@ -174,7 +255,10 @@ function mountFrameSlot(panel, board, index, role, {base, updateSummary, onReadC
     const motionSaved = frame.job_id && frame.edge === "last_frame" && (request.video_url || request.continue_motion);
     showFrame(frame, img, frame.name || label, motionSaved);
   }
-  return {role, restore, upload, get frame() { return value; },
+  return {role, restore, upload,
+    get frame() { return value; },
+    get effectiveFrame() { return value || (plannedFirst && !skipPlanned ? plannedFirst : null); },
+    get skipPlanned() { return Boolean(plannedFirst && !value && skipPlanned); },
     get continueMotion() { return motion?.checked; },
     update(history) { jobs = history; recommend(); }};
 }
@@ -185,7 +269,7 @@ function rewriteFrameParameters(frames) {
   ]));
 }
 
-async function generationFrameParameters(frames, continueMotion) {
+async function generationFrameParameters(frames, continueMotion, skipPlannedFirstFrame) {
   const parameters = {};
   for (const [role, frame] of Object.entries(frames)) {
     if (frame.job_id) {
@@ -197,6 +281,7 @@ async function generationFrameParameters(frames, continueMotion) {
     }
   }
   if (continueMotion) parameters.continue_motion = true;
+  if (skipPlannedFirstFrame) parameters.skip_planned_first_frame = true;
   return parameters;
 }
 
@@ -207,7 +292,7 @@ export function setupFramePicker(card, board, index, onReadChange) {
   const slots = Object.keys(frameLabels).map(role =>
     mountFrameSlot(panel, board, index, role, {base, updateSummary, onReadChange}));
   function updateSummary() {
-    const labels = slots.filter(slot => slot.frame).map(slot => frameLabels[slot.role]);
+    const labels = slots.filter(slot => slot.effectiveFrame).map(slot => frameLabels[slot.role]);
     hint.textContent = labels.length ? "将参考" + labels.join("、") : "";
     hint.hidden = !labels.length;
   }
@@ -218,11 +303,20 @@ export function setupFramePicker(card, board, index, onReadChange) {
   function selectedFrames() {
     return Object.fromEntries(slots.filter(slot => slot.frame).map(slot => [slot.role, slot.frame]));
   }
+  function effectiveFrames() {
+    return Object.fromEntries(slots.filter(slot => slot.effectiveFrame).map(slot => [slot.role, slot.effectiveFrame]));
+  }
   return {updateSummary,
     get reading() { return slots.some(slot => slot.upload.reading); },
     restore(request) { slots.forEach(slot => slot.restore(request)); },
     update(history) { slots.forEach(slot => slot.update(history)); },
-    rewriteFrames() { return rewriteFrameParameters(selectedFrames()); },
-    submission() { return generationFrameParameters(selectedFrames(), slots.some(slot => slot.continueMotion)); }
+    rewriteFrames() { return rewriteFrameParameters(effectiveFrames()); },
+    submission() {
+      return generationFrameParameters(
+        selectedFrames(),
+        slots.some(slot => slot.continueMotion),
+        slots.some(slot => slot.skipPlanned)
+      );
+    }
   };
 }

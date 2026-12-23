@@ -1,4 +1,4 @@
-dialog.batch {width:min(52rem,calc(100% - var(--space-6)));max-height:90dvh;padding:var(--space-4);overflow:hidden}
+dialog.batch {width:min(56rem,calc(100% - var(--space-6)));max-height:90dvh;padding:var(--space-4);overflow:hidden}
 dialog.batch[open] {display:flex;flex-direction:column}
 .batch .batch-body {overflow-y:auto;overscroll-behavior:contain;min-height:0;border-top:1px solid var(--line)}
 .batch header, .batch .toolbar, .batch .shot {display:flex;gap:var(--space-3)}
@@ -18,8 +18,11 @@ dialog.batch[open] {display:flex;flex-direction:column}
 .batch .shot {align-items:flex-start;border-top:1px solid var(--line);padding-block:var(--space-3)}
 .batch .shot:first-child {border-top:0}
 .batch img {width:4.5rem;height:auto;aspect-ratio:16/10;object-fit:cover;border-radius:var(--radius-control);background:var(--media-bg)}
-.batch .caption {display:grid;gap:var(--space-1);flex:1}
-.batch .choices {display:grid;align-items:center;gap:var(--space-3);grid-template-columns:minmax(5.5rem,1fr) auto auto;width:22rem;max-width:100%;flex-shrink:0}
+.batch .caption {display:grid;gap:var(--space-1);flex:1;min-width:0}
+.batch .frame-source {font-size:var(--text-small);color:var(--muted)}
+.batch .frame-source[data-override="true"] {color:var(--warning)}
+.batch .choices {display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1) var(--space-3);width:26rem;max-width:100%;flex-shrink:0}
+.batch .choices label[hidden] {display:none}
 .batch label {display:inline-flex;align-items:center;gap:var(--space-1);margin:0;min-height:var(--control-height);white-space:nowrap}
 .batch input {width:1rem;height:1rem;accent-color:var(--brand)}
 .batch input[type=checkbox] {margin:0;flex:none}

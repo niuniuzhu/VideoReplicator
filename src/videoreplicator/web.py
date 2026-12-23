@@ -64,6 +64,7 @@ class MVVideoOptions(MVOutputOptions):
     seed: str | None = Field(default=None, pattern=r"^\d{1,20}$")
     first_frame: ClipFrame | UploadedFrame | None = None
     last_frame: ClipFrame | UploadedFrame | None = None
+    skip_planned_first_frame: bool = False
 
 
 class ClipInputs(BaseModel, extra="forbid"):
@@ -126,6 +127,8 @@ def video_job_request(store, current, record_id, version, clip_index, body):
         request["seed"] = None
     if body.edit_number is not None:
         request["edit_number"] = body.edit_number
+    if body.skip_planned_first_frame:
+        request["skip_planned_first_frame"] = True
     images = []
     for slot, image in sorted(body.images.items()):
         mime, data = mv_records_store.uploaded_frame(image.data)

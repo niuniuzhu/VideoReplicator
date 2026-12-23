@@ -60,6 +60,7 @@ export function openBatch(owner, version, clips, trigger, onState, {only} = {}) 
       generate: !shot.existing && !shot.active,
       tail: clips[index]?.plan?.entry === "同镜续段",
       motion: false,
+      next_opening: false,
       ending_seconds: 0
     }));
   }
@@ -118,16 +119,44 @@ export function openBatch(owner, version, clips, trigger, onState, {only} = {}) 
     $("history").disabled = busy;
   }
   function syncRow(row, index) {
+    const shot = board.shots[index];
     const choice = choices[index];
     const previous = board.shots[index - 1];
+    const nextShot = board.shots[index + 1];
     const canUseTail = previous && choice.generate &&
       (choices[index - 1].generate || previous.existing || previous.active);
+    const hasNextOpening = Boolean(nextShot?.opening_frame);
+    const canUseNextOpening = hasNextOpening && choice.generate;
     if (editing && !canUseTail) choice.tail = false;
     if (editing && !choice.tail) choice.motion = false;
+    if (editing && !canUseNextOpening) choice.next_opening = false;
     for (const input of row.querySelectorAll('input[type="checkbox"]')) {
-      input.checked = choice[input.name];
-      input.disabled = !editing || (input.name !== "generate" &&
-        (!canUseTail || (input.name === "motion" && !choice.tail)));
+      input.checked = Boolean(choice[input.name]);
+      if (input.name === "next_opening") {
+        input.parentElement.hidden = !hasNextOpening && !choice.next_opening;
+        input.disabled = !editing || !canUseNextOpening;
+      } else {
+        input.disabled = !editing || (input.name !== "generate" &&
+          (!canUseTail || (input.name === "motion" && !choice.tail)));
+      }
+    }
+    const sourceHint = row.querySelector("[data-frame-source]");
+    if (sourceHint) {
+      if (!choice.generate) {
+        sourceHint.textContent = "";
+        sourceHint.hidden = true;
+        sourceHint.dataset.override = "";
+      } else {
+        const parts = [];
+        const override = Boolean(choice.tail && shot.opening_frame);
+        if (override) parts.push("首帧：改接上一镜尾帧（覆盖分镜首帧）");
+        else if (choice.tail) parts.push("首帧：接上一镜尾帧");
+        else if (shot.opening_frame) parts.push("首帧：沿用分镜首帧");
+        if (choice.next_opening) parts.push(`尾帧：接镜 ${shotNumber(index + 1)} 分镜首帧`);
+        sourceHint.textContent = parts.join(" · ");
+        sourceHint.hidden = !parts.length;
+        sourceHint.dataset.override = override ? "true" : "";
+      }
     }
     const ending = row.querySelector('[name="ending_seconds"]');
     if (ending) ending.disabled = !editing || !choice.generate || !Number(ending.max);
@@ -164,7 +193,8 @@ export function openBatch(owner, version, clips, trigger, onState, {only} = {}) 
       bulkBar.innerHTML = `<button type="button" class="text-button" data-bulk="missing">仅选缺片</button>
         <button type="button" class="text-button" data-bulk="all">全选</button>
         <button type="button" class="text-button" data-bulk="none">全不选</button>
-        <button type="button" class="text-button" data-bulk="tail">全部接尾帧</button>`;
+        <button type="button" class="text-button" data-bulk="tail">全部接尾帧</button>
+        <button type="button" class="text-button" data-bulk="next-opening">全部接下一镜首帧</button>`;
       shots.before(bulkBar);
       bulkBar.onclick = event => {
         const mode = event.target.closest("[data-bulk]")?.dataset.bulk;
@@ -172,21 +202,24 @@ export function openBatch(owner, version, clips, trigger, onState, {only} = {}) 
         board.shots.forEach((shot, i) => {
           if (shot.active) return;
           if (mode === "all") choices[i].generate = true;
-          else if (mode === "none") { choices[i].generate = false; choices[i].tail = false; choices[i].motion = false; }
+          else if (mode === "none") { choices[i].generate = false; choices[i].tail = false; choices[i].motion = false; choices[i].next_opening = false; }
           else if (mode === "missing") choices[i].generate = !shot.existing;
           else if (mode === "tail" && i > 0 && choices[i].generate) choices[i].tail = true;
+          else if (mode === "next-opening" && choices[i].generate && board.shots[i + 1]?.opening_frame) choices[i].next_opening = true;
         });
         render();
       };
     }
     bulkBar.hidden = !editing || board.shots.length < 2;
+    const bulkNextOpening = bulkBar.querySelector('[data-bulk="next-opening"]');
+    if (bulkNextOpening) bulkNextOpening.hidden = !board.shots.some((_, i) => board.shots[i + 1]?.opening_frame);
     // Rows are rebuilt; a focused checkbox or field is focused again in its new row.
     const focused = shots.contains(document.activeElement) && document.activeElement;
     const focusKey = focused && [focused.closest(".shot")?.dataset.index, focused.name];
     shots.replaceChildren(...board.shots.map((shot, i) => {
       const row = shotTemplate.cloneNode(true);
       row.dataset.index = i;
-      row.querySelector("img").src = shot.image;
+      row.querySelector("img").src = shot.opening_frame || shot.image;
       const choice = choices[i];
       const state = editing ? "" : board.run.items[i].state;
       row.dataset.state = state;
@@ -254,7 +287,7 @@ export function openBatch(owner, version, clips, trigger, onState, {only} = {}) 
       load(editing ? await request("",{previous:board.run?.id || "",model:$("model").value,resolution:$("resolution").value,ratio:$("ratio").value,
         seed_mode:$("seed-mode").value,
         shots:choices.map((shot, i) => {
-          if (!shot.generate) return {...shot, ending_seconds:0};
+          if (!shot.generate) return {...shot, next_opening:false, ending_seconds:0};
           if (shot.tail && !choices[i-1].generate && board.shots[i-1].active) {
             return {...shot, source_job:board.shots[i-1].active};
           }

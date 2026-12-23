@@ -18,6 +18,7 @@ class ShotChoice(BaseModel):
     generate: bool
     tail: bool = False
     motion: bool = False
+    next_opening: bool = False
     source_job: str | None = Field(default=None, max_length=100)
 
 
@@ -49,9 +50,12 @@ def setup(con, owner, version):
         take = clip.get("selected_video")
         if take not in history:
             take = history[0] if history else None
+        first_frame = clip.get("first_frame")
+        opening_frame = first_frame["url"] if isinstance(first_frame, dict) and first_frame.get("planned") and first_frame.get("url") else None
         shots.append({"start": clip["start"], "end": clip["end"], "existing": take, "active": active.get(i),
                       "seed_source": "take" if take_seeds.get(take) else "board" if default_seed else "random",
                       "seed": (take_seeds.get(take) if take else None) or default_seed,
+                      "opening_frame": opening_frame,
                       "image": (clip.get("image_overrides", {}).get(str(clip["picture"])) or
                                 board["images"][clip["picture"]-1])["url"]})
     return shots
@@ -81,6 +85,8 @@ def start(store, owner, version, body):
             validate_ending({"clips": shots}, i, choice.ending_seconds)
             if (choice.tail and (not i or not choice.generate)) or (choice.motion and not choice.tail):
                 raise ValueError("衔接设置无效")
+            if choice.next_opening and (not choice.generate or i + 1 >= len(shots) or not shots[i + 1].get("opening_frame")):
+                raise ValueError(f"分镜 {i + 1} 无法衔接下一镜分镜首帧")
             if choice.tail and not body.shots[i-1].generate:
                 source = choice.source_job or shots[i-1]["active"]
                 if choice.source_job and not con.execute("""SELECT 1 FROM jobs WHERE id=? AND kind='video_generation'
@@ -206,6 +212,12 @@ def _advance_item(store, config, row, plan, index, output, token):
     request = {"mv_record_id": owner, "version": version, "clip_index": index, "batch_token": token,
                "ending_seconds": item.get("ending_seconds", 0),
                **output, "base_url": current.model("video")["base_url"].rstrip("/")}
+    if item.get("next_opening"):
+        with store.connect() as con:
+            next_planned = store._planned_first_frame(con, {"mv_record_id": owner, "version": version, "clip_index": index + 1})
+        if not next_planned:
+            raise ValueError(f"分镜 {index + 2} 的分镜首帧已不存在，请重新配置队列")
+        request["last_frame"] = {**next_planned, "name": f"镜 {index + 2:02d} · 分镜首帧"}
     if plan.get("seed_mode") == "reuse":
         request["seed"] = item.get("seed")
     elif "seed_mode" in plan:

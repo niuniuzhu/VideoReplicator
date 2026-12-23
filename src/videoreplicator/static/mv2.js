@@ -193,7 +193,7 @@ async function showProjectList(current) {
     if(!p)return;
     confirmDelete("删除 MV 项目",`删除「${p.name}」及其歌曲、听感、剧本、参考图槽位、分镜版本、批量计划和已生成的成片？资产库里的图片会保留。此操作不可撤销。`,async()=>{
       const result=await api("projects/"+p.id,undefined,"DELETE");
-      try{localStorage.removeItem("mv2-step-"+p.id);}catch{}
+      try{localStorage.removeItem("mv2-step-"+p.id);localStorage.removeItem("mv2-direction-read-"+p.id);localStorage.removeItem("mv2-direction-task-seen-"+p.id);}catch{}
       if(current())await showProjectList(current);
       return {...result,message:"已删除项目「"+p.name+"」。"};
     });

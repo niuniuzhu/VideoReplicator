@@ -634,7 +634,7 @@
     </template>
     <template id="mv-output-options">
       <label>生成模型 <select name="model" data-model>
-        <option value="h3" selected>H3 原版（6 步）</option><option value="pi-H3">pi-H3（4 步）</option>
+        <option value="h3" selected>H3 原版（6 步）</option><option value="pi-H3">pi-H3（4 步）</option><option value="V3">V3（Singularity）</option>
       </select></label>
       <label>分辨率 <select name="resolution" data-resolution>
         <option>240p</option><option>360p</option><option>416p</option><option>480p</option><option>540p</option><option>640p</option>
@@ -658,7 +658,7 @@
               <option value="reuse">沿用原种子</option>
             </select></label><small data-seed-summary role="status"></small>
           </div>
-          <p id="batch-motion-hint" data-motion-hint hidden>接尾帧会等待上一镜正在生成的任务完成。延续运镜还会参考上一镜最后 1 秒。</p>
+          <p id="batch-motion-hint" data-motion-hint hidden>接上一镜尾帧会等待上一镜生成完成，并覆盖本镜分镜首帧；尾帧接下一镜首帧无需等待，可并行衔接。延续运镜还会参考上一镜最后 1 秒。</p>
           <p data-error role="alert" hidden></p><button class="text-button" data-reset hidden>重新配置队列</button>
           <button type="button" class="text-button" data-history hidden>查看上次生成记录</button>
           <div data-shots></div>
@@ -668,11 +668,12 @@
     <template id="mv-batch-shot-template">
       <div class="shot">
         <img alt="" width="72" height="45" />
-        <div class="caption"><strong></strong><small></small></div>
+        <div class="caption"><strong></strong><small></small><small class="frame-source" data-frame-source hidden></small></div>
         <div class="choices">
           <label><input type="checkbox" name="generate" /></label>
           <label><input type="checkbox" name="tail" />接上一镜尾帧</label>
           <label><input type="checkbox" name="motion" />延续运镜</label>
+          <label><input type="checkbox" name="next_opening" />尾帧接下一镜首帧</label>
           <label class="ending">片尾延长（秒）<input type="number" name="ending_seconds" min="0" step="0.1" autocomplete="off" inputmode="decimal" /><small></small></label>
         </div>
       </div>

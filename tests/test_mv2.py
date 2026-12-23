@@ -527,12 +527,20 @@ class ProjectListeningTest(unittest.TestCase):
             # A take that names no first frame starts from the planned one.
             videos = f"/api/mv/records/{record['id']}/versions/1/clips/%d/videos"
             with patch("videoreplicator.config.Config.model", return_value={"base_url": "http://fixture.invalid", "model": "h3"}):
-                self.assertEqual(client.post(videos % 0, json={}).status_code, 202)
+                first_take = client.post(videos % 0, json={})
+                self.assertEqual(first_take.status_code, 202)
                 self.assertEqual(client.post(videos % 1, json={}).status_code, 202)
                 jobs = client.get(f"/api/mv/records/{record['id']}/versions/1/videos").json()
                 requests = {job["request"]["clip_index"]: job["request"] for job in jobs}
                 self.assertEqual(requests[0]["first_frame"]["url"], planned["url"])
                 self.assertNotIn("first_frame", requests[1])
+                # Passing skip_planned_first_frame opts out for one take without deleting the storyboard opening frame.
+                app.state.service.store.update_job(first_take.json()["id"], status="succeeded")
+                skipped = client.post(videos % 0, json={"skip_planned_first_frame": True})
+                self.assertEqual(skipped.status_code, 202, skipped.text)
+                skipped_job = client.get(f"/api/jobs/{skipped.json()['id']}").json()
+                self.assertNotIn("first_frame", skipped_job["request"])
+                self.assertTrue(skipped_job["request"].get("skip_planned_first_frame"))
                 # Without it, the next take starts from the reference pictures alone.
                 removed = client.delete(route + "/boards/1/shots/1/first-frame", params={"expected": made.json()["updated"]})
                 self.assertEqual(removed.status_code, 200, removed.text)

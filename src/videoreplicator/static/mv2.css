@@ -840,6 +840,7 @@
 .direction-index header { padding:var(--space-2) var(--space-4); border-bottom:1px solid var(--line) }
 #mv2-view .direction-index header h2 { margin:0; font-size:var(--text-section) }
 .direction-index header span,.direction-origin { color:var(--muted); font-size:var(--text-label) }
+.direction-index header .direction-unread-count:not([hidden]) { padding:1px 7px; border-radius:var(--radius-pill); background:var(--pending-bg); color:var(--pending); font-size:var(--text-small); font-weight:600; font-variant-numeric:tabular-nums; white-space:nowrap }
 .direction-index header button,.direction-sheet header button { margin-inline-start:auto; flex:none }
 .direction-index header [data-select-mode]:not([hidden]) + button { margin-inline-start:0 }
 .direction-index [data-generate] { color:var(--brand); background:var(--tint) }
@@ -848,6 +849,12 @@
 #mv2-view .direction-choices button:hover { background:var(--hover-bg) }
 #mv2-view .direction-choices button[aria-current=true] { background:var(--tint); box-shadow:inset 2px 0 var(--brand-fill) }
 .direction-choices button strong { display:block; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.direction-choices button .direction-row-title { display:flex; align-items:center; gap:var(--space-2); min-width:0; max-width:100%; font-weight:600 }
+.direction-choices button .direction-row-title > span:last-child { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.direction-unread-dot { flex:none; width:7px; height:7px; border-radius:50%; background:var(--pending); box-shadow:0 0 0 3px var(--pending-bg) }
+#mv2-view .direction-choices button[data-unread="false"]:not([aria-current="true"]) .direction-row-title { color:var(--muted); font-weight:500 }
+#mv2-view .direction-choices button[data-unread="false"]:not([aria-current="true"]) .direction-row-text > span { color:var(--faint) }
+#mv2-view .direction-choices [data-choice] small.direction-unread-tag { color:var(--pending); font-weight:500 }
 .direction-reading { min-width:0; padding:var(--space-6) var(--space-8); container:direction-reading / inline-size }
 .direction-reading > .direction-sheet { max-width:46rem; margin-inline:auto }
 .direction-interpretation { margin-top:var(--space-4) }

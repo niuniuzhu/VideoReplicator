@@ -347,8 +347,9 @@ class VideoGenerationTest(unittest.TestCase):
         legacy = dict(job["request"])
         legacy.pop("model")
         self.assertEqual(json.loads(build_mv_request(self.store, legacy, self.service.config.app)), {**payload, "model": "h3"})
-        alternate = json.loads(build_mv_request(self.store, {**legacy, "model": "pi-H3"}, self.service.config.app))
-        self.assertEqual(alternate, {**payload, "model": "pi-H3"})
+        for model in ("pi-H3", "V3"):
+            alternate = json.loads(build_mv_request(self.store, {**legacy, "model": model}, self.service.config.app))
+            self.assertEqual(alternate, {**payload, "model": model})
         self.assertEqual(payload["content"][0]["text"], edited["prompt"])
         self.assertEqual(payload["content"][1]["image_url"]["url"], edited["images"]["1"]["data"])
         self.assertEqual(job["request"]["clip_inputs"]["revision"], 2)
@@ -359,13 +360,13 @@ class VideoGenerationTest(unittest.TestCase):
         self.assertEqual(self.api.delete(selection + "-stale").status_code, 400)
         self.assertEqual(self.api.delete(selection).json(), {"selected_video": None})
         self.assertNotIn("selected_video", self.api.get(owner).json()["snapshot"]["clips"][0])
-        rerun = self.api.post(clip + "/videos", json={"source_job_id": job["id"], "resolution": "1080p"})
+        rerun = self.api.post(clip + "/videos", json={"source_job_id": job["id"], "model": "V3", "resolution": "1080p"})
         self.assertEqual(rerun.status_code, 202, rerun.text)
         request = rerun.json()["request"]
         self.assertEqual(request["clip_inputs"], job["request"]["clip_inputs"])
         self.assertEqual(self.store.job(job["id"])["request"], job["request"])
         generated = json.loads(build_mv_request(self.store, request, self.service.config.app))
-        self.assertEqual(generated, {**payload, "resolution": "1080p"})
+        self.assertEqual(generated, {**payload, "model": "V3", "resolution": "1080p"})
         self.assertEqual(self.api.get(owner).json()["snapshot"]["clips"][0]["revisions"][-1], restore["prompt"])
         self.assertNotIn("duration", payload)
         self.assertEqual(self.api.put(clip, json={**restore, "expected": 2, "duration": 4}).status_code, 422)
@@ -787,6 +788,35 @@ class VideoGenerationTest(unittest.TestCase):
         advance_batches(self.store, self.service.config)
         third_job = self.api.get(route).json()["run"]["items"][0]["job"]
         self.assertIsNone(self.store.job(third_job)["request"]["seed"])
+
+    def test_batch_next_opening_attaches_next_shot_planned_first_frame(self):
+        from videoreplicator.mv_batch import advance_batches
+
+        body = {"duration": 2, "max_shot": 1, "instruction": "", "pcm": "AAAA", "images": [png_uri()]}
+        clips = [{"start": i, "end": i + 1, "prompt": "pan <Picture 1>", "picture": 1} for i in range(2)]
+        with patch("videoreplicator.web.generate_mv_prompt", return_value=clips):
+            board = self.api.post("/api/mv/storyboard", json=body).json()
+        owner = board["record_id"]
+        with self.store.connect() as con:
+            digest = self.store.save_mv_media(con, owner, "image/png", self.png.read_bytes(), "shot2-opening.png")
+            planned = {"url": f"/api/mv/records/{owner}/media/{digest}", "name": "shot2-opening.png", "planned": True}
+            row = con.execute("SELECT snapshot FROM mv_versions WHERE record_id=? AND number=1", (owner,)).fetchone()
+            snap = json.loads(row[0])
+            snap["clips"][1]["first_frame"] = planned
+            con.execute("UPDATE mv_versions SET snapshot=? WHERE record_id=? AND number=1", (json.dumps(snap), owner))
+        route = f"/api/mv/records/{owner}/versions/1/batch"
+        view = self.api.get(route).raise_for_status().json()
+        self.assertIsNone(view["shots"][0]["opening_frame"])
+        self.assertEqual(view["shots"][1]["opening_frame"], planned["url"])
+        # Last shot has no next shot opening frame, so next_opening must be rejected.
+        bad = self.api.post(route, json={"shots": [{"generate": True}, {"generate": True, "next_opening": True}]})
+        self.assertEqual(bad.status_code, 400)
+        self.api.post(route, json={"shots": [{"generate": True, "next_opening": True}, {"generate": False}]}).raise_for_status()
+        advance_batches(self.store, self.service.config)
+        item = self.api.get(route).raise_for_status().json()["run"]["items"][0]
+        request = self.store.job(item["job"])["request"]
+        self.assertEqual(request["last_frame"]["url"], planned["url"])
+        self.assertEqual(request["last_frame"]["name"], "镜 02 · 分镜首帧")
 
     def test_replace_board_image_preserves_takes_custom_slots_and_other_versions(self):
         original = png_uri()
