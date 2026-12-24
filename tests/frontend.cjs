@@ -366,7 +366,17 @@ async function main() {
           res.end(JSON.stringify({detail:'模型请求失败'}));
           return;
         }
-        if (url.pathname === '/api/status') result = { limits: { max_upload_mb: 500, clip_seconds: 15, max_duration_seconds: 600 } };
+        if (url.pathname === '/api/status') result = { models: { video: { model: 'h3', configured: true, has_key: true } }, config_file: 'config.toml', limits: { max_upload_mb: 500, clip_seconds: 15, max_duration_seconds: 600 } };
+        else if (url.pathname === '/api/status/video-service') result = {
+          configured: true, reachable: true,
+          stats: {
+            timestamp: created,
+            comfyui: { reachable: true, version: '0.3.10', queue_running: 1, queue_pending: 2 },
+            gpus: [{ index: 0, name: 'RTX 4090', utilization_percent: 85, vram_used_mb: 16384, vram_total_mb: 24576, vram_percent: 66.7, temperature_c: 65, power_draw_w: 310, power_limit_w: 450 }],
+            cpu: { percent: 18, cores_physical: 8, cores_logical: 16, load_avg_1m: 1.1, load_avg_5m: 0.9, load_avg_15m: 0.7 },
+            memory: { used_mb: 16384, total_mb: 65536, percent: 25 },
+          },
+        };
         else if (url.pathname.startsWith('/api/mv/media/')) {
           const file = mvFiles.get(url.pathname);
           res.writeHead(200, {'Content-Type':file.type});
@@ -1923,6 +1933,7 @@ async function main() {
     const reads = suffix => requests.filter(r => r.method === 'GET' && r.path === ownerPath + suffix).length;
     await evaluate("location.hash='mv-studio/script_fixture/board/1/2'");
     await until("document.querySelector('#mv2-video-workspace:not([data-review]):not([hidden]) article[data-clip-index=\"1\"] [data-generate]')?.checkVisibility()");
+    assert.ok(await evaluate("!document.querySelector('.studio-sys-monitor:not([hidden])')"));
     // Space on a focused button presses the button; the transport only takes Space elsewhere on the desk.
     assert.equal(await evaluate(`(() => {
       const button = ${inCard('[data-generate]')};
@@ -2009,6 +2020,7 @@ async function main() {
     directorVideos = [];
     await evaluate("location.hash='mv-studio/script_fixture/board/1/2'");
     await until("document.querySelector('#mv2-video-workspace:not([data-review]):not([hidden]) article[data-clip-index=\"1\"] [data-generate]')?.checkVisibility()");
+    assert.ok(await evaluate("!document.querySelector('.studio-sys-monitor:not([hidden])')"));
     await evaluate("window.peer = window.open('/#catalog','_blank'); true", true);
     await until("peer.document.querySelector('#catalog-view')?.hidden===false");
     await evaluate(`{
@@ -2046,6 +2058,20 @@ async function main() {
       await until(`!${inCard('[data-rewrite]')}.disabled`);
     }
     await evaluate("peer.observer.close(); peer.close()");
+    await evaluate(`${inCard('.mv-review-actions [data-dismiss]')}.click()`);
+    directorVideos = [{id:'director-run', status:'running', created_at:created, progress:'采样中',
+      request:{clip_index:1, remote_id:'r1', remote_metadata:{stage:'sampling', current_step:2, total_steps:6, progress_percent:33, elapsed_seconds:20}}}];
+    await evaluate("window.dispatchEvent(new Event('focus'))");
+    await until(`${inCard('.mv-shot-status .studio-sys-monitor:not([hidden]) [data-metric="vram"] b')}?.textContent === '67%'`);
+    assert.equal(await evaluate(`${inCard('.studio-sys-monitor [data-metric="temp"] b')}.textContent`), '65°');
+    directorVideos = [];
+    await evaluate("window.dispatchEvent(new Event('focus'))");
+    await until(`!${inCard('.mv-shot-status .studio-sys-monitor:not([hidden])')}`);
+    await evaluate("document.getElementById('status-toggle').click()");
+    await until("document.getElementById('status-dialog').open && document.getElementById('video-system-body').textContent.includes('RTX 4090')");
+    assert.ok(await evaluate("document.getElementById('video-system-body').textContent.includes('运行中 1') && document.getElementById('video-system-body').textContent.includes('排队中 2')"));
+    await evaluate("document.getElementById('close-status').click()");
+    await until("!document.getElementById('status-dialog').open");
     assert.deepEqual(errors, [], 'Workspace browser exceptions');
     if (baseline) {
       await fs.mkdir(path.dirname(snapshotPath), { recursive: true });

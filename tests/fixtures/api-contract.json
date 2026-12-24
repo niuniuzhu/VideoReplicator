@@ -4799,6 +4799,43 @@
         }
       }
     },
+    "/api/status/video-service": {
+      "get": {
+        "operationId": "video_service_status_api_status_video_service_get",
+        "parameters": [
+          {
+            "name": "x-videoreplicator",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "1",
+              "title": "X-Videoreplicator"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/records": {
       "get": {
         "operationId": "records_api_records_get",

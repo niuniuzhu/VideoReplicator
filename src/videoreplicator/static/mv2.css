@@ -1762,3 +1762,19 @@ button.studio-ref-chip[data-state=done]:hover { border-color:var(--success); fil
   #mv2-video-workspace :is(.studio-take, .studio-insp-tabs button, .studio-export-actions .primary) { min-height:var(--target) }
   #mv2-video-workspace .studio-tl-modes button { min-width:var(--target) }
 }
+
+/* Compact hardware monitor bar shown inside the active shot's status row while generating */
+#mv-output .mv-shot-status > .studio-sys-monitor { flex:1 0 100%; display:grid; grid-template-columns:repeat(5, minmax(0, 1fr)); gap:3px; width:100%; min-height:0; margin:0; padding:3px; border:1px solid var(--control-line); border-radius:var(--radius-control); background:#141416; color:#f3f4f6; cursor:pointer }
+#mv-output .mv-shot-status > .studio-sys-monitor[hidden] { display:none }
+#mv-output .mv-shot-status > .studio-sys-monitor:hover { border-color:var(--muted) }
+#mv-output .mv-shot-status > .studio-sys-monitor[data-offline] .studio-sys-tile { display:none }
+.studio-sys-offline { grid-column:1 / -1; padding:0 var(--space-2); font-size:var(--text-small); color:var(--danger); line-height:28px; text-align:center; white-space:nowrap }
+.studio-sys-tile { position:relative; display:block; min-width:0; height:28px; border-radius:3px; background:#26262a; overflow:hidden; text-align:left }
+.studio-sys-tile > i { position:absolute; inset:0 auto 0 0; width:0; transition:width .35s ease }
+.studio-sys-tile[data-metric="cpu"] > i { background:#1b6e35 }
+.studio-sys-tile[data-metric="ram"] > i { background:#0e7a1e }
+.studio-sys-tile[data-metric="gpu"] > i { background:#2a65b8 }
+.studio-sys-tile[data-metric="vram"] > i { background:#2d76e3 }
+.studio-sys-tile[data-metric="temp"] > i { background:#c2520a }
+.studio-sys-tile > b { position:absolute; top:3px; right:4px; z-index:1; font-family:var(--font-mono); font-size:10px; font-weight:600; line-height:1; font-variant-numeric:tabular-nums; text-shadow:0 1px 2px rgba(0,0,0,.55) }
+.studio-sys-tile > em { position:absolute; bottom:3px; left:4px; z-index:1; font-size:10px; font-weight:700; line-height:1; font-style:normal; text-shadow:0 1px 2px rgba(0,0,0,.55) }

@@ -20,8 +20,25 @@ export function showVideoMetadata(details, request, saved) {
   };
   const sources = {explicit:"手动指定", first_reference_image:"首张参考图", first_frame:"首帧",
     source_video_last_frame:"源视频末帧", default_16_9:"默认 16:9", workflow_template:"工作流模板"};
+  const stageNames = {queued:"远端排队中", preparing:"准备模型与输入", sampling:"采样中",
+    decoding:"解码与帧处理", deflickering:"去闪烁中", encoding:"正在编码"};
+  const node = metadata.current_node && typeof metadata.current_node === "object" ? metadata.current_node : null;
+  const nodeText = node ? [
+    node.class_type || "",
+    node.id ? "#" + node.id : "",
+    Number.isFinite(node.value) && Number.isFinite(node.max) && node.max > 0 ? `${node.value}/${node.max}` : ""
+  ].filter(Boolean).join(" · ") : "";
+  const liveGroup = !saved ? group("实时执行状态", [
+    ["当前阶段", stageNames[metadata.stage] ?? metadata.stage],
+    ["排队位置", Number.isInteger(metadata.queue_ahead) ? (metadata.queue_ahead === 0 ? "下一位" : `前方 ${metadata.queue_ahead} 个任务`) : ""],
+    ["采样步数", Number.isInteger(metadata.current_step) && Number.isInteger(metadata.total_steps) && metadata.total_steps > 0 ? `${metadata.current_step} / ${metadata.total_steps}` : ""],
+    ["执行进度", Number.isFinite(metadata.progress_percent) ? `${Math.round(metadata.progress_percent)}%` : ""],
+    ["节点进度", Number.isInteger(metadata.nodes_completed) && Number.isInteger(metadata.nodes_total) && metadata.nodes_total > 0 ? `${metadata.nodes_completed} / ${metadata.nodes_total}` : ""],
+    ["当前节点", nodeText],
+    ["已耗时", Number.isFinite(metadata.elapsed_seconds) ? withUnit(Math.round(metadata.elapsed_seconds), "秒") : ""]
+  ]) : "";
   const audio = Array.isArray(video.audio_tracks) ? video.audio_tracks : [];
-  const groups = group("任务信息", [
+  const groups = liveGroup + group("任务信息", [
     ["工作流", metadata.workflow], ["错误码", metadata.error_code],
     ["提交时间", localTime(metadata.submitted_at)], ["完成时间", localTime(metadata.completed_at)],
     ["排队耗时", withUnit(metadata.queue_seconds, "秒")], ["生成耗时", withUnit(metadata.generation_seconds, "秒")],

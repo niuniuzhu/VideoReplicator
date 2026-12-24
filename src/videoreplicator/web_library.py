@@ -12,6 +12,7 @@ from . import media
 from .config import current as current_config
 from .schema import h3_prompt
 from .storage import identifier, read_json
+from .video_generation import fetch_system_stats
 
 
 class URLInput(BaseModel):
@@ -64,6 +65,11 @@ def register(app, config, service):
             "config_file": str(current.path.name),
             "limits": current.app.model_dump(exclude={"data_dir", "ffmpeg", "ffprobe"}),
         }
+
+    @app.get("/api/status/video-service", tags=["工作空间"], summary="查询视频服务系统与硬件状态")
+    def video_service_status():
+        current = current_config(config.path)
+        return fetch_system_stats(current)
 
     @app.get("/api/records", tags=["工作空间"])
     def records(kind: str | None = None, parent_id: str | None = None):

@@ -1135,3 +1135,95 @@ class VideoGenerationTest(unittest.TestCase):
         self.assertEqual(self.store.job(retry["id"])["request"]["retry_delay"], 5)
         self.assertTrue(all(r.url.path == "/v1/jobs/remote-3" for r in self.requests[1:]))
         self.assertEqual(sum(r.method == "POST" for r in self.requests), 1)
+
+    def test_remote_progress_fields_and_summary(self):
+        responses = iter([
+            httpx.Response(202, json={"job_id": "remote-prog-1"}),
+            httpx.Response(200, json={"status": "queued", "stage": "queued", "queue_ahead": 2}),
+            httpx.Response(200, json={
+                "status": "running", "stage": "preparing",
+                "nodes_completed": 3, "nodes_total": 12,
+                "current_node": {"id": "7", "class_type": "LoadAudio", "value": 1, "max": 2},
+                "progress_percent": 25.0, "elapsed_seconds": 14.2,
+            }),
+            httpx.Response(200, json={
+                "status": "running", "stage": "sampling",
+                "current_step": 4, "total_steps": 6,
+                "nodes_completed": 8, "nodes_total": 12,
+                "current_node": {"id": "15", "class_type": "KSampler", "value": 4, "max": 6},
+                "progress_percent": 66.7, "elapsed_seconds": 75.0,
+            }),
+            httpx.Response(200, json={"status": "succeeded", "total_seconds": 88.5}),
+            httpx.Response(200, content=b"test video"),
+        ])
+        self.transport = lambda r: next(responses)
+        job = self.api.post(self.mv_video_route(), json={}).json()
+        with patch("videoreplicator.video_generation.mv_song_excerpt", return_value=b"wav"):
+            self.service.tick()  # submit
+        self.poll_now(job)  # queued
+        cur = self.store.job(job["id"])
+        self.assertEqual(cur["progress"], "远端排队中 · 前方 2 个任务")
+        self.assertEqual(cur["request"]["remote_metadata"]["queue_ahead"], 2)
+
+        self.poll_now(job)  # preparing
+        cur = self.store.job(job["id"])
+        meta = cur["request"]["remote_metadata"]
+        self.assertEqual(cur["progress"], "准备模型与输入 · 3/12 节点 · 25% · 已用 14s")
+        self.assertEqual(meta["nodes_completed"], 3)
+        self.assertEqual(meta["nodes_total"], 12)
+        self.assertEqual(meta["current_node"], {"id": "7", "class_type": "LoadAudio", "value": 1, "max": 2})
+        self.assertEqual(meta["elapsed_seconds"], 14.2)
+
+        self.poll_now(job)  # sampling
+        cur = self.store.job(job["id"])
+        meta = cur["request"]["remote_metadata"]
+        self.assertEqual(cur["progress"], "采样中 · 4/6 步 · 67% · 已用 1m15s")
+        self.assertEqual(meta["current_node"]["class_type"], "KSampler")
+
+        with patch("videoreplicator.video_generation.media.probe"):
+            self.poll_now(job)  # succeeded + download
+        cur = self.store.job(job["id"])
+        self.assertEqual(cur["status"], "succeeded")
+        meta = cur["request"]["remote_metadata"]
+        for key in ("stage", "queue_ahead", "current_step", "total_steps", "progress_percent",
+                    "current_node", "nodes_completed", "nodes_total", "elapsed_seconds"):
+            self.assertNotIn(key, meta)
+        self.assertEqual(meta["total_seconds"], 88.5)
+
+    def test_video_service_system_stats_endpoint(self):
+        sample = {
+            "timestamp": "2026-12-24T08:00:00Z",
+            "comfyui": {"reachable": True, "version": "0.3.10", "queue_running": 1, "queue_pending": 2},
+            "gpus": [{"index": 0, "name": "NVIDIA RTX 4090", "utilization_percent": 88,
+                      "vram_used_mb": 18432, "vram_total_mb": 24576, "vram_free_mb": 6144,
+                      "vram_percent": 75.0, "temperature_c": 67, "power_draw_w": 320, "power_limit_w": 450}],
+            "cpu": {"percent": 22.5, "cores_physical": 8, "cores_logical": 16,
+                    "load_avg_1m": 1.5, "load_avg_5m": 1.2, "load_avg_15m": 0.9},
+            "memory": {"used_mb": 16384, "total_mb": 65536, "available_mb": 49152, "percent": 25.0},
+        }
+        self.transport = lambda r: httpx.Response(200, json=sample)
+        res = self.api.get("/api/status/video-service")
+        self.assertEqual(res.status_code, 200)
+        body = res.json()
+        self.assertTrue(body["configured"])
+        self.assertTrue(body["reachable"])
+        self.assertEqual(body["stats"]["comfyui"]["queue_pending"], 2)
+        self.assertEqual(self.requests[-1].url.path, "/v1/system/stats")
+
+        self.transport = lambda r: httpx.Response(401)
+        body = self.api.get("/api/status/video-service").json()
+        self.assertFalse(body["reachable"])
+        self.assertEqual(body["http_status"], 401)
+
+        self.transport = lambda r: httpx.Response(404)
+        body = self.api.get("/api/status/video-service").json()
+        self.assertFalse(body["reachable"])
+        self.assertEqual(body["http_status"], 404)
+
+        def fail(request):
+            raise httpx.ConnectError("connection refused", request=request)
+        self.transport = fail
+        body = self.api.get("/api/status/video-service").json()
+        self.assertTrue(body["configured"])
+        self.assertFalse(body["reachable"])
+        self.assertIn("无法连接视频服务", body["error"])

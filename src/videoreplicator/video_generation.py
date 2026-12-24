@@ -24,6 +24,87 @@ from .storage import merge_mv_metadata
 
 MAX_BYTES = 32 * 1024**2
 
+_STAGE_LABELS = {
+    "preparing": "准备模型与输入",
+    "sampling": "采样中",
+    "decoding": "解码与帧处理",
+    "deflickering": "去闪烁中",
+    "encoding": "正在编码",
+}
+
+
+def _format_elapsed(seconds):
+    if not isinstance(seconds, (int, float)) or isinstance(seconds, bool) or not math.isfinite(seconds) or seconds < 0:
+        return ""
+    total = int(round(seconds))
+    if total < 60:
+        return f"已用 {total}s"
+    minutes, secs = divmod(total, 60)
+    return f"已用 {minutes}m{secs:02d}s"
+
+
+def _format_remote_progress(result):
+    status = result.get("status")
+    stage = result.get("stage")
+    if status == "queued" or stage == "queued":
+        ahead = result.get("queue_ahead")
+        if isinstance(ahead, int) and not isinstance(ahead, bool) and ahead >= 0:
+            return "远端排队中 · 下一位" if ahead == 0 else f"远端排队中 · 前方 {ahead} 个任务"
+        return "远端排队中"
+    parts = []
+    label = _STAGE_LABELS.get(stage)
+    if label:
+        parts.append(label)
+    step, total_steps = result.get("current_step"), result.get("total_steps")
+    nodes_done, nodes_total = result.get("nodes_completed"), result.get("nodes_total")
+    if (isinstance(step, int) and not isinstance(step, bool)
+            and isinstance(total_steps, int) and not isinstance(total_steps, bool) and total_steps > 0):
+        parts.append(f"{step}/{total_steps} 步")
+    elif (isinstance(nodes_done, int) and not isinstance(nodes_done, bool)
+            and isinstance(nodes_total, int) and not isinstance(nodes_total, bool) and nodes_total > 0):
+        parts.append(f"{nodes_done}/{nodes_total} 节点")
+    pct = result.get("progress_percent")
+    if isinstance(pct, (int, float)) and not isinstance(pct, bool) and math.isfinite(pct) and 0 <= pct <= 100:
+        parts.append(f"{round(pct)}%")
+    elapsed = _format_elapsed(result.get("elapsed_seconds"))
+    if elapsed:
+        parts.append(elapsed)
+    return " · ".join(parts) if parts else "正在生成视频"
+
+
+def fetch_system_stats(config):
+    try:
+        settings = config.model("video")
+    except (ValueError, OSError) as exc:
+        return {"configured": False, "reachable": False, "error": config.redact(str(exc))}
+    base = settings["base_url"].rstrip("/")
+    headers = {"X-API-Key": settings["api_key"]} if settings.get("api_key") else {}
+    timeout = min(5.0, float(settings.get("timeout_seconds", 180)))
+    try:
+        with httpx.Client(base_url=base + "/", headers=headers, timeout=timeout) as client:
+            response = client.get("v1/system/stats")
+    except httpx.HTTPError as exc:
+        return {"configured": True, "reachable": False,
+                "error": f"无法连接视频服务：{config.redact(str(exc))[:300]}"}
+    if response.status_code == 401:
+        return {"configured": True, "reachable": False, "http_status": 401,
+                "error": "视频服务拒绝鉴权（HTTP 401），请核对 models.video 的密钥"}
+    if response.status_code == 404:
+        return {"configured": True, "reachable": False, "http_status": 404,
+                "error": "当前视频服务不支持系统状态查询（HTTP 404）"}
+    if not response.is_success:
+        return {"configured": True, "reachable": False, "http_status": response.status_code,
+                "error": f"视频服务返回 HTTP {response.status_code}"}
+    try:
+        payload = response.json()
+    except ValueError:
+        return {"configured": True, "reachable": False, "http_status": response.status_code,
+                "error": "视频服务返回了无效的系统状态数据"}
+    if not isinstance(payload, dict):
+        return {"configured": True, "reachable": False, "http_status": response.status_code,
+                "error": "视频服务返回了无效的系统状态数据"}
+    return {"configured": True, "reachable": True, "stats": payload}
+
 
 def build_request(store, board, index, config):
     clip = board["result"]["clips"][index]
@@ -299,7 +380,7 @@ def _advance_video(store, job, config, folder):
             # Only clear an unconfirmed cancel after polling. A newly queued cancel
             # may have arrived while an ordinary poll was in flight.
             changes = {"cancel_state": None} if job.get("cancel_state") == "checking" else {}
-            store.update_job(job["id"], request=request, progress="远端排队中" if status == "queued" else "正在生成视频", **changes)
+            store.update_job(job["id"], request=request, progress=_format_remote_progress(result), **changes)
         elif status == "failed" and result.get("error_code") == "job_cancelled":
             store.update_job(job["id"], status="cancelled", progress="已取消", error=None,
                              request={**request, "remote_failed": True})

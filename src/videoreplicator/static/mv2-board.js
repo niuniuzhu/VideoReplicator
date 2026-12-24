@@ -122,6 +122,113 @@ function emphasizeNext(desk, actions, signal) {
   paint();
 }
 
+function mountSystemMonitor(desk, signal) {
+  const output = desk?.querySelector("#mv-output");
+  if (!output) return;
+  const bar = document.createElement("button");
+  bar.type = "button";
+  bar.className = "studio-sys-monitor";
+  bar.dataset.sysMonitor = "";
+  bar.hidden = true;
+  bar.setAttribute("aria-label", "视频服务硬件状态");
+  bar.innerHTML = [
+    ["cpu", "CPU"], ["ram", "RAM"], ["gpu", "GPU"], ["vram", "VRAM"], ["temp", "Temp"]
+  ].map(([key, label]) =>
+    `<span class="studio-sys-tile" data-metric="${key}"><i aria-hidden="true"></i><b>—</b><em>${label}</em></span>`
+  ).join("") + '<span class="studio-sys-offline" hidden>视频服务离线</span>';
+  bar.onclick = () => document.getElementById("status-toggle")?.click();
+
+  const tiles = Object.fromEntries([...bar.querySelectorAll("[data-metric]")].map(el => [el.dataset.metric, el]));
+  const offline = bar.querySelector(".studio-sys-offline");
+  const clamp = v => Number.isFinite(v) ? Math.max(0, Math.min(100, Math.round(v))) : null;
+  const setTile = (key, pct, text) => {
+    const tile = tiles[key];
+    if (!tile) return;
+    tile.querySelector("i").style.width = (pct ?? 0) + "%";
+    tile.querySelector("b").textContent = text ?? "—";
+  };
+
+  let inFlight = false, timer = null, active = false, configured = null;
+  async function refresh() {
+    if (signal.aborted || !active || inFlight || document.hidden) return;
+    inFlight = true;
+    try {
+      const res = await api("/status/video-service", {cache: "no-store"});
+      if (signal.aborted || !active) return;
+      configured = Boolean(res?.configured);
+      if (!configured) { bar.hidden = true; return; }
+      bar.hidden = false;
+      if (!res.reachable || !res.stats) {
+        bar.dataset.offline = "true";
+        offline.hidden = false;
+        offline.textContent = "视频服务离线";
+        bar.title = (res.error || "无法连接视频服务") + " · 点击查看详情";
+        return;
+      }
+      delete bar.dataset.offline;
+      offline.hidden = true;
+      const {cpu = {}, memory = {}, gpus = [], comfyui = {}} = res.stats;
+      const gpu = Array.isArray(gpus) ? gpus[0] : null;
+      const cpuPct = clamp(cpu.percent);
+      const ramPct = clamp(memory.percent);
+      const gpuPct = clamp(gpu?.utilization_percent);
+      const vramPct = clamp(gpu?.vram_percent);
+      const tempVal = Number.isFinite(gpu?.temperature_c) ? Math.round(gpu.temperature_c) : null;
+      setTile("cpu", cpuPct, cpuPct != null ? cpuPct + "%" : "—");
+      setTile("ram", ramPct, ramPct != null ? ramPct + "%" : "—");
+      setTile("gpu", gpuPct, gpuPct != null ? gpuPct + "%" : "—");
+      setTile("vram", vramPct, vramPct != null ? vramPct + "%" : "—");
+      setTile("temp", tempVal != null ? clamp(tempVal) : 0, tempVal != null ? tempVal + "°" : "—");
+      const queue = comfyui.reachable === false
+        ? "ComfyUI 离线"
+        : `ComfyUI ${comfyui.queue_running ?? 0} 运行 / ${comfyui.queue_pending ?? 0} 排队`;
+      const vramTip = Number.isFinite(gpu?.vram_used_mb) && Number.isFinite(gpu?.vram_total_mb)
+        ? `显存 ${(gpu.vram_used_mb / 1024).toFixed(1)}/${(gpu.vram_total_mb / 1024).toFixed(1)} GiB` : "";
+      bar.title = [queue, gpu?.name, vramTip, "点击查看完整状态"].filter(Boolean).join(" · ");
+    } catch {
+      /* Keep last displayed reading on transient local fetch errors. */
+    } finally {
+      inFlight = false;
+    }
+  }
+
+  function stopPolling() {
+    if (timer) { clearInterval(timer); timer = null; }
+  }
+
+  function sync(records) {
+    if (records?.every(r => bar.contains(r.target))) return;
+    const card = output.querySelector(":scope > article:not([hidden])");
+    const statusBar = card?.querySelector(".mv-shot-status");
+    const state = card?.querySelector("[data-clip-status]")?.dataset.state;
+    const generating = Boolean(statusBar && (state === "running" || state === "queued" || card.dataset.upscaling === "true"));
+    if (!generating) {
+      active = false;
+      if (!bar.hidden) bar.hidden = true;
+      stopPolling();
+      return;
+    }
+    if (bar.parentElement !== statusBar) statusBar.append(bar);
+    if (configured && bar.hidden) bar.hidden = false;
+    if (!active) {
+      active = true;
+      refresh();
+      stopPolling();
+      timer = setInterval(refresh, 4000);
+    }
+  }
+
+  const observer = new MutationObserver(sync);
+  observer.observe(output, {subtree: true, attributes: true, attributeFilter: ["data-state", "data-upscaling", "hidden"]});
+  signal.addEventListener("abort", () => {
+    active = false;
+    observer.disconnect();
+    stopPolling();
+    bar.remove();
+  });
+  sync();
+}
+
 export async function renderBoard(view, p, page, {step, v, ver, referenceNumber, initialShot,
   queueRequested, showQueue, onSelect}) {
   const {url, current, go, post, reload} = page;
@@ -195,6 +302,7 @@ export async function renderBoard(view, p, page, {step, v, ver, referenceNumber,
       mountCompare(desk, record.snapshot.clips, mounted.signal);
       mountVersionMenu(desk, {recordId:record.id}, mounted.signal);
       emphasizeNext(desk, page.stepActions, mounted.signal);
+      mountSystemMonitor(desk, mounted.signal);
     }
     const batch=tools.querySelector("[data-batch]");
     if(batch){

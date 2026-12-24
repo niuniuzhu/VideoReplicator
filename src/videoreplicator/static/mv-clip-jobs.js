@@ -39,15 +39,30 @@ function renderGenerationStatus(card, clip, index, latest, pending, videos) {
     image.hidden = !source || (inputs?.excluded_images || []).includes(clip.picture);
     if (!image.hidden && image.getAttribute("src") !== source) image.src = source;
   }
+  const formatElapsed = value => {
+    if (!Number.isFinite(value) || value < 0) return "";
+    const total = Math.round(value);
+    if (total < 60) return `已用 ${total}s`;
+    const mins = Math.floor(total / 60), secs = total % 60;
+    return `已用 ${mins}m${String(secs).padStart(2, "0")}s`;
+  };
   const stage = pending && !cancelling && !latest.request.retry_delay ? meta.stage : null;
-  const percent = (stage === "sampling" || stage === "deflickering") && Number.isFinite(meta.progress_percent) && meta.progress_percent >= 0 && meta.progress_percent <= 100
+  const stageLabel = {preparing:"准备模型与输入", sampling:"采样中", decoding:"解码与帧处理",
+    deflickering:"去闪烁中", encoding:"正在编码"}[stage];
+  const percent = stageLabel && Number.isFinite(meta.progress_percent) && meta.progress_percent >= 0 && meta.progress_percent <= 100
     ? Math.round(meta.progress_percent) + "%" : "";
   status.dataset.percent = percent;
   status.dataset.queued = String(queued);
-  const steps = Number.isInteger(meta.current_step) && Number.isInteger(meta.total_steps) ? ` · ${meta.current_step}/${meta.total_steps} 步` : "";
-  const phase = {preparing:"准备模型与输入", sampling:"采样中" + steps + (percent ? " · " + percent : ""),
-    decoding:"解码与帧处理", deflickering:"去闪烁中" + (percent ? " · " + percent : ""), encoding:"正在编码"}[stage] ||
-    (queued && !latest.request.retry_delay && Number.isInteger(meta.queue_ahead) ? (meta.queue_ahead === 0 ? "排队中 · 下一位" : "排队中 · 前方 " + meta.queue_ahead + " 个任务") : "");
+  const steps = Number.isInteger(meta.current_step) && Number.isInteger(meta.total_steps) && meta.total_steps > 0
+    ? `${meta.current_step}/${meta.total_steps} 步` : "";
+  const nodes = !steps && Number.isInteger(meta.nodes_completed) && Number.isInteger(meta.nodes_total) && meta.nodes_total > 0
+    ? `${meta.nodes_completed}/${meta.nodes_total} 节点` : "";
+  const elapsed = pending && !cancelling && !latest.request.retry_delay ? formatElapsed(meta.elapsed_seconds) : "";
+  const phase = stageLabel
+    ? [stageLabel, steps || nodes, percent, elapsed].filter(Boolean).join(" · ")
+    : (queued && !latest.request.retry_delay && Number.isInteger(meta.queue_ahead)
+      ? [meta.queue_ahead === 0 ? "排队中 · 下一位" : "排队中 · 前方 " + meta.queue_ahead + " 个任务", elapsed].filter(Boolean).join(" · ")
+      : "");
   status.textContent = submitting ? "正在提交…" : cancelling ? "正在确认取消" : latest?.status === "cancelled" ? "已取消" : latest?.can_resume_query ? "状态查询中断" : latest?.error || (pending
     ? phase || latest.progress || (latest.status === "queued" ? "排队中" : "生成中")
     : latest?.status === "succeeded"

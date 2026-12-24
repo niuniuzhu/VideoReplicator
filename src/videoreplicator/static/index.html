@@ -533,6 +533,13 @@
       </div>
       <p id="status-intro" class="muted">模型地址与密钥读取自本地配置文件，修改保存后下一次请求即时生效，无需重启服务。</p>
       <div id="status-list" class="status-list"></div>
+      <section id="video-system-status" class="system-stats" aria-labelledby="video-system-title" hidden>
+        <div class="system-stats-head">
+          <h3 id="video-system-title">视频服务与硬件状态</h3>
+          <span id="video-system-badge"></span>
+        </div>
+        <div id="video-system-body" class="system-stats-body"></div>
+      </section>
       <div class="dialog-actions">
         <button id="refresh-status" class="secondary" type="button">重新检查</button>
       </div>

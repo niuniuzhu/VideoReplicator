@@ -1284,6 +1284,107 @@ function renderModelStatus(status) {
     : '<p class="muted">未能读取模型配置信息。</p>';
 }
 let lastStatusTrigger = null;
+let videoSystemTimer = null;
+let videoSystemInFlight = false;
+
+function formatGiB(mb) {
+  return Number.isFinite(mb) ? (mb / 1024).toFixed(1) + " GiB" : "—";
+}
+
+function clampPercent(value) {
+  return Number.isFinite(value) ? Math.max(0, Math.min(100, Math.round(value))) : null;
+}
+
+function renderVideoSystemStats(data) {
+  const section = $("video-system-status");
+  const badgeEl = $("video-system-badge");
+  const body = $("video-system-body");
+  if (!section || !badgeEl || !body) return;
+  section.hidden = false;
+  if (!data?.configured) {
+    badgeEl.innerHTML = '<span class="badge failed">未配置</span>';
+    body.innerHTML = `<p class="muted">${esc(data?.error || "尚未配置视频服务。")}</p>`;
+    return;
+  }
+  if (!data.reachable || !data.stats) {
+    badgeEl.innerHTML = '<span class="badge failed">不可达</span>';
+    body.innerHTML = `<p class="muted">${esc(data.error || "暂时无法获取视频服务系统状态。")}</p>`;
+    return;
+  }
+  const {comfyui = {}, gpus = [], cpu = {}, memory = {}, timestamp} = data.stats;
+  const comfyOk = comfyui.reachable !== false;
+  badgeEl.innerHTML = comfyOk
+    ? '<span class="badge succeeded">在线</span>'
+    : '<span class="badge failed">ComfyUI 离线</span>';
+
+  const queueText = [
+    Number.isInteger(comfyui.queue_running) ? `运行中 ${comfyui.queue_running}` : "",
+    Number.isInteger(comfyui.queue_pending) ? `排队中 ${comfyui.queue_pending}` : "",
+  ].filter(Boolean).join(" · ") || "—";
+  const comfyLine = `<div class="system-stat-row"><strong>ComfyUI</strong><span class="muted">${esc([comfyui.version && "v" + comfyui.version, queueText].filter(Boolean).join(" · "))}</span></div>`;
+
+  const gpuCards = Array.isArray(gpus) && gpus.length
+    ? gpus.map((gpu) => {
+        const util = clampPercent(gpu.utilization_percent);
+        const vramPct = clampPercent(gpu.vram_percent);
+        const metrics = [
+          util != null ? `利用率 ${util}%` : "",
+          Number.isFinite(gpu.temperature_c) ? `${Math.round(gpu.temperature_c)}°C` : "",
+          Number.isFinite(gpu.power_draw_w)
+            ? `${Math.round(gpu.power_draw_w)}${Number.isFinite(gpu.power_limit_w) ? "/" + Math.round(gpu.power_limit_w) : ""} W`
+            : "",
+        ].filter(Boolean).join(" · ");
+        const vramText = Number.isFinite(gpu.vram_used_mb) && Number.isFinite(gpu.vram_total_mb)
+          ? `显存 ${formatGiB(gpu.vram_used_mb)} / ${formatGiB(gpu.vram_total_mb)}${vramPct != null ? ` (${vramPct}%)` : ""}`
+          : "";
+        return `<div class="system-gpu-card">
+          <div class="system-gpu-head"><strong>GPU ${esc(gpu.index ?? 0)} · ${esc(gpu.name || "NVIDIA GPU")}</strong><span>${esc(metrics || "—")}</span></div>
+          ${vramText ? `<div class="system-meter-line"><small>${esc(vramText)}</small>${vramPct != null ? `<span class="system-meter" aria-hidden="true"><span data-meter-pct="${vramPct}"></span></span>` : ""}</div>` : ""}
+        </div>`;
+      }).join("")
+    : "";
+
+  const cpuPct = clampPercent(cpu.percent);
+  const cores = Number.isInteger(cpu.cores_logical)
+    ? `${Number.isInteger(cpu.cores_physical) ? cpu.cores_physical + "核/" : ""}${cpu.cores_logical}线程`
+    : "";
+  const load = [cpu.load_avg_1m, cpu.load_avg_5m, cpu.load_avg_15m].every(Number.isFinite)
+    ? `负载 ${cpu.load_avg_1m.toFixed(2)} / ${cpu.load_avg_5m.toFixed(2)} / ${cpu.load_avg_15m.toFixed(2)}`
+    : "";
+  const cpuText = [cpuPct != null ? `${cpuPct}%` : "", cores, load].filter(Boolean).join(" · ");
+  const memPct = clampPercent(memory.percent);
+  const memText = Number.isFinite(memory.used_mb) && Number.isFinite(memory.total_mb)
+    ? `${formatGiB(memory.used_mb)} / ${formatGiB(memory.total_mb)}${memPct != null ? ` (${memPct}%)` : ""}`
+    : "";
+  const hostRows = (cpuText ? `<div class="system-stat-row"><strong>CPU</strong><span class="muted">${esc(cpuText)}</span></div>` : "")
+    + (memText ? `<div class="system-stat-row"><strong>内存</strong><span class="muted">${esc(memText)}</span></div>` : "");
+  const stamp = timestamp ? `<p class="system-stats-time muted">采样时间：${esc(date(timestamp, true))}（打开时每 3 秒自动刷新）</p>` : "";
+  body.innerHTML = comfyLine + gpuCards + hostRows + stamp;
+  body.querySelectorAll("[data-meter-pct]").forEach((bar) => {
+    bar.style.width = bar.dataset.meterPct + "%";
+  });
+}
+
+async function loadVideoSystemStats() {
+  if (videoSystemInFlight) return;
+  videoSystemInFlight = true;
+  try {
+    const data = await api("/status/video-service", {cache: "no-store"});
+    renderVideoSystemStats(data);
+  } catch (err) {
+    renderVideoSystemStats({configured: true, reachable: false, error: err?.message || "无法获取视频服务系统状态"});
+  } finally {
+    videoSystemInFlight = false;
+  }
+}
+
+function stopVideoSystemPolling() {
+  if (videoSystemTimer) {
+    clearInterval(videoSystemTimer);
+    videoSystemTimer = null;
+  }
+}
+
 async function loadModelStatus() {
   const status = await api("/status");
   if (status.limits) {
@@ -1300,12 +1401,19 @@ if ($("status-toggle")) {
     lastStatusTrigger = document.activeElement;
     await loadModelStatus();
     $("status-dialog").showModal();
+    loadVideoSystemStats();
+    stopVideoSystemPolling();
+    videoSystemTimer = setInterval(() => {
+      if ($("status-dialog")?.open) loadVideoSystemStats();
+      else stopVideoSystemPolling();
+    }, 3000);
   });
 }
 if ($("close-status")) $("close-status").onclick = () => $("status-dialog").close();
-if ($("refresh-status")) $("refresh-status").onclick = () => action($("refresh-status"), loadModelStatus);
+if ($("refresh-status")) $("refresh-status").onclick = () => action($("refresh-status"), () => Promise.all([loadModelStatus(), loadVideoSystemStats()]));
 if ($("status-dialog")) {
   $("status-dialog").addEventListener("close", () => {
+    stopVideoSystemPolling();
     if (lastStatusTrigger?.isConnected) lastStatusTrigger.focus({ preventScroll: true });
     lastStatusTrigger = null;
   });

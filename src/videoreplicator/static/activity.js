@@ -97,6 +97,7 @@ import {action, callsHref, notice, shell, state} from "./app.js";
   drawer.setAttribute("aria-labelledby", "activity-title");
   drawer.innerHTML = `<header><h2 id="activity-title">任务队列</h2><span class="activity-badges"></span>
       <button type="button" class="icon-button" data-close aria-label="关闭任务队列" title="关闭"><svg aria-hidden="true"><use href="#i-close"/></svg></button></header>
+    <button type="button" class="activity-system-bar" data-system-bar hidden title="查看视频服务完整硬件状态"></button>
     <div class="activity-body"></div>
     <footer><span class="muted">显示进行中的任务和最近 24 小时未解决的失败</span><a href="#calls">全部调用记录<svg aria-hidden="true"><use href="#i-next"/></svg></a></footer>`;
   document.body.append(drawer);
@@ -179,12 +180,39 @@ import {action, callsHref, notice, shell, state} from "./app.js";
       (failed.length ? `<section><h3>需要处理</h3>${failed.map(row).join("")}</section>` : "") +
       (!active.length && !failed.length ? '<div class="activity-empty"><svg aria-hidden="true"><use href="#i-check"/></svg><span>没有进行中或失败的任务</span></div>' : ""));
   }
+  const systemBar = drawer.querySelector("[data-system-bar]");
+  function paintSystemBar(res) {
+    if (!systemBar) return;
+    if (!res?.configured) { systemBar.hidden = true; return; }
+    systemBar.hidden = false;
+    if (!res.reachable || !res.stats) {
+      systemBar.dataset.state = "offline";
+      systemBar.innerHTML = `<span class="dot" aria-hidden="true"></span><span>${esc(res.error || "视频服务不可达")}</span>`;
+      return;
+    }
+    const {comfyui = {}, gpus = []} = res.stats;
+    const ok = comfyui.reachable !== false;
+    systemBar.dataset.state = ok ? "online" : "offline";
+    const parts = [ok ? `ComfyUI ${comfyui.queue_running ?? 0} 运行 / ${comfyui.queue_pending ?? 0} 排队` : "ComfyUI 离线"];
+    const gpu = Array.isArray(gpus) ? gpus[0] : null;
+    if (gpu) {
+      if (Number.isFinite(gpu.utilization_percent)) parts.push(`GPU ${Math.round(gpu.utilization_percent)}%`);
+      if (Number.isFinite(gpu.vram_used_mb) && Number.isFinite(gpu.vram_total_mb))
+        parts.push(`显存 ${(gpu.vram_used_mb / 1024).toFixed(1)}/${(gpu.vram_total_mb / 1024).toFixed(1)}G`);
+      if (Number.isFinite(gpu.temperature_c)) parts.push(`${Math.round(gpu.temperature_c)}°C`);
+    }
+    systemBar.innerHTML = `<span class="dot" aria-hidden="true"></span><span>${esc(parts.join(" · "))}</span>`;
+  }
   async function refresh() {
     clearTimeout(timer);
     try {
-      data = await api("/jobs/activity", {cache: "no-store"});
+      const jobsReq = api("/jobs/activity", {cache: "no-store"});
+      const statsReq = drawer.open ? api("/status/video-service", {cache: "no-store"}).catch(() => null) : Promise.resolve(null);
+      const [jobsData, statsData] = await Promise.all([jobsReq, statsReq]);
+      data = jobsData;
       if ([...data.active, ...data.failed].some(job => job.target?.mv_record_id || job.target?.project_id)) await projectNames();
       paint();
+      if (drawer.open && statsData) paintSystemBar(statsData);
     } catch { /* Offline: keep the last state and try again. */ }
     timer = setTimeout(refresh, !drawer.hidden || data.counts.active ? 4000 : 20000);
   }
@@ -212,6 +240,11 @@ import {action, callsHref, notice, shell, state} from "./app.js";
   chip.onclick = () => setOpen(drawer.hidden);
   drawer.addEventListener("click", async event => {
     if (event.target.closest("[data-close]")) return setOpen(false, true);
+    if (event.target.closest("[data-system-bar]")) {
+      setOpen(false);
+      document.getElementById("status-toggle")?.click();
+      return;
+    }
     if (event.target.closest(".activity-main a")) return setOpen(false);
     const button = event.target.closest("[data-retry],[data-resume]");
     if (!button) return;
