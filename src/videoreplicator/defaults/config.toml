@@ -90,7 +90,6 @@ retries = 0
 base_url = "https://8rd-2ayrgdeyy5whwnyjt-adfwyd0w-custom.service.onethingrobot.com"
 model = "Pika_Flex_Ref2VA_FirstLast"
 api_key = ""
-api_key_env = "VIDEOREPLICATOR_VIDEO_KEY"
 timeout_seconds = 180
 
 # ── 整曲音乐听感分析模型（Gemini 原生音频协议）────────────────────────────

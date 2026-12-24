@@ -59,7 +59,7 @@ python3 -m venv .venv
 | `models.video` | `Pika_Flex_Ref2VA_FirstLast` | 普通故事片段的生成模型。MV 成片和超分复用该段的服务地址、密钥和超时设置，分别走 H3 与 ReCaVSR 工作流 |
 | `models.gemini` | `gemini-4-carbon` | 可选的整曲听感分析。默认配置通过 `GEMINI_API_KEY` 或本段的 `api_key` 启用 |
 
-视频生成默认使用项目指定的工作流服务。已有配置文件缺少 `[models.video]` 时自动采用随程序提供的默认值。更换服务地址时可从 `src/videoreplicator/defaults/config.toml` 复制该段，`base_url` 填服务根地址。客户密钥可留空；仅在 `api_key` 或 `VIDEOREPLICATOR_VIDEO_KEY` 非空时发送 `X-API-Key`。
+视频生成默认使用项目指定的工作流服务。已有配置文件缺少 `[models.video]` 时自动采用随程序提供的默认值。更换服务地址时可从 `src/videoreplicator/defaults/config.toml` 复制该段，`base_url` 填服务根地址。客户密钥可留空；仅在 `api_key` 非空时发送 `X-API-Key`。
 
 `base_url` 填接口前缀，例如 `https://your-gateway.example/v1`；`endpoint` 填相对路径，例如 `chat/completions`。应用将两者拼接。不要把完整接口地址重复填写两次。
 

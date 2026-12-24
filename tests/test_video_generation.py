@@ -3,7 +3,6 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import io
 import wave
-import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -49,7 +48,6 @@ class VideoGenerationTest(unittest.TestCase):
             return self.transport(request)
         self.enterContext(patch("videoreplicator.video_generation.httpx.Client", side_effect=lambda **kw:
                                 client(**kw, transport=httpx.MockTransport(record))))
-        self.enterContext(patch.dict(os.environ, VIDEOREPLICATOR_VIDEO_KEY=""))
 
     def poll_now(self, job):
         with self.store.connect() as con:
@@ -962,10 +960,15 @@ class VideoGenerationTest(unittest.TestCase):
         board = self.store.save("storyboard", {"result": {"clips": [self.clip]}}, self.story["id"])
         self.transport = lambda r: httpx.Response(202, json={"job_id": "remote-2"}) if r.method == "POST" else (
             httpx.Response(200, json={"status": "failed", "error": "workflow failed"}))
-        with patch.dict(os.environ, VIDEOREPLICATOR_VIDEO_KEY="optional-key"):
-            job = self.service.enqueue_video(board["id"], 0)
-            self.service.tick()
-            self.poll_now(job)
+        config = self.path.read_text(encoding="utf-8")
+        self.path.write_text(
+            config.replace('model = "Pika_Flex_Ref2VA_FirstLast"\napi_key = ""',
+                           'model = "Pika_Flex_Ref2VA_FirstLast"\napi_key = "optional-key"', 1),
+            encoding="utf-8",
+        )
+        job = self.service.enqueue_video(board["id"], 0)
+        self.service.tick()
+        self.poll_now(job)
         self.assertEqual(len(json.loads(self.requests[0].content)["content"]), 1)
         self.assertTrue(all(r.headers["X-API-Key"] == "optional-key" for r in self.requests))
         self.assertEqual(self.store.job(job["id"])["error"], "workflow failed")
