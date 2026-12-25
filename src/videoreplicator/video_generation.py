@@ -56,10 +56,14 @@ def _format_remote_progress(result):
     if label:
         parts.append(label)
     step, total_steps = result.get("current_step"), result.get("total_steps")
+    blocks_done, blocks_total = result.get("processed_blocks"), result.get("total_blocks")
     nodes_done, nodes_total = result.get("nodes_completed"), result.get("nodes_total")
     if (isinstance(step, int) and not isinstance(step, bool)
             and isinstance(total_steps, int) and not isinstance(total_steps, bool) and total_steps > 0):
         parts.append(f"{step}/{total_steps} 步")
+    elif (isinstance(blocks_done, int) and not isinstance(blocks_done, bool)
+            and isinstance(blocks_total, int) and not isinstance(blocks_total, bool) and blocks_total > 0):
+        parts.append(f"{blocks_done}/{blocks_total} 块")
     elif (isinstance(nodes_done, int) and not isinstance(nodes_done, bool)
             and isinstance(nodes_total, int) and not isinstance(nodes_total, bool) and nodes_total > 0):
         parts.append(f"{nodes_done}/{nodes_total} 节点")
@@ -82,7 +86,7 @@ def fetch_system_stats(config):
     timeout = min(5.0, float(settings.get("timeout_seconds", 180)))
     try:
         with httpx.Client(base_url=base + "/", headers=headers, timeout=timeout) as client:
-            response = client.get("v1/system/stats")
+            response = client.get("v1/system/status")
     except httpx.HTTPError as exc:
         return {"configured": True, "reachable": False,
                 "error": f"无法连接视频服务：{config.redact(str(exc))[:300]}"}

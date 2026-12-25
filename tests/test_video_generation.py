@@ -1186,20 +1186,43 @@ class VideoGenerationTest(unittest.TestCase):
         self.assertEqual(cur["status"], "succeeded")
         meta = cur["request"]["remote_metadata"]
         for key in ("stage", "queue_ahead", "current_step", "total_steps", "progress_percent",
+                    "processed_blocks", "total_blocks",
                     "current_node", "nodes_completed", "nodes_total", "elapsed_seconds"):
             self.assertNotIn(key, meta)
         self.assertEqual(meta["total_seconds"], 88.5)
 
     def test_video_service_system_stats_endpoint(self):
         sample = {
-            "timestamp": "2026-12-24T08:00:00Z",
-            "comfyui": {"reachable": True, "version": "0.3.10", "queue_running": 1, "queue_pending": 2},
-            "gpus": [{"index": 0, "name": "NVIDIA RTX 4090", "utilization_percent": 88,
-                      "vram_used_mb": 18432, "vram_total_mb": 24576, "vram_free_mb": 6144,
-                      "vram_percent": 75.0, "temperature_c": 67, "power_draw_w": 320, "power_limit_w": 450}],
-            "cpu": {"percent": 22.5, "cores_physical": 8, "cores_logical": 16,
-                    "load_avg_1m": 1.5, "load_avg_5m": 1.2, "load_avg_15m": 0.9},
-            "memory": {"used_mb": 16384, "total_mb": 65536, "available_mb": 49152, "percent": 25.0},
+            "timestamp": "2026-12-25T02:30:00.120+00:00",
+            "cache_ttl_seconds": 1.5,
+            "comfyui": {"reachable": True, "latency_ms": 2.4, "error": None,
+                        "comfyui_version": "0.3.10", "python_version": "3.11.9",
+                        "pytorch_version": "2.5.1+cu124", "os": "posix"},
+            "generation": {
+                "state": "running",
+                "queue": {"running_count": 1, "pending_count": 2, "total_active": 3},
+                "current_job": {"is_mine": True, "job_id": "job-1", "workflow": "h3/music-video",
+                                "status": "running", "stage": "sampling", "current_step": 3, "total_steps": 6,
+                                "progress_percent": 50.0, "processed_blocks": None, "total_blocks": None,
+                                "elapsed_seconds": 12.4},
+                "my_active_jobs": [],
+                "recent_24h": {"window_hours": 24, "succeeded_count": 18, "failed_count": 1,
+                               "total_completed": 19, "avg_generation_seconds": 28.4},
+            },
+            "hardware": {
+                "cpu": {"usage_percent": 22.5, "physical_cores": 8, "logical_cores": 16,
+                        "load_avg_1m": 1.5, "load_avg_5m": 1.2, "load_avg_15m": 0.9,
+                        "temperature_celsius": None},
+                "memory": {"used_bytes": 16 * 1024**3, "total_bytes": 64 * 1024**3,
+                           "available_bytes": 48 * 1024**3, "usage_percent": 25.0},
+                "gpus": [{"index": 0, "name": "NVIDIA RTX 4090", "gpu_utilization_percent": 88.0,
+                          "memory_utilization_percent": 61.0,
+                          "vram_used_bytes": 18 * 1024**3, "vram_total_bytes": 24 * 1024**3,
+                          "vram_free_bytes": 6 * 1024**3, "vram_usage_percent": 75.0,
+                          "temperature_celsius": 67.0, "power_draw_watts": 320.0, "power_limit_watts": 450.0}],
+                "storage": {"output": {"used_bytes": 20 * 1024**3, "total_bytes": 200 * 1024**3,
+                                       "free_bytes": 180 * 1024**3, "usage_percent": 10.0}},
+            },
         }
         self.transport = lambda r: httpx.Response(200, json=sample)
         res = self.api.get("/api/status/video-service")
@@ -1207,8 +1230,8 @@ class VideoGenerationTest(unittest.TestCase):
         body = res.json()
         self.assertTrue(body["configured"])
         self.assertTrue(body["reachable"])
-        self.assertEqual(body["stats"]["comfyui"]["queue_pending"], 2)
-        self.assertEqual(self.requests[-1].url.path, "/v1/system/stats")
+        self.assertEqual(body["stats"]["generation"]["queue"]["pending_count"], 2)
+        self.assertEqual(self.requests[-1].url.path, "/v1/system/status")
 
         self.transport = lambda r: httpx.Response(401)
         body = self.api.get("/api/status/video-service").json()

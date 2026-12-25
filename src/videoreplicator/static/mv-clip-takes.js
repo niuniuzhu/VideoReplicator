@@ -32,6 +32,7 @@ export function showVideoMetadata(details, request, saved) {
     ["当前阶段", stageNames[metadata.stage] ?? metadata.stage],
     ["排队位置", Number.isInteger(metadata.queue_ahead) ? (metadata.queue_ahead === 0 ? "下一位" : `前方 ${metadata.queue_ahead} 个任务`) : ""],
     ["采样步数", Number.isInteger(metadata.current_step) && Number.isInteger(metadata.total_steps) && metadata.total_steps > 0 ? `${metadata.current_step} / ${metadata.total_steps}` : ""],
+    ["超分进度", Number.isInteger(metadata.processed_blocks) && Number.isInteger(metadata.total_blocks) && metadata.total_blocks > 0 ? `${metadata.processed_blocks} / ${metadata.total_blocks} 块` : ""],
     ["执行进度", Number.isFinite(metadata.progress_percent) ? `${Math.round(metadata.progress_percent)}%` : ""],
     ["节点进度", Number.isInteger(metadata.nodes_completed) && Number.isInteger(metadata.nodes_total) && metadata.nodes_total > 0 ? `${metadata.nodes_completed} / ${metadata.nodes_total}` : ""],
     ["当前节点", nodeText],

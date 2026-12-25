@@ -190,16 +190,17 @@ import {action, callsHref, notice, shell, state} from "./app.js";
       systemBar.innerHTML = `<span class="dot" aria-hidden="true"></span><span>${esc(res.error || "视频服务不可达")}</span>`;
       return;
     }
-    const {comfyui = {}, gpus = []} = res.stats;
-    const ok = comfyui.reachable !== false;
+    const {comfyui = {}, generation = {}, hardware = {}} = res.stats;
+    const queue = generation.queue || {};
+    const ok = comfyui.reachable !== false && generation.state !== "unreachable";
     systemBar.dataset.state = ok ? "online" : "offline";
-    const parts = [ok ? `ComfyUI ${comfyui.queue_running ?? 0} 运行 / ${comfyui.queue_pending ?? 0} 排队` : "ComfyUI 离线"];
-    const gpu = Array.isArray(gpus) ? gpus[0] : null;
+    const parts = [ok ? `ComfyUI ${queue.running_count ?? 0} 运行 / ${queue.pending_count ?? 0} 排队` : "ComfyUI 离线"];
+    const gpu = Array.isArray(hardware.gpus) ? hardware.gpus[0] : null;
     if (gpu) {
-      if (Number.isFinite(gpu.utilization_percent)) parts.push(`GPU ${Math.round(gpu.utilization_percent)}%`);
-      if (Number.isFinite(gpu.vram_used_mb) && Number.isFinite(gpu.vram_total_mb))
-        parts.push(`显存 ${(gpu.vram_used_mb / 1024).toFixed(1)}/${(gpu.vram_total_mb / 1024).toFixed(1)}G`);
-      if (Number.isFinite(gpu.temperature_c)) parts.push(`${Math.round(gpu.temperature_c)}°C`);
+      if (Number.isFinite(gpu.gpu_utilization_percent)) parts.push(`GPU ${Math.round(gpu.gpu_utilization_percent)}%`);
+      if (Number.isFinite(gpu.vram_used_bytes) && Number.isFinite(gpu.vram_total_bytes))
+        parts.push(`显存 ${(gpu.vram_used_bytes / 1073741824).toFixed(1)}/${(gpu.vram_total_bytes / 1073741824).toFixed(1)}G`);
+      if (Number.isFinite(gpu.temperature_celsius)) parts.push(`${Math.round(gpu.temperature_celsius)}°C`);
     }
     systemBar.innerHTML = `<span class="dot" aria-hidden="true"></span><span>${esc(parts.join(" · "))}</span>`;
   }

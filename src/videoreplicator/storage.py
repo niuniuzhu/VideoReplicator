@@ -49,6 +49,7 @@ def merge_mv_metadata(request, payload):
               "queue_seconds", "generation_seconds", "usage", "video", "error_code", "expires_at")
     metadata = dict(request.get("remote_metadata", {}))
     progress_fields = ("stage", "queue_ahead", "current_step", "total_steps", "progress_percent",
+                       "processed_blocks", "total_blocks",
                        "current_node", "nodes_completed", "nodes_total", "elapsed_seconds")
     if payload.get("status") in ("queued", "running"):
         metadata["remote_status"] = payload["status"]

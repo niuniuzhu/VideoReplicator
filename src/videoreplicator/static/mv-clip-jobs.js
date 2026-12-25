@@ -55,11 +55,13 @@ function renderGenerationStatus(card, clip, index, latest, pending, videos) {
   status.dataset.queued = String(queued);
   const steps = Number.isInteger(meta.current_step) && Number.isInteger(meta.total_steps) && meta.total_steps > 0
     ? `${meta.current_step}/${meta.total_steps} 步` : "";
-  const nodes = !steps && Number.isInteger(meta.nodes_completed) && Number.isInteger(meta.nodes_total) && meta.nodes_total > 0
+  const blocks = !steps && Number.isInteger(meta.processed_blocks) && Number.isInteger(meta.total_blocks) && meta.total_blocks > 0
+    ? `${meta.processed_blocks}/${meta.total_blocks} 块` : "";
+  const nodes = !steps && !blocks && Number.isInteger(meta.nodes_completed) && Number.isInteger(meta.nodes_total) && meta.nodes_total > 0
     ? `${meta.nodes_completed}/${meta.nodes_total} 节点` : "";
   const elapsed = pending && !cancelling && !latest.request.retry_delay ? formatElapsed(meta.elapsed_seconds) : "";
   const phase = stageLabel
-    ? [stageLabel, steps || nodes, percent, elapsed].filter(Boolean).join(" · ")
+    ? [stageLabel, steps || blocks || nodes, percent, elapsed].filter(Boolean).join(" · ")
     : (queued && !latest.request.retry_delay && Number.isInteger(meta.queue_ahead)
       ? [meta.queue_ahead === 0 ? "排队中 · 下一位" : "排队中 · 前方 " + meta.queue_ahead + " 个任务", elapsed].filter(Boolean).join(" · ")
       : "");

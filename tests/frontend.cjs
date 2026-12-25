@@ -371,10 +371,21 @@ async function main() {
           configured: true, reachable: true,
           stats: {
             timestamp: created,
-            comfyui: { reachable: true, version: '0.3.10', queue_running: 1, queue_pending: 2 },
-            gpus: [{ index: 0, name: 'RTX 4090', utilization_percent: 85, vram_used_mb: 16384, vram_total_mb: 24576, vram_percent: 66.7, temperature_c: 65, power_draw_w: 310, power_limit_w: 450 }],
-            cpu: { percent: 18, cores_physical: 8, cores_logical: 16, load_avg_1m: 1.1, load_avg_5m: 0.9, load_avg_15m: 0.7 },
-            memory: { used_mb: 16384, total_mb: 65536, percent: 25 },
+            cache_ttl_seconds: 1.5,
+            comfyui: { reachable: true, latency_ms: 2.4, error: null, comfyui_version: '0.3.10', python_version: '3.11.9', pytorch_version: '2.5.1+cu124', os: 'posix' },
+            generation: {
+              state: 'running',
+              queue: { running_count: 1, pending_count: 2, total_active: 3 },
+              current_job: { is_mine: true, job_id: 'r1', workflow: 'h3/music-video', status: 'running', stage: 'sampling', current_step: 3, total_steps: 6, progress_percent: 50, processed_blocks: null, total_blocks: null, elapsed_seconds: 12.4 },
+              my_active_jobs: [],
+              recent_24h: { window_hours: 24, succeeded_count: 18, failed_count: 1, total_completed: 19, avg_generation_seconds: 28.4 },
+            },
+            hardware: {
+              gpus: [{ index: 0, name: 'RTX 4090', gpu_utilization_percent: 85, memory_utilization_percent: 61, vram_used_bytes: 16 * 1073741824, vram_total_bytes: 24 * 1073741824, vram_free_bytes: 8 * 1073741824, vram_usage_percent: 66.7, temperature_celsius: 65, power_draw_watts: 310, power_limit_watts: 450 }],
+              cpu: { usage_percent: 18, physical_cores: 8, logical_cores: 16, load_avg_1m: 1.1, load_avg_5m: 0.9, load_avg_15m: 0.7, temperature_celsius: null },
+              memory: { used_bytes: 16 * 1073741824, total_bytes: 64 * 1073741824, available_bytes: 48 * 1073741824, usage_percent: 25 },
+              storage: { output: { used_bytes: 18 * 1073741824, total_bytes: 200 * 1073741824, free_bytes: 182 * 1073741824, usage_percent: 9 } },
+            },
           },
         };
         else if (url.pathname.startsWith('/api/mv/media/')) {

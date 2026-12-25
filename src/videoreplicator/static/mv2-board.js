@@ -167,24 +167,26 @@ function mountSystemMonitor(desk, signal) {
       }
       delete bar.dataset.offline;
       offline.hidden = true;
-      const {cpu = {}, memory = {}, gpus = [], comfyui = {}} = res.stats;
+      const {comfyui = {}, generation = {}, hardware = {}} = res.stats;
+      const {cpu = {}, memory = {}, gpus = []} = hardware;
+      const queue = generation.queue || {};
       const gpu = Array.isArray(gpus) ? gpus[0] : null;
-      const cpuPct = clamp(cpu.percent);
-      const ramPct = clamp(memory.percent);
-      const gpuPct = clamp(gpu?.utilization_percent);
-      const vramPct = clamp(gpu?.vram_percent);
-      const tempVal = Number.isFinite(gpu?.temperature_c) ? Math.round(gpu.temperature_c) : null;
+      const cpuPct = clamp(cpu.usage_percent);
+      const ramPct = clamp(memory.usage_percent);
+      const gpuPct = clamp(gpu?.gpu_utilization_percent);
+      const vramPct = clamp(gpu?.vram_usage_percent);
+      const tempVal = Number.isFinite(gpu?.temperature_celsius) ? Math.round(gpu.temperature_celsius) : null;
       setTile("cpu", cpuPct, cpuPct != null ? cpuPct + "%" : "—");
       setTile("ram", ramPct, ramPct != null ? ramPct + "%" : "—");
       setTile("gpu", gpuPct, gpuPct != null ? gpuPct + "%" : "—");
       setTile("vram", vramPct, vramPct != null ? vramPct + "%" : "—");
       setTile("temp", tempVal != null ? clamp(tempVal) : 0, tempVal != null ? tempVal + "°" : "—");
-      const queue = comfyui.reachable === false
+      const queueText = comfyui.reachable === false || generation.state === "unreachable"
         ? "ComfyUI 离线"
-        : `ComfyUI ${comfyui.queue_running ?? 0} 运行 / ${comfyui.queue_pending ?? 0} 排队`;
-      const vramTip = Number.isFinite(gpu?.vram_used_mb) && Number.isFinite(gpu?.vram_total_mb)
-        ? `显存 ${(gpu.vram_used_mb / 1024).toFixed(1)}/${(gpu.vram_total_mb / 1024).toFixed(1)} GiB` : "";
-      bar.title = [queue, gpu?.name, vramTip, "点击查看完整状态"].filter(Boolean).join(" · ");
+        : `ComfyUI ${queue.running_count ?? 0} 运行 / ${queue.pending_count ?? 0} 排队`;
+      const vramTip = Number.isFinite(gpu?.vram_used_bytes) && Number.isFinite(gpu?.vram_total_bytes)
+        ? `显存 ${(gpu.vram_used_bytes / 1073741824).toFixed(1)}/${(gpu.vram_total_bytes / 1073741824).toFixed(1)} GiB` : "";
+      bar.title = [queueText, gpu?.name, vramTip, "点击查看完整状态"].filter(Boolean).join(" · ");
     } catch {
       /* Keep last displayed reading on transient local fetch errors. */
     } finally {

@@ -1287,8 +1287,8 @@ let lastStatusTrigger = null;
 let videoSystemTimer = null;
 let videoSystemInFlight = false;
 
-function formatGiB(mb) {
-  return Number.isFinite(mb) ? (mb / 1024).toFixed(1) + " GiB" : "—";
+function formatGiB(bytes) {
+  return Number.isFinite(bytes) ? (bytes / 1073741824).toFixed(1) + " GiB" : "—";
 }
 
 function clampPercent(value) {
@@ -1311,31 +1311,52 @@ function renderVideoSystemStats(data) {
     body.innerHTML = `<p class="muted">${esc(data.error || "暂时无法获取视频服务系统状态。")}</p>`;
     return;
   }
-  const {comfyui = {}, gpus = [], cpu = {}, memory = {}, timestamp} = data.stats;
-  const comfyOk = comfyui.reachable !== false;
+  const {comfyui = {}, generation = {}, hardware = {}, timestamp} = data.stats;
+  const queue = generation.queue || {};
+  const cpu = hardware.cpu || {};
+  const memory = hardware.memory || {};
+  const gpus = hardware.gpus || [];
+  const comfyOk = comfyui.reachable !== false && generation.state !== "unreachable";
   badgeEl.innerHTML = comfyOk
     ? '<span class="badge succeeded">在线</span>'
     : '<span class="badge failed">ComfyUI 离线</span>';
 
   const queueText = [
-    Number.isInteger(comfyui.queue_running) ? `运行中 ${comfyui.queue_running}` : "",
-    Number.isInteger(comfyui.queue_pending) ? `排队中 ${comfyui.queue_pending}` : "",
+    Number.isInteger(queue.running_count) ? `运行中 ${queue.running_count}` : "",
+    Number.isInteger(queue.pending_count) ? `排队中 ${queue.pending_count}` : "",
   ].filter(Boolean).join(" · ") || "—";
-  const comfyLine = `<div class="system-stat-row"><strong>ComfyUI</strong><span class="muted">${esc([comfyui.version && "v" + comfyui.version, queueText].filter(Boolean).join(" · "))}</span></div>`;
+  const comfyLine = `<div class="system-stat-row"><strong>ComfyUI</strong><span class="muted">${esc([comfyui.comfyui_version && "v" + comfyui.comfyui_version, queueText, !comfyOk && comfyui.error].filter(Boolean).join(" · "))}</span></div>`;
+
+  const currentJob = generation.current_job && typeof generation.current_job === "object" ? generation.current_job : null;
+  const stageLabels = {queued: "排队中", preparing: "准备中", sampling: "采样中", decoding: "解码中", encoding: "编码中"};
+  const currentJobParts = currentJob ? [
+    currentJob.workflow || "",
+    stageLabels[currentJob.stage] || currentJob.stage || "",
+    Number.isInteger(currentJob.current_step) && Number.isInteger(currentJob.total_steps) && currentJob.total_steps > 0
+      ? `${currentJob.current_step}/${currentJob.total_steps} 步`
+      : Number.isInteger(currentJob.processed_blocks) && Number.isInteger(currentJob.total_blocks) && currentJob.total_blocks > 0
+        ? `${currentJob.processed_blocks}/${currentJob.total_blocks} 块` : "",
+    Number.isFinite(currentJob.progress_percent) ? `${Math.round(currentJob.progress_percent)}%` : "",
+    Number.isFinite(currentJob.elapsed_seconds) ? `已用 ${Math.round(currentJob.elapsed_seconds)}s` : "",
+    currentJob.is_mine === false ? "其他调用方" : "",
+  ].filter(Boolean) : [];
+  const currentJobLine = currentJobParts.length
+    ? `<div class="system-stat-row"><strong>当前任务</strong><span class="muted">${esc(currentJobParts.join(" · "))}</span></div>`
+    : "";
 
   const gpuCards = Array.isArray(gpus) && gpus.length
     ? gpus.map((gpu) => {
-        const util = clampPercent(gpu.utilization_percent);
-        const vramPct = clampPercent(gpu.vram_percent);
+        const util = clampPercent(gpu.gpu_utilization_percent);
+        const vramPct = clampPercent(gpu.vram_usage_percent);
         const metrics = [
           util != null ? `利用率 ${util}%` : "",
-          Number.isFinite(gpu.temperature_c) ? `${Math.round(gpu.temperature_c)}°C` : "",
-          Number.isFinite(gpu.power_draw_w)
-            ? `${Math.round(gpu.power_draw_w)}${Number.isFinite(gpu.power_limit_w) ? "/" + Math.round(gpu.power_limit_w) : ""} W`
+          Number.isFinite(gpu.temperature_celsius) ? `${Math.round(gpu.temperature_celsius)}°C` : "",
+          Number.isFinite(gpu.power_draw_watts)
+            ? `${Math.round(gpu.power_draw_watts)}${Number.isFinite(gpu.power_limit_watts) ? "/" + Math.round(gpu.power_limit_watts) : ""} W`
             : "",
         ].filter(Boolean).join(" · ");
-        const vramText = Number.isFinite(gpu.vram_used_mb) && Number.isFinite(gpu.vram_total_mb)
-          ? `显存 ${formatGiB(gpu.vram_used_mb)} / ${formatGiB(gpu.vram_total_mb)}${vramPct != null ? ` (${vramPct}%)` : ""}`
+        const vramText = Number.isFinite(gpu.vram_used_bytes) && Number.isFinite(gpu.vram_total_bytes)
+          ? `显存 ${formatGiB(gpu.vram_used_bytes)} / ${formatGiB(gpu.vram_total_bytes)}${vramPct != null ? ` (${vramPct}%)` : ""}`
           : "";
         return `<div class="system-gpu-card">
           <div class="system-gpu-head"><strong>GPU ${esc(gpu.index ?? 0)} · ${esc(gpu.name || "NVIDIA GPU")}</strong><span>${esc(metrics || "—")}</span></div>
@@ -1344,22 +1365,37 @@ function renderVideoSystemStats(data) {
       }).join("")
     : "";
 
-  const cpuPct = clampPercent(cpu.percent);
-  const cores = Number.isInteger(cpu.cores_logical)
-    ? `${Number.isInteger(cpu.cores_physical) ? cpu.cores_physical + "核/" : ""}${cpu.cores_logical}线程`
+  const cpuPct = clampPercent(cpu.usage_percent);
+  const cores = Number.isInteger(cpu.logical_cores)
+    ? `${Number.isInteger(cpu.physical_cores) ? cpu.physical_cores + "核/" : ""}${cpu.logical_cores}线程`
     : "";
   const load = [cpu.load_avg_1m, cpu.load_avg_5m, cpu.load_avg_15m].every(Number.isFinite)
     ? `负载 ${cpu.load_avg_1m.toFixed(2)} / ${cpu.load_avg_5m.toFixed(2)} / ${cpu.load_avg_15m.toFixed(2)}`
     : "";
   const cpuText = [cpuPct != null ? `${cpuPct}%` : "", cores, load].filter(Boolean).join(" · ");
-  const memPct = clampPercent(memory.percent);
-  const memText = Number.isFinite(memory.used_mb) && Number.isFinite(memory.total_mb)
-    ? `${formatGiB(memory.used_mb)} / ${formatGiB(memory.total_mb)}${memPct != null ? ` (${memPct}%)` : ""}`
+  const memPct = clampPercent(memory.usage_percent);
+  const memText = Number.isFinite(memory.used_bytes) && Number.isFinite(memory.total_bytes)
+    ? `${formatGiB(memory.used_bytes)} / ${formatGiB(memory.total_bytes)}${memPct != null ? ` (${memPct}%)` : ""}`
+    : "";
+  const disk = hardware.storage?.output || hardware.storage?.data;
+  const diskPct = clampPercent(disk?.usage_percent);
+  const diskText = Number.isFinite(disk?.used_bytes) && Number.isFinite(disk?.total_bytes)
+    ? `${formatGiB(disk.used_bytes)} / ${formatGiB(disk.total_bytes)}${diskPct != null ? ` (${diskPct}%)` : ""}`
+    : "";
+  const recent = generation.recent_24h;
+  const recentText = recent && Number.isInteger(recent.total_completed) && recent.total_completed > 0
+    ? [
+        `成功 ${recent.succeeded_count ?? 0}`,
+        recent.failed_count ? `失败 ${recent.failed_count}` : "",
+        Number.isFinite(recent.avg_generation_seconds) ? `均耗 ${Math.round(recent.avg_generation_seconds)}s` : "",
+      ].filter(Boolean).join(" · ")
     : "";
   const hostRows = (cpuText ? `<div class="system-stat-row"><strong>CPU</strong><span class="muted">${esc(cpuText)}</span></div>` : "")
-    + (memText ? `<div class="system-stat-row"><strong>内存</strong><span class="muted">${esc(memText)}</span></div>` : "");
+    + (memText ? `<div class="system-stat-row"><strong>内存</strong><span class="muted">${esc(memText)}</span></div>` : "")
+    + (diskText ? `<div class="system-stat-row"><strong>磁盘</strong><span class="muted">${esc(diskText)}</span></div>` : "")
+    + (recentText ? `<div class="system-stat-row"><strong>近 24 小时</strong><span class="muted">${esc(recentText)}</span></div>` : "");
   const stamp = timestamp ? `<p class="system-stats-time muted">采样时间：${esc(date(timestamp, true))}（打开时每 3 秒自动刷新）</p>` : "";
-  body.innerHTML = comfyLine + gpuCards + hostRows + stamp;
+  body.innerHTML = comfyLine + currentJobLine + gpuCards + hostRows + stamp;
   body.querySelectorAll("[data-meter-pct]").forEach((bar) => {
     bar.style.width = bar.dataset.meterPct + "%";
   });
