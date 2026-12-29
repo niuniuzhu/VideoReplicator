@@ -1742,7 +1742,6 @@ async function main() {
       await until(`${tail}?.textContent === '取尾帧'`);
       await evaluate(`${tail}.click()`);
       assert.match(await evaluate(`${inCard(firstSlot + '[data-frame-caption]')}.textContent`), /尾帧分镜 2$/);
-      await evaluate(`${inCard(firstSlot + '[type=checkbox]')}.checked=true`);
       await uploadEndFrame("尾帧.png");
       await until(`${inCard(lastSlot + '[data-frame-caption]')}?.textContent === '尾帧.png'`);
     }
