@@ -67,7 +67,6 @@ function bindFrameUpload(slot, select, onReadChange) {
 
 function mountFrameSlot(panel, board, index, role, {base, updateSummary, onReadChange}) {
   const label = frameLabels[role];
-  let motion;
   let value;
   let skipPlanned = false;
   let jobs = [];
@@ -94,14 +93,6 @@ function mountFrameSlot(panel, board, index, role, {base, updateSummary, onReadC
   const remove = slot.querySelector("[data-remove]");
   const status = slot.querySelector("[role=status]");
   let recommendation;
-  if (first) {
-    const label = document.createElement("label");
-    label.hidden = true;
-    label.className = "edit-local";
-    label.innerHTML = '<input type="checkbox"> 延续上一镜运镜（最后 1 秒）';
-    motion = label.firstElementChild;
-    choice.after(label);
-  }
   const upload = bindFrameUpload(slot, select, onReadChange);
   function showPlannedDefault() {
     const img = new Image();
@@ -137,7 +128,7 @@ function mountFrameSlot(panel, board, index, role, {base, updateSummary, onReadC
     };
     status.append(restoreBtn);
   }
-  function showFrame(frame, img, description, continueMotion) {
+  function showFrame(frame, img, description) {
     upload.cancel();
     value = frame;
     if (frame) skipPlanned = false;
@@ -147,10 +138,6 @@ function mountFrameSlot(panel, board, index, role, {base, updateSummary, onReadC
     remove.setAttribute("aria-label", `移除${label}`);
     remove.title = `移除${label}`;
     remove.hidden = !frame;
-    if (first) {
-      motion.checked = Boolean(continueMotion);
-      motion.parentElement.hidden = frame?.edge !== "last_frame";
-    }
     if (frame) {
       emptyBox.hidden = true;
       const preview = document.createElement("span");
@@ -169,8 +156,7 @@ function mountFrameSlot(panel, board, index, role, {base, updateSummary, onReadC
     updateSummary();
   }
   function select(frame, img, description) {
-    const plan = board.clips[index].plan;
-    showFrame(frame, img, description, frame.edge === "last_frame" && (!plan || plan.entry === "同镜续段"));
+    showFrame(frame, img, description);
     panel.dispatchEvent(new Event("framechange"));
   }
   function recommend() {
@@ -252,14 +238,12 @@ function mountFrameSlot(panel, board, index, role, {base, updateSummary, onReadC
     const img = new Image();
     img.alt = "";
     img.src = frame.url || frame.data || frameThumbnail(base, frame.job_id, frame.edge).src;
-    const motionSaved = frame.job_id && frame.edge === "last_frame" && (request.video_url || request.continue_motion);
-    showFrame(frame, img, frame.name || label, motionSaved);
+    showFrame(frame, img, frame.name || label);
   }
   return {role, restore, upload,
     get frame() { return value; },
     get effectiveFrame() { return value || (plannedFirst && !skipPlanned ? plannedFirst : null); },
     get skipPlanned() { return Boolean(plannedFirst && !value && skipPlanned); },
-    get continueMotion() { return motion?.checked; },
     update(history) { jobs = history; recommend(); }};
 }
 
@@ -269,7 +253,7 @@ function rewriteFrameParameters(frames) {
   ]));
 }
 
-async function generationFrameParameters(frames, continueMotion, skipPlannedFirstFrame) {
+async function generationFrameParameters(frames, skipPlannedFirstFrame) {
   const parameters = {};
   for (const [role, frame] of Object.entries(frames)) {
     if (frame.job_id) {
@@ -280,7 +264,6 @@ async function generationFrameParameters(frames, continueMotion, skipPlannedFirs
       parameters[role] = frame;
     }
   }
-  if (continueMotion) parameters.continue_motion = true;
   if (skipPlannedFirstFrame) parameters.skip_planned_first_frame = true;
   return parameters;
 }
@@ -314,7 +297,6 @@ export function setupFramePicker(card, board, index, onReadChange) {
     submission() {
       return generationFrameParameters(
         selectedFrames(),
-        slots.some(slot => slot.continueMotion),
         slots.some(slot => slot.skipPlanned)
       );
     }

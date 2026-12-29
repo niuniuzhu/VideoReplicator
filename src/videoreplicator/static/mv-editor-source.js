@@ -143,7 +143,7 @@ export function bindEditorSource(review, board, index, select, {picker, referenc
     const target = source.selectedOptions[0].text;
     const request = select.videoRequests?.get(source.value);
     const lines = [
-      fixedImages ? "载入该版本的生成参数与提示词，参考图保持本镜当前设置。" : "本次生成的镜头提示词、参考图、分辨率、画面比例、种子设置、首尾帧及延续运镜设置" + (isLast ? "、片尾延长时间" : "") + "都会重新载入。"
+      fixedImages ? "载入该版本的生成参数与提示词，参考图保持本镜当前设置。" : "本次生成的镜头提示词、参考图、分辨率、画面比例、种子设置及首尾帧设置" + (isLast ? "、片尾延长时间" : "") + "都会重新载入。"
     ];
     if (source.value && !request?.clip_inputs) lines.push("该版本未记录提示词和参考图，这两项将使用本镜当前的内容。");
     lines.push("继续切换会覆盖本次尚未提交的修改。");

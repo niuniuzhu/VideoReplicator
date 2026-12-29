@@ -246,14 +246,6 @@ def junction_preview(paths, folder, app):
     return output.read_bytes(), (float(pts[left_count]) - float(pts[left_count-1])) * 1000
 
 
-def motion_tail(path, app):
-    duration = float(run([app.ffprobe, "-v", "error", "-select_streams", "v:0", "-show_entries",
-                          "stream=duration", "-of", "csv=p=0", str(path)]).strip())
-    return run(ffmpeg_input(path, app, max(0, duration - 1)) + [
-        "-map", "0:v:0", "-an", "-t", "1", "-c:v", "libx264", "-pix_fmt", "yuv420p",
-        "-movflags", "frag_keyframe+empty_moov+default_base_moof", "-bf", "0", "-f", "mp4", "pipe:1"])
-
-
 def video_clip(path, output, app, start, duration):
     width = app.video_width - app.video_width % 2
     run(ffmpeg_input(path, app, start) + ["-t", str(duration), "-map", "0:v:0", "-an",

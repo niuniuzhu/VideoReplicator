@@ -6,7 +6,6 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from . import media
 from .config import current as current_config
 from .mv_clip import MVOutputOptions, validate_ending
 from .mv_records import extract_frame, read_board
@@ -17,7 +16,6 @@ class ShotChoice(BaseModel):
     ending_seconds: float = Field(default=0, ge=0, le=30, allow_inf_nan=False)
     generate: bool
     tail: bool = False
-    motion: bool = False
     next_opening: bool = False
     source_job: str | None = Field(default=None, max_length=100)
 
@@ -83,7 +81,7 @@ def start(store, owner, version, body):
         items = []
         for i, (shot, choice) in enumerate(zip(shots, body.shots)):
             validate_ending({"clips": shots}, i, choice.ending_seconds)
-            if (choice.tail and (not i or not choice.generate)) or (choice.motion and not choice.tail):
+            if choice.tail and (not i or not choice.generate):
                 raise ValueError("衔接设置无效")
             if choice.next_opening and (not choice.generate or i + 1 >= len(shots) or not shots[i + 1].get("opening_frame")):
                 raise ValueError(f"分镜 {i + 1} 无法衔接下一镜分镜首帧")
@@ -160,7 +158,7 @@ def skip(store, owner, version, run_id):
         following = plan["items"][index + 1] if index + 1 < len(plan["items"]) else None
         # The next shot can no longer start from this shot's last frame.
         if following and following.get("tail"):
-            following.update(tail=False, motion=False)
+            following.update(tail=False)
         plan["error"] = ""
         _save(con, owner, version, "running", plan)
 
@@ -206,9 +204,6 @@ def _advance_item(store, config, row, plan, index, output, token):
         _, png = extract_frame(store, current.app, owner, source, "last_frame")
         frames.append(("first_frame", f"镜 {index:02d} · 尾帧", "image/png", png,
                        {"job_id": source, "edge": "last_frame"}))
-        if item["motion"]:
-            motion = media.motion_tail(store.resolve(f"jobs/{source}/result.mp4"), current.app)
-            frames.append(("video_url", "上一镜运镜", "video/mp4", motion, {"job_id": source}))
     request = {"mv_record_id": owner, "version": version, "clip_index": index, "batch_token": token,
                "ending_seconds": item.get("ending_seconds", 0),
                **output, "base_url": current.model("video")["base_url"].rstrip("/")}

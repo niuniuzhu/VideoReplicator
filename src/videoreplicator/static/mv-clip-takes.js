@@ -153,7 +153,6 @@ function showTakeDetails(card, tray, request, board, index, cards, panels) {
   if (source && index && board.clips[index-1].selected_video &&
       cards[index-1]?.querySelector("[data-history]").videoRequests?.has(source) &&
       board.clips[index-1].selected_video !== source) provenance.append("此成片仍接上一镜先前成片的尾帧。");
-  if (request.video_url) provenance.append("已延续上一镜运镜 · ");
   for (const [role,label] of [["first_frame","首帧"],["last_frame","尾帧"]]) {
     if (!request[role]) continue;
     const img = new Image();

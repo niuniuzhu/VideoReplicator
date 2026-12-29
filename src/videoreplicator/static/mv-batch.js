@@ -59,7 +59,6 @@ export function openBatch(owner, version, clips, trigger, onState, {only} = {}) 
     choices = board.shots.map((shot, index) => ({
       generate: !shot.existing && !shot.active,
       tail: clips[index]?.plan?.entry === "同镜续段",
-      motion: false,
       next_opening: false,
       ending_seconds: 0
     }));
@@ -128,7 +127,6 @@ export function openBatch(owner, version, clips, trigger, onState, {only} = {}) 
     const hasNextOpening = Boolean(nextShot?.opening_frame);
     const canUseNextOpening = hasNextOpening && choice.generate;
     if (editing && !canUseTail) choice.tail = false;
-    if (editing && !choice.tail) choice.motion = false;
     if (editing && !canUseNextOpening) choice.next_opening = false;
     for (const input of row.querySelectorAll('input[type="checkbox"]')) {
       input.checked = Boolean(choice[input.name]);
@@ -136,8 +134,7 @@ export function openBatch(owner, version, clips, trigger, onState, {only} = {}) 
         input.parentElement.hidden = !hasNextOpening && !choice.next_opening;
         input.disabled = !editing || !canUseNextOpening;
       } else {
-        input.disabled = !editing || (input.name !== "generate" &&
-          (!canUseTail || (input.name === "motion" && !choice.tail)));
+        input.disabled = !editing || (input.name !== "generate" && !canUseTail);
       }
     }
     const sourceHint = row.querySelector("[data-frame-source]");
@@ -202,7 +199,7 @@ export function openBatch(owner, version, clips, trigger, onState, {only} = {}) 
         board.shots.forEach((shot, i) => {
           if (shot.active) return;
           if (mode === "all") choices[i].generate = true;
-          else if (mode === "none") { choices[i].generate = false; choices[i].tail = false; choices[i].motion = false; choices[i].next_opening = false; }
+          else if (mode === "none") { choices[i].generate = false; choices[i].tail = false; choices[i].next_opening = false; }
           else if (mode === "missing") choices[i].generate = !shot.existing;
           else if (mode === "tail" && i > 0 && choices[i].generate) choices[i].tail = true;
           else if (mode === "next-opening" && choices[i].generate && board.shots[i + 1]?.opening_frame) choices[i].next_opening = true;
@@ -232,7 +229,7 @@ export function openBatch(owner, version, clips, trigger, onState, {only} = {}) 
       for (const input of row.querySelectorAll('input[type="checkbox"]')) {
         input.setAttribute("aria-label", `镜 ${shotNumber(i)} ${input.parentElement.textContent}`);
       }
-      if (editing && i) row.querySelector('[name="motion"]').setAttribute("aria-describedby", "batch-motion-hint");
+      if (editing && i) row.querySelector('[name="tail"]').setAttribute("aria-describedby", "batch-motion-hint");
       const ending = row.querySelector('[name="ending_seconds"]');
       if (i === board.shots.length - 1) {
         ending.max = Math.max(0, Math.floor((30 - (Number(shot.end) - Number(shot.start))) * 10 + 0.000001) / 10);

@@ -8380,11 +8380,6 @@
             ],
             "title": "Edit Number"
           },
-          "continue_motion": {
-            "type": "boolean",
-            "title": "Continue Motion",
-            "default": false
-          },
           "seed": {
             "anyOf": [
               {
@@ -8610,11 +8605,6 @@
           "tail": {
             "type": "boolean",
             "title": "Tail",
-            "default": false
-          },
-          "motion": {
-            "type": "boolean",
-            "title": "Motion",
             "default": false
           },
           "next_opening": {

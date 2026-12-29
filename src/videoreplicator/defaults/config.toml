@@ -85,7 +85,7 @@ timeout_seconds = 180
 retries = 0
 
 # ── 视频生成模型 ──────────────────────────────────────────────────────────
-# 使用位置：MV 导演台「拍摄」页单镜生成视频、批量生成视频与超分（支持参考图/首尾帧/延续运镜）。
+# 使用位置：MV 导演台「拍摄」页单镜生成视频、批量生成视频与超分（支持参考图/首尾帧）。
 [models.video]
 base_url = "https://8rd-2ayrgdeyy5whwnyjt-adfwyd0w-custom.service.onethingrobot.com"
 model = "Pika_Flex_Ref2VA_FirstLast"

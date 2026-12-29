@@ -578,7 +578,7 @@ class VideoGenerationTest(unittest.TestCase):
         take = self.api.post(version + "/clips/0/videos", json={}).json()
         self.store.update_job(take["id"], status="succeeded")
         choices = {"model":"pi-H3","resolution":"1080p","ratio":"9:16","deflicker":False,
-                   "shots":[{"generate":False},{"generate":True,"tail":True},{"generate":True,"tail":True,"motion":True,"ending_seconds":2}]}
+                   "shots":[{"generate":False},{"generate":True,"tail":True},{"generate":True,"tail":True,"ending_seconds":2}]}
         invalid = {**choices, "shots":[{"generate":False},{"generate":False},choices["shots"][2]]}
         self.assertEqual(self.api.post(route, json=invalid).status_code, 400)
         self.assertEqual(self.api.post(route, json={**choices, "ratio":"invalid"}).status_code, 422)
@@ -592,7 +592,7 @@ class VideoGenerationTest(unittest.TestCase):
         def step():
             advance_batches(self.store,self.service.config)
             return self.api.get(route).json()
-        with patch("videoreplicator.mv_batch.extract_frame", return_value=({},self.png.read_bytes())), patch("videoreplicator.mv_batch.media.motion_tail",return_value=b"mp4"):
+        with patch("videoreplicator.mv_batch.extract_frame", return_value=({},self.png.read_bytes())):
             second = step()["run"]["items"][1]["job"]
             self.assertEqual(self.store.job(second)["request"]["first_frame"]["job_id"], take["id"])
             self.assertIsNone(step()["run"]["items"][2]["job"])
@@ -600,7 +600,8 @@ class VideoGenerationTest(unittest.TestCase):
             step()
             third = step()["run"]["items"][2]["job"]
             self.assertEqual(self.store.job(third)["request"]["ending_seconds"], 2)
-            self.assertEqual(self.store.job(third)["request"]["video_url"]["job_id"], second)
+            self.assertEqual(self.store.job(third)["request"]["first_frame"]["job_id"], second)
+            self.assertNotIn("video_url", self.store.job(third)["request"])
             self.store.update_job(third,status="failed",error="test failure")
             self.assertEqual(step()["state"],"failed")
             self.api.post(route+"/"+started["run"]["id"]+"/resume").raise_for_status()
@@ -637,7 +638,7 @@ class VideoGenerationTest(unittest.TestCase):
         with patch("videoreplicator.web.generate_mv_prompt", return_value=clips):
             board = self.api.post("/api/mv/storyboard", json=body).raise_for_status().json()
         route = f"/api/mv/records/{board['record_id']}/versions/1/batch"
-        shots = [{"generate": True}, {"generate": True, "tail": True, "motion": True}, {"generate": True}]
+        shots = [{"generate": True}, {"generate": True, "tail": True}, {"generate": True}]
         run = self.api.post(route, json={"shots": shots}).raise_for_status().json()["run"]["id"]
         advance_batches(self.store, self.service.config)
         first = self.api.get(route).json()["run"]["items"][0]["job"]
@@ -660,7 +661,7 @@ class VideoGenerationTest(unittest.TestCase):
         skipped = self.api.post(f"{route}/{run}/skip").raise_for_status().json()
         self.assertEqual(skipped["state"], "running")
         self.assertEqual(skipped["run"]["items"][0]["state"], "skipped")
-        self.assertEqual((skipped["run"]["items"][1]["tail"], skipped["run"]["items"][1]["motion"]), (False, False))
+        self.assertFalse(skipped["run"]["items"][1]["tail"])
         advance_batches(self.store, self.service.config)
         second = self.store.job(self.api.get(route).json()["run"]["items"][1]["job"])
         self.assertNotIn("first_frame", second["request"])
@@ -715,7 +716,7 @@ class VideoGenerationTest(unittest.TestCase):
         active = self.api.post(single, json={}).raise_for_status().json()["id"]
         first = self.api.get(route).json()["shots"][0]
         self.assertEqual((first["existing"], first["active"]), (old, active))
-        choices = [{"generate":False}, {"generate":True,"tail":True,"motion":True,"source_job":active}]
+        choices = [{"generate":False}, {"generate":True,"tail":True,"source_job":active}]
         self.assertEqual(self.api.post(route, json={"shots": [choices[0], {**choices[1], "source_job":"missing"}]}).status_code, 400)
         run = self.api.post(route, json={"shots":choices}).raise_for_status().json()["run"]
         self.assertEqual(run["items"][0]["job"], active)
@@ -724,8 +725,7 @@ class VideoGenerationTest(unittest.TestCase):
             advance_batches(self.store, self.service.config)
             return self.api.get(route).json()["run"]["items"][1]
 
-        with patch("videoreplicator.mv_batch.extract_frame", return_value=({}, self.png.read_bytes())) as frame, \
-                patch("videoreplicator.mv_batch.media.motion_tail", return_value=b"mp4"):
+        with patch("videoreplicator.mv_batch.extract_frame", return_value=({}, self.png.read_bytes())) as frame:
             self.assertEqual(step()["state"], "waiting_source")
             self.store.update_job(active, status="running")
             self.assertIsNone(step()["job"])
@@ -736,7 +736,7 @@ class VideoGenerationTest(unittest.TestCase):
             self.api.post(route + "/" + run["id"] + "/resume").raise_for_status()
             request = self.store.job(step()["job"])["request"]
             self.assertEqual(request["first_frame"]["job_id"], active)
-            self.assertEqual(request["video_url"]["job_id"], active)
+            self.assertNotIn("video_url", request)
 
     def test_batch_seed_mode_reuses_per_shot_seed_or_randomizes(self):
         from videoreplicator.mv_batch import advance_batches

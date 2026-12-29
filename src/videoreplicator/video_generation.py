@@ -219,7 +219,7 @@ def build_mv_request(store, request, app, prompts=None):
         size = 0
         assets = [("image_url", image) for slot, image in enumerate(pictures, 1) if slot not in excluded]
         assets.append(("audio_url", clip.get("song", snapshot["song"])))
-        for role in ("first_frame", "last_frame", "video_url"):
+        for role in ("first_frame", "last_frame"):
             if request.get(role):
                 assets.append((role, request[role]))
         for kind, asset in assets:

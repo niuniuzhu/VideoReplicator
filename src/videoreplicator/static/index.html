@@ -665,7 +665,7 @@
               <option value="reuse">沿用原种子</option>
             </select></label><small data-seed-summary role="status"></small>
           </div>
-          <p id="batch-motion-hint" data-motion-hint hidden>接上一镜尾帧会等待上一镜生成完成，并覆盖本镜分镜首帧；尾帧接下一镜首帧无需等待，可并行衔接。延续运镜还会参考上一镜最后 1 秒。</p>
+          <p id="batch-motion-hint" data-motion-hint hidden>接上一镜尾帧会等待上一镜生成完成，并覆盖本镜分镜首帧；尾帧接下一镜首帧无需等待，可并行衔接。</p>
           <p data-error role="alert" hidden></p><button class="text-button" data-reset hidden>重新配置队列</button>
           <button type="button" class="text-button" data-history hidden>查看上次生成记录</button>
           <div data-shots></div>
@@ -679,7 +679,6 @@
         <div class="choices">
           <label><input type="checkbox" name="generate" /></label>
           <label><input type="checkbox" name="tail" />接上一镜尾帧</label>
-          <label><input type="checkbox" name="motion" />延续运镜</label>
           <label><input type="checkbox" name="next_opening" />尾帧接下一镜首帧</label>
           <label class="ending">片尾延长（秒）<input type="number" name="ending_seconds" min="0" step="0.1" autocomplete="off" inputmode="decimal" /><small></small></label>
         </div>

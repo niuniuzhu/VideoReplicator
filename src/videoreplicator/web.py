@@ -60,7 +60,6 @@ class MVVideoOptions(MVOutputOptions):
     images: dict[int, UploadedFrame] = Field(default_factory=dict, max_length=9)
     random_seed: bool = False
     edit_number: int | None = Field(default=None, ge=0)
-    continue_motion: bool = False
     seed: str | None = Field(default=None, pattern=r"^\d{1,20}$")
     first_frame: ClipFrame | UploadedFrame | None = None
     last_frame: ClipFrame | UploadedFrame | None = None
@@ -137,26 +136,17 @@ def video_job_request(store, current, record_id, version, clip_index, body):
         if int(body.seed) >= 2**64:
             raise ValueError("种子超过无符号 64 位整数范围")
         request["seed"] = body.seed
-    if body.continue_motion and not (isinstance(body.first_frame, ClipFrame) and body.first_frame.edge == "last_frame"):
-        raise ValueError("延续运镜需要使用来源成片的尾帧作为首帧")
     for role in ("first_frame", "last_frame"):
         frame = getattr(body, role)
         saved = previous.get(role) if body.source_job_id else None
-        if isinstance(frame, ClipFrame) and saved and all(saved.get(k) == v for k, v in frame.model_dump().items()) and (
-                role != "first_frame" or not body.continue_motion or previous.get("video_url")):
+        if isinstance(frame, ClipFrame) and saved and all(saved.get(k) == v for k, v in frame.model_dump().items()):
             request[role] = saved
-            if role == "first_frame" and body.continue_motion:
-                request["video_url"] = previous["video_url"]
             continue
         if isinstance(frame, ClipFrame):
             job, data = mv_records_store.extract_frame(store, current.app, record_id, frame.job_id, frame.edge)
             edge = "首帧" if frame.edge == "first_frame" else "尾帧"
             name = f"镜 {job['request']['clip_index'] + 1:02d} · {edge}"
             images.append((role, name, "image/png", data, frame.model_dump()))
-            if role == "first_frame" and body.continue_motion:
-                path = store.resolve(f"jobs/{job['id']}/result.mp4")
-                motion = media.motion_tail(path, current.app)
-                images.append(("video_url", name + " · 运镜参考", "video/mp4", motion, {"job_id":job["id"]}))
         elif frame:
             mime, data = mv_records_store.uploaded_frame(frame.data)
             images.append((role, frame.name, mime, data, {}))

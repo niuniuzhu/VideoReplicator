@@ -1894,7 +1894,6 @@ async function main() {
       assert.deepEqual(directorGenerations.at(-1).first_frame, {job_id:'archive-frame',edge:'last_frame'});
       assert.deepEqual(directorGenerations.at(-1).last_frame, {name:'尾帧.png',
         data:'data:image/png;base64,' + mvFiles.get('/api/mv/media/img0').bytes.toString('base64')});
-      assert.equal(directorGenerations.at(-1).continue_motion, true);
       assert.equal(directorGenerations.at(-1).source_job_id, 'mvvideo1');
       assert.equal(directorGenerations.at(-1).use_current_clip_inputs, true);
       assert.equal(directorGenerations.at(-1).prompt, submittedText);
@@ -1924,7 +1923,6 @@ async function main() {
       await until(`!${inCard('[data-generate]')}.disabled`);
       assert.deepEqual(directorGenerations.at(-1).last_frame, {job_id:'mvvideo0',edge:'last_frame'});
       assert.equal(directorGenerations.at(-1).first_frame, undefined);
-      assert.equal(directorGenerations.at(-1).continue_motion, undefined);
       assert.equal(submitted(generatePath), beforeSubmit + 4);
       const interrupted = id => ({id, status:'interrupted', created_at:created, can_resume_query:true,
         request:{clip_index:1, remote_id:'remote-' + id}});
